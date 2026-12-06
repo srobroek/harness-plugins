@@ -27,7 +27,7 @@
         "@visulima/yaml": "2.0.0",
         "acorn": "8.18.0",
         "bun": "1.4.5",
-        "conventional-changelog-conventionalcommits": "9.3.1",
+        "conventional-changelog-conventionalcommits": "10.4.1",
         "effect": "4.1.7",
         "fast-xml-parser": "5.12.1",
         "jsonc-parser": "3.3.1",
@@ -50,15 +50,15 @@
     },
     "plugins/agent-coder": {
       "name": "agent-coder",
-      "version": "0.19.1",
+      "version": "0.19.2",
     },
     "plugins/agent-efficiency": {
       "name": "agent-efficiency",
-      "version": "1.0.0",
+      "version": "1.0.2",
     },
     "plugins/agent-mechanic": {
       "name": "agent-mechanic",
-      "version": "0.11.3",
+      "version": "0.11.4",
     },
     "plugins/agent-researcher": {
       "name": "agent-researcher",
@@ -66,11 +66,11 @@
     },
     "plugins/agent-reviewer": {
       "name": "agent-reviewer",
-      "version": "0.19.4",
+      "version": "0.19.7",
     },
     "plugins/agent-seance": {
       "name": "agent-seance",
-      "version": "1.0.0",
+      "version": "1.0.2",
     },
     "plugins/architecture": {
       "name": "architecture",
@@ -78,27 +78,27 @@
     },
     "plugins/ast-grep": {
       "name": "ast-grep",
-      "version": "1.4.0",
+      "version": "1.4.1",
     },
     "plugins/authoring": {
       "name": "authoring",
-      "version": "0.0.0",
+      "version": "1.0.1",
     },
     "plugins/autopilot": {
       "name": "autopilot",
-      "version": "2.1.1",
+      "version": "2.1.6",
     },
     "plugins/aws": {
       "name": "aws",
-      "version": "0.11.0",
+      "version": "0.11.1",
     },
     "plugins/beads": {
       "name": "beads",
-      "version": "2.3.2",
+      "version": "2.6.7",
     },
     "plugins/build": {
       "name": "build",
-      "version": "0.13.3",
+      "version": "0.13.4",
     },
     "plugins/business-rules": {
       "name": "business-rules",
@@ -110,15 +110,15 @@
     },
     "plugins/child-gates": {
       "name": "child-gates",
-      "version": "1.0.2",
+      "version": "1.0.3",
     },
     "plugins/claude-compat": {
       "name": "claude-compat",
-      "version": "0.6.0",
+      "version": "0.6.2",
     },
     "plugins/code-challenge": {
       "name": "code-challenge",
-      "version": "2.4.2",
+      "version": "2.5.5",
     },
     "plugins/debate": {
       "name": "debate",
@@ -126,19 +126,19 @@
     },
     "plugins/delivery": {
       "name": "delivery",
-      "version": "1.1.1",
+      "version": "1.2.5",
     },
     "plugins/dep-update": {
       "name": "dep-update",
-      "version": "1.0.0",
+      "version": "1.0.1",
     },
     "plugins/design": {
       "name": "design",
-      "version": "0.14.2",
+      "version": "0.14.5",
     },
     "plugins/docs": {
       "name": "docs",
-      "version": "0.5.1",
+      "version": "0.5.3",
     },
     "plugins/eli5": {
       "name": "eli5",
@@ -146,19 +146,19 @@
     },
     "plugins/find-tools": {
       "name": "find-tools",
-      "version": "1.0.0",
+      "version": "1.0.2",
     },
     "plugins/herdr-core": {
       "name": "herdr-core",
-      "version": "1.1.0",
+      "version": "1.1.1",
     },
     "plugins/journeys": {
       "name": "journeys",
-      "version": "0.6.5",
+      "version": "0.6.7",
     },
     "plugins/lang-go": {
       "name": "lang-go",
-      "version": "0.13.0",
+      "version": "0.13.1",
     },
     "plugins/lang-python": {
       "name": "lang-python",
@@ -174,27 +174,27 @@
     },
     "plugins/lsp": {
       "name": "lsp",
-      "version": "1.0.0",
+      "version": "1.0.1",
     },
     "plugins/model-roles": {
       "name": "model-roles",
-      "version": "1.0.0",
+      "version": "1.0.1",
     },
     "plugins/modes": {
       "name": "modes",
-      "version": "2.0.4",
+      "version": "2.0.6",
     },
     "plugins/parley": {
       "name": "parley",
-      "version": "0.5.3",
+      "version": "0.5.5",
     },
     "plugins/plugin-audit": {
       "name": "plugin-audit",
-      "version": "0.2.0",
+      "version": "0.2.2",
     },
     "plugins/project": {
       "name": "project",
-      "version": "2.1.0",
+      "version": "2.2.0",
     },
     "plugins/project-secrets": {
       "name": "project-secrets",
@@ -202,47 +202,47 @@
     },
     "plugins/quality": {
       "name": "quality",
-      "version": "0.24.0",
+      "version": "0.24.1",
     },
     "plugins/ratchet": {
       "name": "ratchet",
-      "version": "1.4.0",
+      "version": "1.4.3",
     },
     "plugins/remote-workers": {
       "name": "remote-workers",
-      "version": "1.1.0",
+      "version": "1.4.1",
     },
     "plugins/repomix": {
       "name": "repomix",
-      "version": "0.8.0",
+      "version": "0.8.2",
     },
     "plugins/secret-store": {
       "name": "secret-store",
-      "version": "2.0.2",
+      "version": "2.0.4",
     },
     "plugins/session": {
       "name": "session",
-      "version": "1.0.0",
+      "version": "1.0.4",
     },
     "plugins/speckit-beads": {
       "name": "speckit-beads",
-      "version": "3.2.1",
+      "version": "3.2.6",
     },
     "plugins/statusline": {
       "name": "statusline",
-      "version": "0.4.0",
+      "version": "0.4.1",
     },
     "plugins/subagent-worktree": {
       "name": "subagent-worktree",
-      "version": "0.9.9",
+      "version": "0.9.13",
     },
     "plugins/toolchain": {
       "name": "toolchain",
-      "version": "0.13.0",
+      "version": "0.13.1",
     },
     "plugins/trunk-dev": {
       "name": "trunk-dev",
-      "version": "2.1.0",
+      "version": "2.1.2",
     },
     "plugins/whats-new": {
       "name": "whats-new",
@@ -250,7 +250,7 @@
     },
     "plugins/worktrunk": {
       "name": "worktrunk",
-      "version": "1.0.1",
+      "version": "1.0.2",
     },
   },
   "overrides": {
@@ -426,6 +426,8 @@
     "@biomejs/cli-win32-x64": ["@biomejs/cli-win32-x64@2.6.9", "", { "os": "win32", "cpu": "x64" }, "sha512-mwarNc4GEg5JknsRaJDyJDFr4kICD7snsGM8yYFOoIHimSU1ekWNbcZ44QDa6/30fUZC9077wbBpXE8fp03aug=="],
 
     "@colors/colors": ["@colors/colors@1.5.0", "", {}, "sha512-ooWCrlZP11i8GImSjTHYHLkvFDP48nS4+204nGb1RiX/WXYHmJA2III9/e2DWVabCESdW7hBAEzHRqUn9OUVvQ=="],
+
+    "@conventional-changelog/template": ["@conventional-changelog/template@1.4.1", "", {}, "sha512-mHyyEL0eIEqJ6+aF24+AdZRo4bu4W5GdUiCiCx5X7kfDY51ye8GQJ264uOINObrRSKxtSRCOWPpl9hbOy4UzxQ=="],
 
     "@earendil-works/pi-agent-core": ["@earendil-works/pi-agent-core@1.6.1", "", { "dependencies": { "@earendil-works/pi-ai": "1.6.1", "@earendil-works/pi-schema": "1.6.1" } }, "sha512-1pkZKTaO1sSY0xVw/W45ULLQRg0rOOt6oJdeTG06upAeIq1UGHA0o+MR9UN6efPi7yW48uVinlFId7fwQilxvg=="],
 
@@ -923,7 +925,7 @@
 
     "conventional-changelog-angular": ["conventional-changelog-angular@8.3.1", "", { "dependencies": { "compare-func": "^2.0.0" } }, "sha512-6gfI3otXK5Ph5DfCOI1dblr+kN3FAm5a97hYoQkqNZxOaYa5WKfXH+AnpsmS+iUH2mgVC2Cg2Qw9m5OKcmNrIg=="],
 
-    "conventional-changelog-conventionalcommits": ["conventional-changelog-conventionalcommits@9.3.1", "", { "dependencies": { "compare-func": "^2.0.0" } }, "sha512-dTYtpIacRpcZgrvBYvBfArMmK2xvIpv2TaxM0/ZI5CBtNUzvF2x0t15HsbRABWprS6UPmvj+PzHVjSx4qAVKyw=="],
+    "conventional-changelog-conventionalcommits": ["conventional-changelog-conventionalcommits@10.4.1", "", { "dependencies": { "@conventional-changelog/template": "^1.4.0" } }, "sha512-jS1LRFSbRoAr6JbhhRy1JYfNNUj5LM3+v49hRE03CgccsiYqgdVj/RTmrw4J1rylrqijHwdOlJWiJa61JHOgHg=="],
 
     "conventional-changelog-writer": ["conventional-changelog-writer@8.4.0", "", { "dependencies": { "@simple-libs/stream-utils": "^1.2.0", "conventional-commits-filter": "^5.0.0", "handlebars": "^4.7.7", "meow": "^13.0.0", "semver": "^7.5.2" }, "bin": "dist/cli/index.js" }, "sha512-HHBFkk1EECxxmCi4CTu091iuDpQv5/OavuCUAuZmrkWpmYfyD816nom1CvtfXJ/uYfAAjavgHvXHX291tSLK8g=="],
 
