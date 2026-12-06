@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent"
-import { MODE_TOOLS, PI_SCRATCH, registerModes, STATE_ENTRY, STATUS_TOOL } from "./modes.ts"
+import { MODE_CYCLE_SHORTCUT, MODE_TOOLS, PI_SCRATCH, registerModes, STATE_ENTRY, STATUS_TOOL } from "./modes.ts"
 
 const root = mkdtempSync(join(tmpdir(), "modes-pi-ext-"))
 const home = join(root, "home")
@@ -19,6 +19,7 @@ const role = (mode: string) =>
 
 type Handler = (event: unknown, ctx: unknown) => unknown
 type Command = { handler: (args: string, ctx: unknown) => Promise<void>; getArgumentCompletions?: (prefix: string) => unknown }
+type Shortcut = { description?: string; handler: (ctx: unknown) => Promise<void> | void }
 type Entry = { type: "custom"; customType: string; data: unknown }
 
 const USER_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls", "ast_grep_replace"]
@@ -40,6 +41,7 @@ function fakePi(options: FakeOptions = {}) {
   const handlers = new Map<string, Handler[]>()
   const tools: ToolDefinition[] = []
   const commands = new Map<string, Command>()
+  const shortcuts = new Map<string, Shortcut>()
   const notices: string[] = []
   const branches: Record<string, Entry[]> = options.branches ?? { main: [...(options.entries ?? [])] }
   let leaf = options.leaf ?? (Object.keys(branches)[0] as string)
@@ -50,6 +52,7 @@ function fakePi(options: FakeOptions = {}) {
     on: (name: string, handler: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
     registerTool: (tool: ToolDefinition) => tools.push(tool),
     registerCommand: (name: string, command: Command) => commands.set(name, command),
+    registerShortcut: (key: string, shortcut: Shortcut) => shortcuts.set(key, shortcut),
     getActiveTools: () => active,
     setActiveTools: (names: string[]) => {
       active = names
@@ -85,6 +88,7 @@ function fakePi(options: FakeOptions = {}) {
   }
   const call = (toolName: string, input: unknown) => emit("tool_call", { toolName, input, toolCallId: "t" })
   const mode = (args: string) => (commands.get("mode") as Command).handler(args, ctx)
+  const cycle = async () => (shortcuts.get(MODE_CYCLE_SHORTCUT) as Shortcut).handler(ctx)
   /** `/tree` to `to`, as pi reports it. */
   const tree = (to: string) => {
     const oldLeafId = leaf
@@ -94,7 +98,7 @@ function fakePi(options: FakeOptions = {}) {
   const setActive = (names: readonly string[]) => {
     active = [...names]
   }
-  return { tools, commands, notices, entries: () => branches[leaf] ?? [], headChecks, active: () => active, setActive, emit, call, mode, tree, ctx }
+  return { tools, commands, shortcuts, notices, entries: () => branches[leaf] ?? [], headChecks, active: () => active, setActive, emit, call, mode, cycle, tree, ctx }
 }
 
 describe("/mode in the main session", () => {
@@ -147,6 +151,22 @@ describe("/mode in the main session", () => {
     const no = fakePi({ confirm: false })
     await no.mode("concept")
     expect(await no.call("bash", { command: "ls docs" })).toMatchObject({ block: true })
+  })
+
+  test("the cycle shortcut walks every mode with its tools and guard, then restores the user's tools", async () => {
+    const pi = fakePi()
+    await pi.cycle()
+    expect(pi.active()).toEqual([...MODE_TOOLS.debug])
+    await pi.cycle()
+    expect(pi.active()).toEqual([...MODE_TOOLS.refactor])
+    expect(await pi.call("edit", { path: "src/a.test.ts" })).toMatchObject({ block: true })
+    await pi.cycle()
+    expect(pi.active()).toEqual([...MODE_TOOLS.concept])
+    await pi.cycle()
+    expect(pi.active()).toEqual(USER_TOOLS)
+    expect(pi.entries().at(-1)).toMatchObject({ customType: STATE_ENTRY, data: { saved: USER_TOOLS } })
+    expect(await pi.call("ast_grep_replace", {})).toBeUndefined()
+    expect(pi.notices.at(-1)).toContain("Left Concept mode")
   })
 
   test("refuses unknown modes and completes the known ones", async () => {

@@ -2254,6 +2254,12 @@ function childMode(systemPrompt, sessionName, hasParent) {
   return AGENT_IDS.find((id) => id === tagged) ?? AGENT_IDS.find((id) => id === named);
 }
 var MODE_CHOICES = [...AGENT_IDS, "off"];
+var MODE_CYCLE_SHORTCUT = "ctrl+alt+m";
+function nextModeChoice(mode) {
+  if (mode === undefined)
+    return AGENT_IDS[0];
+  return AGENT_IDS[AGENT_IDS.indexOf(mode) + 1] ?? "off";
+}
 function switchMode(state, choice, active) {
   if (choice === "off") {
     if (state.mode === undefined)
@@ -2403,6 +2409,21 @@ ${role(mode)}`;
     pending = [];
     return { message: { customType: STATE_ENTRY, content, display: false } };
   });
+  const apply = (choice, ctx) => {
+    const next = switchMode(state, choice, pi.getActiveTools());
+    if (next === undefined) {
+      ctx.ui.notify(`Unknown mode "${choice}". Use /mode ${MODE_CHOICES.join("|")}.`, "error");
+      return;
+    }
+    if (next.tools !== undefined)
+      pi.setActiveTools([...next.tools]);
+    if (next.left !== undefined || next.entered !== undefined)
+      pending = [...next.left === undefined ? [] : [leaveReminder(next.left)], ...next.entered === undefined ? [] : [entering(next.entered)]];
+    if (next.state !== state)
+      pi.appendEntry(STATE_ENTRY, next.state);
+    state = next.state;
+    ctx.ui.notify(next.notice, "info");
+  };
   pi.registerCommand("mode", {
     description: "Work as debug, refactor or concept with its tools and guard; /mode off leaves",
     getArgumentCompletions: (prefix) => {
@@ -2415,20 +2436,12 @@ ${role(mode)}`;
         ctx.ui.notify(state.mode === undefined ? "No mode is active. Use /mode debug|refactor|concept." : `Mode: ${state.mode}. Leave with /mode off.`, "info");
         return;
       }
-      const next = switchMode(state, choice, pi.getActiveTools());
-      if (next === undefined) {
-        ctx.ui.notify(`Unknown mode "${choice}". Use /mode ${MODE_CHOICES.join("|")}.`, "error");
-        return;
-      }
-      if (next.tools !== undefined)
-        pi.setActiveTools([...next.tools]);
-      if (next.left !== undefined || next.entered !== undefined)
-        pending = [...next.left === undefined ? [] : [leaveReminder(next.left)], ...next.entered === undefined ? [] : [entering(next.entered)]];
-      if (next.state !== state)
-        pi.appendEntry(STATE_ENTRY, next.state);
-      state = next.state;
-      ctx.ui.notify(next.notice, "info");
+      apply(choice, ctx);
     }
+  });
+  pi.registerShortcut(MODE_CYCLE_SHORTCUT, {
+    description: "Cycle modes: off, debug, refactor, concept, off",
+    handler: (ctx) => apply(nextModeChoice(state.mode), ctx)
   });
   pi.on("tool_call", async (event, ctx) => {
     let active = { child: true };
@@ -2466,6 +2479,7 @@ export {
   CONTEXT_ADMIN_TOOLS,
   CONTEXT_TOOLS,
   MODE_CHOICES,
+  MODE_CYCLE_SHORTCUT,
   MODE_MCP_SELECTORS,
   MODE_RULES,
   MODE_TOOLS,
@@ -2480,6 +2494,7 @@ export {
   enterReminder,
   isOmpHost,
   leaveReminder,
+  nextModeChoice,
   readState,
   registerModes,
   shellWorkdir,

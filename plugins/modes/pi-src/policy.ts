@@ -397,6 +397,15 @@ export type Transition = { state: ModeState; tools?: readonly string[]; left?: A
 /** The `/mode` arguments: a mode, or `off`. */
 export const MODE_CHOICES: readonly string[] = [...AGENT_IDS, "off"]
 
+/** The main-session shortcut that cycles the modes (Ctrl+Option+M on macOS). */
+export const MODE_CYCLE_SHORTCUT = "ctrl+alt+m"
+
+/** The `/mode` choice the cycle shortcut makes from `mode`: off, each mode in `AGENT_IDS` order, then off again. */
+export function nextModeChoice(mode: AgentId | undefined): string {
+  if (mode === undefined) return AGENT_IDS[0]
+  return AGENT_IDS[AGENT_IDS.indexOf(mode) + 1] ?? "off"
+}
+
 /** `/mode <choice>` from `state`, with `active` the tools active now; undefined for an unknown choice. */
 export function switchMode(state: ModeState, choice: string, active: readonly string[]): Transition | undefined {
   if (choice === "off") {

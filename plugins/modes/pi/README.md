@@ -44,6 +44,8 @@ The agents no longer select `mcp:context7`, because a selection lives only in th
 
 `/mode off` restores the tools that were active before the first mode and tells the model the mode ended. `/mode` with no argument shows the current mode.
 
+`Ctrl+Alt+M` (Ctrl+Option+M on macOS) steps through the modes in a fixed order: off, `debug`, `refactor`, `concept`, then off again. Each step works the same as typing the matching `/mode` command. Plan mode belongs to Plannotator (`Ctrl+Alt+P`) and is not part of this cycle.
+
 Each `/mode` change appends an entry to the session branch with the mode and the user's tool list: the tools active before the first mode, or the tools `/mode off` restored. A resumed session and `/tree` read the last entry on the new branch:
 
 - A branch with a mode gets that mode's tools and guard, whether the session came from no mode or from another mode.
