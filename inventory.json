@@ -539,7 +539,7 @@
     },
     {
       "name": "autopilot",
-      "version": "2.1.5",
+      "version": "2.1.6",
       "description": "Unattended runs: /autopilot arms a no-questions session with a journal, a 4-minute tick and stop conditions.",
       "category": "development",
       "harnesses": {
@@ -980,7 +980,7 @@
     },
     {
       "name": "code-challenge",
-      "version": "2.5.4",
+      "version": "2.5.5",
       "description": "Challenge code for simplification, performance, stability, hand-rolled code and structure, with evidence for every finding.",
       "category": "development",
       "harnesses": {
@@ -1447,7 +1447,7 @@
     },
     {
       "name": "docs",
-      "version": "0.5.2",
+      "version": "0.5.3",
       "description": "Library and API documentation MCP servers for OpenCode: Context7, plus the OpenAI developer docs server on request.",
       "category": "development",
       "harnesses": {
@@ -2463,7 +2463,7 @@
     },
     {
       "name": "ratchet",
-      "version": "1.4.2",
+      "version": "1.4.3",
       "description": "Runs a measurable process through repeated rounds and keeps a change only when it improves the target metrics within the guard budgets.",
       "category": "development",
       "harnesses": {
@@ -2663,7 +2663,7 @@
     },
     {
       "name": "session",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "description": "Read-only handoff from an earlier session: session_resume tool and resume-session skill.",
       "category": "development",
       "harnesses": {
@@ -2686,7 +2686,7 @@
     },
     {
       "name": "speckit-beads",
-      "version": "3.2.5",
+      "version": "3.2.6",
       "description": "SpecKit on Beads: a tasks.md guard, setup, ledger and bugfix skills, formulas, and the speckit-sync and speckit-verify subagents.",
       "category": "development",
       "harnesses": {

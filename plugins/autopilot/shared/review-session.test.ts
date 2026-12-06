@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { buildReviewPrompt, countNameStatus, hashText, REVIEW_AGENT, type ReviewPointer, readPointer, resolveReview, reviewMetadata, reviewPointerKey } from "./review-session.ts"
+import { buildReviewPrompt, countNameStatus, hashText, REVIEW_AGENT, type ReviewPointer, readPointer, resolveReview, reviewerToInterrupt, reviewMetadata, reviewPointerKey } from "./review-session.ts"
 
 const SHA = "a".repeat(40)
 const OTHER = "b".repeat(40)
@@ -122,6 +122,32 @@ describe("resolveReview", () => {
 
   test("an unreadable session is no review", () => {
     expect(resolve({ session: undefined })).toMatchObject({ state: "void" })
+  })
+})
+
+describe("reviewerToInterrupt", () => {
+  const decide = (over: { session?: unknown } = {}) => reviewerToInterrupt({ pointer, lead: "ses_lead", session: "session" in over ? over.session : session({ outcome: undefined }) })
+
+  test("interrupts the reviewer the pointer names, whatever its transcript says", () => {
+    expect(decide()).toBe(true)
+    expect(decide({ session: session() })).toBe(true)
+  })
+
+  test("interrupts on the pointer alone when the host record cannot be read", () => {
+    expect(decide({ session: undefined })).toBe(true)
+  })
+
+  test.each<[string, Record<string, unknown>]>([
+    ["another id", { id: "ses_x" }],
+    ["another parent", { parentID: "ses_other" }],
+    ["another agent", { agent: "coder" }],
+    ["another nonce", { metadata: { ...reviewMetadata(pointer), nonce: "n2" } }],
+  ])("leaves alone a session with %s", (_name, over) => {
+    expect(decide({ session: session(over) })).toBe(false)
+  })
+
+  test.each(["failed", "interrupted"])("leaves alone a reviewer the host already ended %s", (outcome) => {
+    expect(decide({ session: session({ outcome }) })).toBe(false)
   })
 })
 

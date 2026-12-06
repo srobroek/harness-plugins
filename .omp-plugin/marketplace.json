@@ -61,7 +61,7 @@
       "name": "code-challenge",
       "description": "Challenge code for simplification, performance, stability, hand-rolled code and structure, with evidence for every finding.",
       "source": "./plugins/code-challenge/omp",
-      "version": "2.5.4",
+      "version": "2.5.5",
       "category": "development"
     },
     {
@@ -75,7 +75,7 @@
       "name": "docs",
       "description": "Library and API documentation MCP servers for OpenCode: Context7, plus the OpenAI developer docs server on request.",
       "source": "./plugins/docs/omp",
-      "version": "0.5.2",
+      "version": "0.5.3",
       "category": "development"
     },
     {

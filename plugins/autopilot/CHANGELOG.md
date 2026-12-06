@@ -1,3 +1,9 @@
+## autopilot [2.1.6](https://github.com/srobroek/harness-plugins/compare/autopilot--v2.1.5...autopilot--v2.1.6) (2026-12-05)
+
+### Bug Fixes
+
+* **autopilot:** code-challenge sweep group 3 ([#357](https://github.com/srobroek/harness-plugins/issues/357)) ([1a44c7f](https://github.com/srobroek/harness-plugins/commit/1a44c7f2f070b4d513a674d8de1a8949de2968a7))
+
 ## autopilot [2.1.5](https://github.com/srobroek/harness-plugins/compare/autopilot--v2.1.4...autopilot--v2.1.5) (2026-12-05)
 
 ### Bug Fixes
