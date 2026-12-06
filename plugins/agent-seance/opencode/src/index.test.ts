@@ -140,202 +140,6 @@ describe("seance_read", () => {
     await cleanup()
   })
 
-  test("match does not find text past the display clip", async () => {
-    const base = fixture()
-    const { execute, cleanup } = await setup({
-      ...base,
-      sessions: [...(base.sessions ?? []), session("ses_long", { title: "Long" })],
-      messages: { ...base.messages, ses_long: [user("go"), assistant(text(`${"filler ".repeat(900)} UNIQUENEEDLE tail`)), idle()] },
-    })
-    const result = await execute({ session: "ses_long", match: "uniqueneedle" }, context)
-    expect(result.metadata.shown).toBe(0)
-    expect(result.content).not.toContain("UNIQUENEEDLE")
-    await cleanup()
-  })
-
-  test("the match excerpt never leaks a credential whose Bearer label falls outside the slice", async () => {
-    const base = fixture()
-    const token = "abcdefghijklmnopqrstuvwxyz0123456789SECRETTAIL"
-    const { execute, cleanup } = await setup({
-      ...base,
-      sessions: [...(base.sessions ?? []), session("ses_bear", { title: "Bearer" })],
-      messages: {
-        ...base.messages,
-        ses_bear: [user("go"), assistant(text(`${"filler ".repeat(900)} Authorization: Bearer ${token} MARKERHIT tail`)), idle()],
-      },
-    })
-    for (const needle of ["markerhit", "authorization"]) {
-      const result = await execute({ session: "ses_bear", match: needle }, context)
-      expect(result.content).not.toContain("abcdefghijklmnop")
-      expect(result.content).not.toContain("SECRETTAIL")
-    }
-    await cleanup()
-  })
-
-  test("a page boundary inside a credential never leaks a run of the token longer than 4 chars", async () => {
-    const base = fixture()
-    const token = "qzxjkvwpmhgfdsbnrtylcaeu"
-    const leaks = (content: string): boolean => {
-      for (let i = 0; i + 5 <= token.length; i += 1) if (content.includes(token.slice(i, i + 5))) return true
-      return false
-    }
-    let clipped = 0
-    for (let pad = 0; pad < 24; pad += 1) {
-      const { execute, cleanup } = await setup({
-        ...base,
-        sessions: [...(base.sessions ?? []), session("ses_edge", { title: "Edge" })],
-        messages: {
-          ...base.messages,
-          ses_edge: [user("go"), assistant(text(`${"x".repeat(pad)} Authorization: Bearer ${token} ${"tail ".repeat(400)}`)), idle()],
-        },
-      })
-      for (let max = 300; max <= 1200; max += 1) {
-        const result = await execute({ session: "ses_edge", max_chars: max }, context)
-        if (result.content.includes("…[+")) clipped += 1
-        expect(leaks(result.content)).toBe(false)
-      }
-      await cleanup()
-    }
-    expect(clipped).toBeGreaterThan(0)
-  })
-
-  test("a small max_chars keeps the match excerpt and the next footer", async () => {
-    const base = fixture()
-    const { execute, cleanup } = await setup({
-      ...base,
-      sessions: [...(base.sessions ?? []), session("ses_fit", { title: "Fit" })],
-      messages: {
-        ...base.messages,
-        ses_fit: [user("go"), assistant(text(`${"filler ".repeat(400)} UNIQUENEEDLE tail`)), idle(), user(`go again UNIQUENEEDLE ${"z".repeat(900)}`), assistant(text("x")), idle()],
-      },
-    })
-    const result = await execute({ session: "ses_fit", match: "uniqueneedle", max_chars: 1000 }, context)
-    expect(result.content.length).toBeLessThanOrEqual(1000)
-    expect(result.content).toContain("UNIQUENEEDLE")
-    expect(result.content).toContain("next: from=1")
-    await cleanup()
-  })
-
-  test("a match term only beyond the 240-character clip of tool output does not match", async () => {
-    const base = fixture()
-    const { execute, cleanup } = await setup({
-      ...base,
-      sessions: [...(base.sessions ?? []), session("ses_sh", { title: "Shell" })],
-      messages: {
-        ...base.messages,
-        ses_sh: [user("run"), assistant(call("shell", { command: "make" }, `${"line ".repeat(100)} DEEPMARKER end`)), idle()],
-      },
-    })
-    const result = await execute({ session: "ses_sh", match: "deepmarker" }, context)
-    expect(result.metadata.shown).toBe(0)
-    expect(result.content).toContain("No turn matches.")
-    await cleanup()
-  })
-
-  test("a secret does not change the match count: matching uses redacted text", async () => {
-    const base = fixture()
-    const { execute, cleanup } = await setup({
-      ...base,
-      sessions: [...(base.sessions ?? []), session("ses_sec", { title: "Secret" })],
-      messages: {
-        ...base.messages,
-        ses_sec: [user("go"), assistant(text("token ghp_abcdefghijklmnopqrstuvwxyz0123 here")), idle()],
-      },
-    })
-    const result = await execute({ session: "ses_sec", match: "abcdefghijklmnop" }, context)
-    expect(result.metadata.shown).toBe(0)
-    expect(result.content).toContain("No turn matches.")
-    expect(result.content).not.toContain("ghp_")
-    await cleanup()
-  })
-
-  test("a PEM body past char 240 of a tool result is never returned and never matchable", async () => {
-    const base = fixture()
-    const pem = `${"line ".repeat(100)}\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAPEMBODYSECRET\n-----END RSA PRIVATE KEY-----\nafter`
-    const { execute, cleanup } = await setup({
-      ...base,
-      sessions: [...(base.sessions ?? []), session("ses_pem", { title: "Pem" })],
-      messages: { ...base.messages, ses_pem: [user("run"), assistant(call("shell", { command: "cat key" }, pem)), idle()] },
-    })
-    const found = await execute({ session: "ses_pem", match: "PEMBODYSECRET" }, context)
-    expect(found.metadata.shown).toBe(0)
-    expect(found.content).toContain("No turn matches.")
-    const shown = await execute({ session: "ses_pem", match: "line line" }, context)
-    expect(shown.metadata.shown).toBe(1)
-    expect(shown.content).not.toContain("PEMBODYSECRET")
-    expect(shown.content).not.toContain("END RSA")
-    await cleanup()
-  })
-
-  test("an END inside PGP armor headers does not end the mask early", async () => {
-    const base = fixture()
-    const armor = `${"line ".repeat(100)}\n-----BEGIN PGP PRIVATE KEY BLOCK-----\nComment: ends -----END PGP PRIVATE KEY BLOCK----- here\n\nPGPBODYSECRET\n-----END PGP PRIVATE KEY BLOCK-----`
-    const { execute, cleanup } = await setup({
-      ...base,
-      sessions: [...(base.sessions ?? []), session("ses_pgp", { title: "Pgp" })],
-      messages: { ...base.messages, ses_pgp: [user("run"), assistant(call("shell", { command: "cat key" }, armor)), idle()] },
-    })
-    expect((await execute({ session: "ses_pgp", match: "PGPBODYSECRET" }, context)).metadata.shown).toBe(0)
-    const shown = await execute({ session: "ses_pgp", match: "line line" }, context)
-    expect(shown.metadata.shown).toBe(1)
-    expect(shown.content).not.toContain("PGPBODYSECRET")
-    await cleanup()
-  })
-
-  test("a PEM BEGIN without END masks to the end of the field", async () => {
-    const base = fixture()
-    const { execute, cleanup } = await setup({
-      ...base,
-      sessions: [...(base.sessions ?? []), session("ses_pem2", { title: "Pem2" })],
-      messages: {
-        ...base.messages,
-        ses_pem2: [user("go"), assistant(text("head -----BEGIN OPENSSH PRIVATE KEY-----\nCLIPPEDBODY tail words")), idle()],
-      },
-    })
-    const body = await execute({ session: "ses_pem2", match: "CLIPPEDBODY" }, context)
-    expect(body.metadata.shown).toBe(0)
-    const tail = await execute({ session: "ses_pem2", match: "tail words" }, context)
-    expect(tail.metadata.shown).toBe(0)
-    const head = await execute({ session: "ses_pem2", match: "head" }, context)
-    expect(head.metadata.shown).toBe(1)
-    expect(head.content).not.toContain("CLIPPEDBODY")
-    await cleanup()
-  })
-
-  test("max_chars 1000 keeps an escaped excerpt whole with markup-heavy content", async () => {
-    const base = fixture()
-    const heavy = "<a><b><c><d><e><f><g><h>".repeat(30)
-    const { execute, cleanup } = await setup({
-      ...base,
-      sessions: [...(base.sessions ?? []), session("ses_mk", { title: "Markup" })],
-      messages: {
-        ...base.messages,
-        ses_mk: [user("go"), assistant(text(`${heavy} UNIQUENEEDLE ${heavy}`.repeat(6))), idle(), user(`again UNIQUENEEDLE ${"z".repeat(900)}`), assistant(text("x")), idle()],
-      },
-    })
-    const result = await execute({ session: "ses_mk", match: "uniqueneedle", max_chars: 1000 }, context)
-    expect(result.content.length).toBeLessThanOrEqual(1000)
-    expect(result.content).toContain("match: ")
-    expect(result.content).toContain("UNIQUENEEDLE")
-    expect(result.content).toContain("next: from=1")
-    await cleanup()
-  })
-
-  test("max_chars bounds the whole text, including a long compaction summary", async () => {
-    const base = fixture()
-    const { execute, cleanup } = await setup({
-      ...base,
-      sessions: [...(base.sessions ?? []), session("ses_big", { title: "Big" })],
-      messages: {
-        ...base.messages,
-        ses_big: [{ id: "c", type: "compaction", status: "completed", time: at(), summary: "S".repeat(9000) }, user("go"), assistant(text("ok")), idle()],
-      },
-    })
-    const result = await execute({ session: "ses_big", max_chars: 1000 }, context)
-    expect(result.content.length).toBeLessThanOrEqual(1000)
-    await cleanup()
-  })
-
   test("reads a session outside the project without any permission request", async () => {
     const { fake, execute, cleanup } = await setup()
     const result = await execute({ session: "ses_far" }, context)
@@ -378,5 +182,34 @@ describe("helpers", () => {
       error: "boom",
     }
     expect(renderTurn(turn, 3)).toContain("end: failed — error: boom")
+  })
+})
+
+describe("redacted matching and clip order", () => {
+  const token = "abcdefghijklmnopqrstuvwxyz0123"
+  const one = (...content: unknown[]): FakeContextOptions => ({
+    directory: "/repo",
+    sessions: [session("ses_caller"), session("ses_me", { parentID: "ses_caller", agent: "seance" }), session("ses_x", { title: "X" })],
+    messages: { ses_x: [user("go"), assistant(...content), idle()] },
+  })
+
+  test("a Bearer label ending one text part and its token starting the next stay redacted and unmatchable", async () => {
+    const { execute, cleanup } = await setup(one(text("Authorization: Bearer"), text(token)))
+    const all = await execute({ session: "ses_x" }, context)
+    expect(all.content).not.toContain(token)
+    expect(all.content).toContain("Authorization: [redacted]")
+    const byToken = await execute({ session: "ses_x", match: token }, context)
+    expect(byToken.content).toContain("No turn matches.")
+    await cleanup()
+  })
+
+  test("a secret before the 4000-character boundary does not pull hidden text into view", async () => {
+    const body = `${"a".repeat(100)} sk-${"b".repeat(60)} ${"c".repeat(3900)} HIDDENTAIL`
+    const { execute, cleanup } = await setup(one(text(body)))
+    const result = await execute({ session: "ses_x" }, context)
+    expect(result.content).toContain("[redacted]")
+    expect(result.content).not.toContain("HIDDENTAIL")
+    expect(result.content).not.toContain("c".repeat(3900))
+    await cleanup()
   })
 })

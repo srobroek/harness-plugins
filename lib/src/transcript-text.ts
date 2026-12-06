@@ -33,9 +33,7 @@ const SECRETS: readonly RegExp[] = [
   /\bsk-[\w-]{20,}/g,
   /\bxox[abp]-[\w-]{10,}/g,
   /\bBearer\s+\S{20,}/gi,
-  // A PEM/PGP private block masks from its BEGIN line to the end of the field: an END inside armor
-  // headers or a clipped field can never end the mask early.
-  /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*/g,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/g,
 ]
 
 /** Replace obvious credentials with `[redacted]`. */
