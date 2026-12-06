@@ -150,13 +150,18 @@ export function wholeFileReads(command: string, cwd: string, depth = 0): string[
   // Every substitution is checked at the start directory, as before; one whose containing command runs after a
   // `cd` is also checked at that tracked directory. Both, because a `cd` in the background, in a pipeline, on a
   // failing branch or in a group whose redirect expands first leaves the substitution in the start directory.
-  for (const source of scan.substitutions) substituted.push(...wholeFileReads(source, cwd, depth + 1))
+  const add = (paths: readonly string[]): void => {
+    for (const path of paths) substituted.push(path)
+  }
+  for (const source of scan.substitutions) add(wholeFileReads(source, cwd, depth + 1))
   const attach = (item: SimpleCommand): void => {
-    if (dir === null || dir === cwd) return
+    // The tracked-directory check doubles the work per nesting level, so it is bounded; the start-directory
+    // check above keeps the existing depth limit.
+    if (dir === null || dir === cwd || depth >= 3) return
     for (const word of [...item.words, ...item.redirects]) {
       if (!word.expands) continue
       for (const source of scanShell(command.slice(word.start, word.end), { executableSubstitutionsOnly: true }).substitutions)
-        substituted.push(...wholeFileReads(source, dir, depth + 1))
+        add(wholeFileReads(source, dir, depth + 1))
     }
   }
   const silenced = (item: SimpleCommand | undefined, next: SimpleCommand | ShellOperator | undefined): boolean =>
@@ -200,7 +205,7 @@ export function wholeFileReads(command: string, cwd: string, depth = 0): string[
     let commandDir = dir
     for (const wrapper of directories) commandDir = literalDirectory(commandDir, wrapper, false)
     const quiet = silenced(item, next)
-    if (!quiet) for (const source of commandScripts(argv, item.hereDocuments)) found.push(...wholeFileReads(source, commandDir ?? cwd, depth + 1))
+    if (!quiet) for (const source of commandScripts(argv, item.hereDocuments)) for (const path of wholeFileReads(source, commandDir ?? cwd, depth + 1)) found.push(path)
     if (!WHOLE_FILE_READERS.has(name) || quiet) continue
     const operands: string[] = []
     for (let at = 1; at < argv.length; at++) {
@@ -220,7 +225,8 @@ export function wholeFileReads(command: string, cwd: string, depth = 0): string[
       }
     }
   }
-  return [...new Set([...substituted, ...found])]
+  for (const path of found) substituted.push(path)
+  return [...new Set(substituted)]
 }
 
 type SessionState = { seen: Set<string> }

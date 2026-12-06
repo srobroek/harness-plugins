@@ -1597,16 +1597,20 @@ function wholeFileReads(command, cwd, depth = 0) {
   const scopes = [];
   const scan = scanShell(command, { executableSubstitutionsOnly: true });
   const { items } = scan;
+  const add = (paths) => {
+    for (const path of paths)
+      substituted.push(path);
+  };
   for (const source of scan.substitutions)
-    substituted.push(...wholeFileReads(source, cwd, depth + 1));
+    add(wholeFileReads(source, cwd, depth + 1));
   const attach = (item) => {
-    if (dir === null || dir === cwd)
+    if (dir === null || dir === cwd || depth >= 3)
       return;
     for (const word of [...item.words, ...item.redirects]) {
       if (!word.expands)
         continue;
       for (const source of scanShell(command.slice(word.start, word.end), { executableSubstitutionsOnly: true }).substitutions)
-        substituted.push(...wholeFileReads(source, dir, depth + 1));
+        add(wholeFileReads(source, dir, depth + 1));
     }
   };
   const silenced = (item, next) => next?.kind === "operator" && PIPES.has(next.operator) || (item?.redirects.some((redirect) => writesStdout(command, redirect.start)) ?? false);
@@ -1657,7 +1661,8 @@ function wholeFileReads(command, cwd, depth = 0) {
     const quiet = silenced(item, next);
     if (!quiet)
       for (const source of commandScripts(argv, item.hereDocuments))
-        found.push(...wholeFileReads(source, commandDir ?? cwd, depth + 1));
+        for (const path of wholeFileReads(source, commandDir ?? cwd, depth + 1))
+          found.push(path);
     if (!WHOLE_FILE_READERS.has(name) || quiet)
       continue;
     const operands = [];
@@ -1685,7 +1690,9 @@ function wholeFileReads(command, cwd, depth = 0) {
       }
     }
   }
-  return [...new Set([...substituted, ...found])];
+  for (const path of found)
+    substituted.push(path);
+  return [...new Set(substituted)];
 }
 async function setupLargeRead(ctx, options) {
   const sessions = new Map;
