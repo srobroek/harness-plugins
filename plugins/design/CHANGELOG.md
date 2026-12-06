@@ -1,3 +1,9 @@
+## design [0.15.0](https://github.com/srobroek/harness-plugins/compare/design--v0.14.5...design--v0.15.0) (2026-12-06)
+
+### Features
+
+* **design:** vendor impeccable 4.13.2, keep overrides in design-guide steering, Renovate the pin ([3d55f83](https://github.com/srobroek/harness-plugins/commit/3d55f83faf6a3570c6d3d433918d0bbdb032d572))
+
 ## design [0.14.5](https://github.com/srobroek/harness-plugins/compare/design--v0.14.4...design--v0.14.5) (2026-12-05)
 
 ### Bug Fixes
