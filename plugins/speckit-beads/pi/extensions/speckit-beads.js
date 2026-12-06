@@ -632,6 +632,20 @@ function repositoryRoot(dir) {
   }
 }
 
+// lib/src/pi-mode-registry.ts
+var MODE_REGISTER_EVENT = "srobroek.modes:register";
+var MODE_DISCOVER_EVENT = "srobroek.modes:discover";
+var EFFECTS = new Set(["allow", "ask", "deny"]);
+function usable(events) {
+  return typeof events?.on === "function" && typeof events?.emit === "function";
+}
+function offerPiMode(events, mode) {
+  if (!usable(events))
+    return;
+  events.on(MODE_DISCOVER_EVENT, () => events.emit(MODE_REGISTER_EVENT, mode));
+  events.emit(MODE_REGISTER_EVENT, mode);
+}
+
 // lib/src/pi-settings.ts
 import { readFileSync } from "fs";
 var PI_SETTINGS_FILE = "settings.json";
@@ -3824,6 +3838,99 @@ function guardInput(input, cwd) {
   return typeof path === "string" && path !== "" ? { ...input, path: toolPath(path, cwd) } : input;
 }
 
+// plugins/speckit-beads/pi-src/spec-mode.ts
+import { readFileSync as readFileSync6 } from "fs";
+import { fileURLToPath as fileURLToPath2 } from "url";
+var rule = (action, resource, effect) => ({ action, resource, effect });
+var SPEC_SHELL_ALLOW = [
+  "bd *",
+  "BEADS_DOLT_SHARED_SERVER= BEADS_DIR=*bd-embedded-write-runner.js* -- bd *",
+  "specify *",
+  ".specify/scripts/*",
+  ".specify/extensions/*",
+  "bash .specify/*",
+  "sh .specify/*",
+  "git status*",
+  "git diff*",
+  "git log*",
+  "git show*",
+  "git branch*",
+  "git rev-parse*",
+  "git ls-files*",
+  "git merge-base*",
+  "git switch *"
+];
+var SPEC_SHELL_DENY = [
+  "git branch* -d*",
+  "git branch* -D*",
+  "git branch* --delete*",
+  "git branch* -m*",
+  "git branch* -M*",
+  "git branch* --move*",
+  "git branch* -f*",
+  "git branch* --force*",
+  "git switch* --discard-changes*",
+  "git switch* -f*",
+  "git switch* --force*",
+  "git switch* -C*"
+];
+var NEVER = ["git push*", "git -C * push*", "git -c * push*", "rm -rf*"];
+var SPEC_HELPERS = ["scout", "researcher", "architect", "speckit-verify", "speckit-sync"];
+var SPEC_TOOLS = [
+  "read",
+  "ls",
+  "grep",
+  "find",
+  "bash",
+  "edit",
+  "write",
+  "subagent",
+  "speckit_setup",
+  "speckit_start",
+  "speckit_commit"
+];
+var SPEC_RULES = [
+  rule("*", "*", "deny"),
+  rule("read", "*", "allow"),
+  rule("read", "*.env", "ask"),
+  rule("read", "*.env.*", "ask"),
+  rule("read", "*.env.example", "allow"),
+  rule("external_directory", "*", "ask"),
+  rule("edit", "*", "ask"),
+  rule("edit", "specs/*", "allow"),
+  rule("edit", ".specify/*", "allow"),
+  rule("shell", "*", "ask"),
+  ...SPEC_SHELL_ALLOW.map((pattern) => rule("shell", pattern, "allow")),
+  ...SPEC_SHELL_DENY.map((pattern) => rule("shell", pattern, "deny")),
+  ...NEVER.map((pattern) => rule("shell", pattern, "deny")),
+  rule("subagent", "*", "deny"),
+  ...SPEC_HELPERS.map((name) => rule("subagent", name, "allow"))
+];
+var MAIN_SESSION_NOTE = "You run as the main session, not as a subagent. Where these instructions say to ask through your supervisor with `contact_supervisor`, ask the user directly in your reply instead, one question at a time with your recommendation.";
+function shippedSpecRole() {
+  return readFileSync6(fileURLToPath2(new URL("../agents/spec.md", import.meta.url)), "utf8").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
+}
+function specMode(role = shippedSpecRole) {
+  let body;
+  try {
+    body = role();
+  } catch {
+    body = "Drive one SpecKit feature from setup through specify, clarify, plan, tasks as beads and analyze, with the speckit tools.";
+  }
+  return {
+    id: "spec",
+    name: "Spec",
+    purpose: "you drive one SpecKit feature from setup through specify, clarify, plan, tasks as beads and analyze. You write spec artifacts and never implement.",
+    allowed: "`specs/` and `.specify/`; any other edit needs the user's approval",
+    next: "leave with `/mode off` to implement, or run `/speckit.implement`",
+    tools: SPEC_TOOLS,
+    rules: SPEC_RULES,
+    role: `${MAIN_SESSION_NOTE}
+
+${body}`
+  };
+}
+
 // plugins/speckit-beads/pi-src/speckit-beads.ts
 var READY_TYPE = "speckit-ready";
 var STALL_MS = 120000;
@@ -3843,6 +3950,7 @@ function notify(ctx, message) {
 `);
 }
 function setupSpeckitPi(pi, deps = {}) {
+  offerPiMode(pi.events, specMode());
   const settingsPath = deps.settingsPath ?? join10(getAgentDir(), PI_SETTINGS_FILE);
   const loaded = loadPiPluginSettings(settingsPath, "speckit-beads", "the defaults apply");
   const options = parseOptions(loaded.options, PI_INTEGRATION);
