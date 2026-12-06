@@ -44,7 +44,25 @@ The agents no longer select `mcp:context7`, because a selection lives only in th
 
 `/mode off` restores the tools that were active before the first mode and tells the model the mode ended. `/mode` with no argument shows the current mode.
 
-`Ctrl+Alt+M` (Ctrl+Option+M on macOS) steps through the modes in a fixed order: off, `debug`, `refactor`, `concept`, then off again. Each step works the same as typing the matching `/mode` command. Plan mode belongs to Plannotator (`Ctrl+Alt+P`) and is not part of this cycle.
+`Ctrl+Alt+M` (Ctrl+Option+M on macOS) steps through the modes in a fixed order: off, `debug`, `refactor`, `concept`, then any mode another package adds, then off again. Each step works the same as typing the matching `/mode` command. Plan mode belongs to Plannotator (`Ctrl+Alt+P`) and is not part of this cycle.
+
+#### Modes from other packages
+
+Another pi package can add a mode through `@srobroek/opencode-lib/pi-mode-registry`. It
+sends the mode as data over pi's event bus:
+
+- an id and a name
+- the reminder text and role instructions
+- a tool list
+- OpenCode-style permission rules
+
+This extension lists the mode in `/mode` and the cycle, after the built-in modes. It
+enforces the mode's rules with the same path and shell checks. This extension drops an
+offer whose id another mode already uses, so no package can replace a built-in mode.
+Either package may load first: each one announces itself, and the other answers.
+
+speckit-beads uses this to add `spec`. A session that does not load the offering package
+reads a recorded offered mode as no mode.
 
 Each `/mode` change appends an entry to the session branch with the mode and the user's tool list: the tools active before the first mode, or the tools `/mode off` restored. A resumed session and `/tree` read the last entry on the new branch:
 

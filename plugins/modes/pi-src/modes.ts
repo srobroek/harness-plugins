@@ -10,18 +10,23 @@ import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
+import { receivePiModes } from "@srobroek/opencode-lib/pi-mode-registry"
 import type { TSchema } from "typebox"
 import { headRefusal } from "../opencode/src/head-guard.ts"
 import {
   type AgentId,
+  addMode,
+  BUILTIN_MODES,
   branchMode,
   childMode,
   decideToolCall,
   enterReminder,
   leaveReminder,
-  MODE_CHOICES,
   MODE_CYCLE_SHORTCUT,
+  type ModeCatalog,
+  type ModeSpec,
   type ModeState,
+  modeChoices,
   nextModeChoice,
   readState,
   STATUS_TOOL,
@@ -39,7 +44,7 @@ export function isOmpHost(pi: ExtensionAPI): boolean {
   return (pi as ExtensionAPI & { runtime?: unknown }).runtime !== undefined
 }
 
-/** The role instructions for `mode` in the main session: the body of its shipped agent file. */
+/** The role instructions for a built-in `mode` in the main session: the body of its shipped agent file. An offered mode brings its own. */
 export type RoleText = (mode: AgentId) => string
 
 const shippedRole: RoleText = (mode) =>
@@ -69,18 +74,22 @@ export function registerModes(pi: ExtensionAPI, overrides: Overrides = {}): void
   const headCheck = overrides.headCheck ?? ((workdir: string) => headRefusal(workdir))
   const home = overrides.home ?? homedir()
   let state: ModeState = {}
+  /** The modes `/mode` offers: the built-in ones, then those other packages offered, in arrival order. */
+  let modes: ModeCatalog = BUILTIN_MODES
   /** Reminders for the next turn of the main session. */
   let pending: string[] = []
 
   /** A child launched as a mode agent runs as that mode; otherwise the main session's `/mode` decides. */
-  const activeMode = (ctx: ExtensionContext): { mode?: AgentId; child: boolean } => {
+  const activeMode = (ctx: ExtensionContext): { mode?: ModeSpec; child: boolean } => {
     const child = childMode(ctx.getSystemPrompt() ?? "", pi.getSessionName(), hasParent(ctx))
-    return child === undefined ? { mode: state.mode, child: false } : { mode: child, child: true }
+    if (child !== undefined) return { mode: BUILTIN_MODES.get(child), child: true }
+    return { mode: state.mode === undefined ? undefined : modes.get(state.mode), child: false }
   }
 
-  const entering = (mode: AgentId): string => {
+  const entering = (mode: ModeSpec): string => {
     try {
-      return `${enterReminder(mode)}\n\n${role(mode)}`
+      const text = mode.builtin === undefined ? mode.role : role(mode.builtin)
+      return text === undefined || text.trim() === "" ? enterReminder(mode) : `${enterReminder(mode)}\n\n${text.trim()}`
     } catch {
       return enterReminder(mode)
     }
@@ -95,14 +104,20 @@ export function registerModes(pi: ExtensionAPI, overrides: Overrides = {}): void
     parameters: { type: "object", properties: {}, additionalProperties: false } as unknown as TSchema,
     defaultActive: false,
     async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
-      return { content: [{ type: "text", text: statusText(activeMode(ctx).mode, { cwd: ctx.cwd, home }, { omp }) }], details: {} }
+      return { content: [{ type: "text", text: statusText(activeMode(ctx).mode, { cwd: ctx.cwd, home }, { omp }, modes) }], details: {} }
     },
   })
   if (omp) return
 
+  // Other packages (speckit-beads' `spec`) offer modes over the event bus; the guard enforces their rules.
+  // A mode whose id is taken is dropped, so a package cannot replace a built-in mode's rules.
+  receivePiModes(pi.events, (offered) => {
+    modes = addMode(modes, offered) ?? modes
+  })
+
   /** The `/mode` states recorded on `entries`, oldest first. */
   const states = (entries: readonly { type: string; customType?: string; data?: unknown }[]) =>
-    entries.filter((entry) => entry.type === "custom" && entry.customType === STATE_ENTRY).map((entry) => readState(entry.data))
+    entries.filter((entry) => entry.type === "custom" && entry.customType === STATE_ENTRY).map((entry) => readState(entry.data, modes))
 
   /**
    * Bring the mode in line with the branch now active. The state being left is the one in memory, or,
@@ -113,16 +128,18 @@ export function registerModes(pi: ExtensionAPI, overrides: Overrides = {}): void
     const target = states(ctx.sessionManager.getBranch()).at(-1) ?? {}
     const left = state.mode !== undefined || !oldLeafId ? state : (states(ctx.sessionManager.getBranch(oldLeafId)).at(-1) ?? {})
     const earliest = states(ctx.sessionManager.getEntries()).find((recorded) => recorded.saved !== undefined)?.saved
-    const next = branchMode(target, left, earliest)
+    const next = branchMode(target, left, earliest, modes)
     if (next.tools !== undefined) pi.setActiveTools([...next.tools])
     state = next.state
-    pending = state.mode === undefined ? [] : [entering(state.mode)]
+    const mode = state.mode === undefined ? undefined : modes.get(state.mode)
+    pending = mode === undefined ? [] : [entering(mode)]
   }
 
   pi.on("session_start", (_event, ctx) => restore(ctx))
   pi.on("session_tree", (event, ctx) => restore(ctx, event.oldLeafId))
   pi.on("session_compact", () => {
-    if (state.mode !== undefined) pending = [entering(state.mode)]
+    const mode = state.mode === undefined ? undefined : modes.get(state.mode)
+    if (mode !== undefined) pending = [entering(mode)]
   })
 
   pi.on("before_agent_start", (_event, ctx) => {
@@ -141,9 +158,9 @@ export function registerModes(pi: ExtensionAPI, overrides: Overrides = {}): void
 
   /** Switch the main session to `choice` (a mode or `off`), as `/mode <choice>` does. */
   const apply = (choice: string, ctx: ExtensionContext) => {
-    const next = switchMode(state, choice, pi.getActiveTools())
+    const next = switchMode(state, choice, pi.getActiveTools(), modes)
     if (next === undefined) {
-      ctx.ui.notify(`Unknown mode "${choice}". Use /mode ${MODE_CHOICES.join("|")}.`, "error")
+      ctx.ui.notify(`Unknown mode "${choice}". Use /mode ${modeChoices(modes).join("|")}.`, "error")
       return
     }
     if (next.tools !== undefined) pi.setActiveTools([...next.tools])
@@ -155,15 +172,18 @@ export function registerModes(pi: ExtensionAPI, overrides: Overrides = {}): void
   }
 
   pi.registerCommand("mode", {
-    description: "Work as debug, refactor or concept with its tools and guard; /mode off leaves",
+    description: "Work in a mode (debug, refactor, concept, or one a package adds) with its tools and guard; /mode off leaves",
     getArgumentCompletions: (prefix) => {
-      const items = MODE_CHOICES.filter((choice) => choice.startsWith(prefix.trim())).map((value) => ({ value, label: value }))
+      const items = modeChoices(modes)
+        .filter((choice) => choice.startsWith(prefix.trim()))
+        .map((value) => ({ value, label: value }))
       return items.length > 0 ? items : null
     },
     handler: async (args, ctx) => {
       const choice = args.trim()
       if (choice === "") {
-        ctx.ui.notify(state.mode === undefined ? "No mode is active. Use /mode debug|refactor|concept." : `Mode: ${state.mode}. Leave with /mode off.`, "info")
+        const usage = modeChoices(modes).filter((id) => id !== "off").join("|")
+        ctx.ui.notify(state.mode === undefined ? `No mode is active. Use /mode ${usage}.` : `Mode: ${state.mode}. Leave with /mode off.`, "info")
         return
       }
       apply(choice, ctx)
@@ -171,13 +191,13 @@ export function registerModes(pi: ExtensionAPI, overrides: Overrides = {}): void
   })
 
   pi.registerShortcut(MODE_CYCLE_SHORTCUT, {
-    description: "Cycle modes: off, debug, refactor, concept, off",
-    handler: (ctx) => apply(nextModeChoice(state.mode), ctx),
+    description: "Cycle modes: off, each mode in turn, then off",
+    handler: (ctx) => apply(nextModeChoice(state.mode, modes), ctx),
   })
 
   pi.on("tool_call", async (event, ctx) => {
     // Until the session's mode is known, a failure refuses: this session may be a mode agent's child.
-    let active: { mode?: AgentId; child: boolean } = { child: true }
+    let active: { mode?: ModeSpec; child: boolean } = { child: true }
     try {
       active = activeMode(ctx)
       const { mode, child } = active
@@ -185,7 +205,7 @@ export function registerModes(pi: ExtensionAPI, overrides: Overrides = {}): void
       const verdict = decideToolCall(mode, event.toolName, event.input, { cwd: ctx.cwd, home })
       if (verdict.effect === "deny") return { block: true, reason: verdict.reason }
       if (verdict.effect === "ask") {
-        if (!child && ctx.hasUI && (await ctx.ui.confirm(`${mode} mode`, `${verdict.reason}. Allow this call?`))) return
+        if (!child && ctx.hasUI && (await ctx.ui.confirm(`${mode.name} mode`, `${verdict.reason}. Allow this call?`))) return
         return { block: true, reason: `${verdict.reason}; ${child ? "a subagent cannot ask the user" : "the user did not approve it"}` }
       }
       if (verdict.effect === "allow" && verdict.headCheck !== undefined) {
