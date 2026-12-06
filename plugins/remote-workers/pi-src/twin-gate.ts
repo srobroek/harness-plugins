@@ -1,6 +1,7 @@
 // Steers `subagent` launches between an agent and its remote twin (lib/src/remote-twins.ts):
 // a launch with a `machine` names the twin, and a launch without one names the agent.
-// Reads the tool input only; a workflow script's `runs.run` calls are not visible here (accepted gap).
+// It reads the launch shapes pi-subagents 0.90 accepts. A management call (`action`) passes, and so
+// does an inline or file workflow script: its `runs.run` calls are opaque here (accepted gap).
 
 import { twinFor, twinOf } from "@srobroek/opencode-lib/remote-twins"
 
@@ -9,27 +10,44 @@ const NO_WORKAROUND =
 
 type Launch = { agent: string; machine: string | undefined }
 
-/** A launch's machine: `machine` or `options.machine`, when it names one. `false` clears an inherited one. */
-function machineOf(record: Record<string, unknown>, inherited: string | undefined): string | undefined {
-  const options = record.options !== null && typeof record.options === "object" ? (record.options as Record<string, unknown>) : {}
-  for (const value of [record.machine, options.machine]) {
-    if (value === false) return undefined
-    if (typeof value === "string" && value.trim() !== "") return value
-  }
-  return inherited
+const record = (value: unknown): Record<string, unknown> | undefined =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
+
+/** pi-subagents drops the string "null", which some models send for an unset field (#3285). */
+const present = <T,>(value: T): T | undefined => (value === "null" ? undefined : value)
+
+/** A non-blank string, trimmed. */
+function text(value: unknown): string | undefined {
+  const given = present(value)
+  return typeof given === "string" && given.trim() !== "" ? given.trim() : undefined
 }
 
-/** Every agent launch in a `subagent` tool input, with the machine it runs on: a single launch, `tasks`, `chain`, workflow `args`. */
-export function launchesOf(input: unknown, inherited?: string): Launch[] {
-  if (Array.isArray(input)) return input.flatMap((item) => launchesOf(item, inherited))
-  if (input === null || typeof input !== "object") return []
-  const record = input as Record<string, unknown>
-  const machine = machineOf(record, inherited)
-  const own = typeof record.agent === "string" ? [{ agent: record.agent, machine }] : []
-  const nested = Object.entries(record)
-    .filter(([key]) => key !== "options" && key !== "agent")
-    .flatMap(([, value]) => launchesOf(value, machine))
-  return [...own, ...nested]
+/** The agent names of `tasks` and `chain` items, including a chain step's `parallel` items. */
+function stepAgents(params: Record<string, unknown>): string[] {
+  const items = (value: unknown) => (Array.isArray(value) ? value.map(record).filter((item) => item !== undefined) : [])
+  const tasks = items(present(params.tasks))
+  const chain = items(present(params.chain))
+  return [...tasks, ...chain, ...chain.flatMap((step) => items(step.parallel))].flatMap((item) => text(item.agent) ?? [])
+}
+
+/** Every agent a `subagent` call launches, with its machine; empty for a management call or a workflow script. */
+export function launchesOf(input: unknown): Launch[] {
+  const params = record(input)
+  if (params === undefined || text(params.action) !== undefined) return []
+  const options = record(present(params.options)) ?? {}
+  if (text(options.script) !== undefined) return []
+  const machine = text(params.machine) ?? text(options.machine)
+  const workflow = present(params.workflow)
+  let agents: string[]
+  if (workflow === undefined || workflow === false || workflow === "false") {
+    agents = [...(text(params.agent) ? [text(params.agent) as string] : []), ...stepAgents(params)]
+  } else if (typeof workflow === "string" && workflow !== "true" && !workflow.includes("/")) {
+    // A named workflow such as "parallel" or "chain" takes its steps in args.
+    agents = stepAgents(record(present(params.args)) ?? {})
+  } else {
+    agents = []
+  }
+  return agents.map((agent) => ({ agent, machine }))
 }
 
 /** Why the launch names the wrong one of an agent and its twin, or undefined. */

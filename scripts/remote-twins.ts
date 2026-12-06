@@ -11,31 +11,36 @@ export const twinComment = (source: string): string =>
 
 /**
  * The twin of one Pi agent file: the same body and frontmatter, renamed to `<agent>-remote`, with a
- * description that says when to launch it, and without `subagentOnlyExtensions` (a single line or a
- * block list).
+ * description that says when to launch it, and without `subagentOnlyExtensions`. That key's whole
+ * block goes: a one-line value, or its indented items with any blank or comment lines among them.
+ * A CRLF file is read as LF; the twin is written with LF.
  */
-export function twinText(text: string, agent: string): string {
+export function twinText(source: string, agent: string): string {
+  const text = source.replace(/\r\n/g, "\n")
   const match = /^---\n([\s\S]*?)\n---\n/.exec(text)
   if (match === null) throw new Error(`${agent}.pi.md has no frontmatter`)
-  const lines = (match[1] as string).split("\n")
   const kept: string[] = [twinComment(`${agent}.pi.md`)]
   let skipping = false
   let renamed = false
-  for (const line of lines) {
-    if (skipping && /^\s+(-|\S)/.test(line)) continue
+  for (const line of (match[1] as string).split("\n")) {
+    // A top-level key ends the skipped block; indented, blank and comment lines stay inside it.
+    if (skipping && (/^\s/.test(line) || line === "" || line.startsWith("#"))) continue
     skipping = false
-    if (/^subagentOnlyExtensions:/.test(line)) {
+    const key = /^([A-Za-z][\w-]*):(.*)$/.exec(line)
+    if (key?.[1] === "subagentOnlyExtensions") {
       skipping = true
       continue
     }
-    if (line === `name: ${agent}`) {
+    if (key?.[1] === "name") {
+      if ((Bun.YAML.parse(line) as { name?: unknown }).name !== agent) throw new Error(`${agent}.pi.md does not set name: ${agent}`)
       kept.push(`name: ${remoteTwinName(agent)}`)
       renamed = true
       continue
     }
-    const description = /^description: "(.*)"$/.exec(line)
-    if (description !== null) {
-      kept.push(`description: "${agent} for a launch with machine set; the machine supplies its extensions. ${description[1]}"`)
+    if (key?.[1] === "description") {
+      const description = (Bun.YAML.parse(line) as { description?: unknown }).description
+      if (typeof description !== "string") throw new Error(`${agent}.pi.md has a description that is not one line of text`)
+      kept.push(`description: ${JSON.stringify(`${agent} for a launch with machine set; the machine supplies its extensions. ${description}`)}`)
       continue
     }
     kept.push(line)

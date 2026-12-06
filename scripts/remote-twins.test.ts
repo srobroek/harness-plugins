@@ -15,6 +15,23 @@ describe("twinText", () => {
     )
   })
 
+  test("drops a block list with blank and comment lines inside it, so the next key keeps its own items", () => {
+    const source = "---\nname: c\nsubagentOnlyExtensions:\n  - npm:a\n\n# note\n  - npm:b\nskills:\n  - s\n---\nB\n"
+    const twin = twinText(source, "c")
+    const data = Bun.YAML.parse(twin.split("---\n")[1] as string) as Record<string, unknown>
+    expect(data).toEqual({ name: "c-remote", skills: ["s"] })
+  })
+
+  test("reads CRLF and every description scalar form; the result parses as YAML with the new name and description", () => {
+    for (const description of ['"Say \\"hi\\"."', "'It''s here.'", "Plain text, here."]) {
+      const twin = twinText(`---\r\nname: c\r\ndescription: ${description}\r\n---\r\nBody\r\n`, "c")
+      const data = Bun.YAML.parse(twin.split("---\n")[1] as string) as Record<string, string>
+      expect(data.name).toBe("c-remote")
+      expect(data.description).toBe(`c for a launch with machine set; the machine supplies its extensions. ${(Bun.YAML.parse(`d: ${description}`) as { d: string }).d}`)
+      expect(twin.endsWith("---\nBody\n")).toBe(true)
+    }
+  })
+
   test("drops a one-line subagentOnlyExtensions and refuses a file without the agent's name", () => {
     expect(twinText("---\nname: m\nsubagentOnlyExtensions: npm:pi-lens\n---\nB\n", "m")).not.toContain("subagentOnlyExtensions")
     expect(() => twinText("---\nname: other\n---\nB\n", "m")).toThrow("does not set name: m")

@@ -1826,26 +1826,36 @@ function twinOf(name) {
 
 // plugins/remote-workers/pi-src/twin-gate.ts
 var NO_WORKAROUND = "Do not work around this refusal with a wrapper, another tool or a subagent; use the named agent, or ask the user for permission.";
-function machineOf(record, inherited) {
-  const options = record.options !== null && typeof record.options === "object" ? record.options : {};
-  for (const value of [record.machine, options.machine]) {
-    if (value === false)
-      return;
-    if (typeof value === "string" && value.trim() !== "")
-      return value;
-  }
-  return inherited;
+var record = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
+var present = (value) => value === "null" ? undefined : value;
+function text2(value) {
+  const given = present(value);
+  return typeof given === "string" && given.trim() !== "" ? given.trim() : undefined;
 }
-function launchesOf(input, inherited) {
-  if (Array.isArray(input))
-    return input.flatMap((item) => launchesOf(item, inherited));
-  if (input === null || typeof input !== "object")
+function stepAgents(params) {
+  const items = (value) => Array.isArray(value) ? value.map(record).filter((item) => item !== undefined) : [];
+  const tasks = items(present(params.tasks));
+  const chain = items(present(params.chain));
+  return [...tasks, ...chain, ...chain.flatMap((step) => items(step.parallel))].flatMap((item) => text2(item.agent) ?? []);
+}
+function launchesOf(input) {
+  const params = record(input);
+  if (params === undefined || text2(params.action) !== undefined)
     return [];
-  const record = input;
-  const machine = machineOf(record, inherited);
-  const own = typeof record.agent === "string" ? [{ agent: record.agent, machine }] : [];
-  const nested = Object.entries(record).filter(([key]) => key !== "options" && key !== "agent").flatMap(([, value]) => launchesOf(value, machine));
-  return [...own, ...nested];
+  const options = record(present(params.options)) ?? {};
+  if (text2(options.script) !== undefined)
+    return [];
+  const machine = text2(params.machine) ?? text2(options.machine);
+  const workflow = present(params.workflow);
+  let agents;
+  if (workflow === undefined || workflow === false || workflow === "false") {
+    agents = [...text2(params.agent) ? [text2(params.agent)] : [], ...stepAgents(params)];
+  } else if (typeof workflow === "string" && workflow !== "true" && !workflow.includes("/")) {
+    agents = stepAgents(record(present(params.args)) ?? {});
+  } else {
+    agents = [];
+  }
+  return agents.map((agent) => ({ agent, machine }));
 }
 function twinLaunchProblem(input) {
   for (const { agent, machine } of launchesOf(input)) {

@@ -179,7 +179,8 @@ It leaves the branch in place.
   A machine that ends up ahead makes home the side that is behind.
 - remote-workers writes no settings. Until you add the `subagents.machines` entry that provision
   suggests, placement has no root for the machine and cleanup refuses.
-- The launch gate reads the `subagent` tool input. It does not see the `runs.run` calls of a
+- The launch gate reads the `subagent` tool input: single launches, `tasks`, `chain` and a named
+  workflow's `args`. It skips management calls, and it does not see the `runs.run` calls of a
   workflow script.
 - The tools do not launch agents. Launching, brokering and landing follow the `remote-workers`
   skill.
