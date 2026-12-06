@@ -30,6 +30,9 @@
     "concerns": "bun scripts/check-concerns.ts",
     "release": "multi-semantic-release --no-ci"
   },
+  "dependencies": {
+    "yaml": "2.9.1"
+  },
   "devDependencies": {
     "@anolilab/multi-semantic-release": "4.6.3",
     "@anthropic-ai/claude-code": "2.1.334",

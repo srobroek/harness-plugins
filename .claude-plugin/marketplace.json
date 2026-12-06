@@ -36,6 +36,15 @@
       "repository": "https://github.com/srobroek/harness-plugins"
     },
     {
+      "name": "authoring",
+      "description": "Write and audit agentic tooling: skills, agents, steering, plugins, tools, gates, commands and formulas, with a lint tool and auto-lint.",
+      "source": "./plugins/authoring/claude",
+      "version": "0.0.0",
+      "category": "development",
+      "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/authoring",
+      "repository": "https://github.com/srobroek/harness-plugins"
+    },
+    {
       "name": "aws",
       "description": "AWS working guidance: route AWS tasks through the AWS MCP Server's guided skills, verify against AWS documentation, and price with the AWS Pricing MCP server.",
       "source": "./plugins/aws/claude",

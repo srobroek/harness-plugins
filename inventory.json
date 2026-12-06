@@ -503,6 +503,41 @@
       "scope": "global"
     },
     {
+      "name": "authoring",
+      "version": "0.0.0",
+      "description": "Write and audit agentic tooling: skills, agents, steering, plugins, tools, gates, commands and formulas, with a lint tool and auto-lint.",
+      "category": "development",
+      "harnesses": {
+        "claude": {
+          "skills": [
+            "agentic-authoring"
+          ],
+          "agents": [],
+          "commands": [],
+          "rules": [],
+          "hooks": [],
+          "tools": [],
+          "extensions": [],
+          "mcp": []
+        },
+        "pi": {
+          "skills": [
+            "agentic-authoring"
+          ],
+          "agents": [],
+          "commands": [],
+          "rules": [],
+          "hooks": [],
+          "tools": [],
+          "extensions": [
+            "authoring"
+          ],
+          "mcp": []
+        }
+      },
+      "scope": "global"
+    },
+    {
       "name": "autopilot",
       "version": "2.1.6",
       "description": "Unattended runs: /autopilot arms a no-questions session with a journal, a 4-minute tick and stop conditions.",

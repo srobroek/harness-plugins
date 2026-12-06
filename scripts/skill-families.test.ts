@@ -8,6 +8,8 @@ const PLUGINS = path.join(import.meta.dir, "..", "plugins")
 /** The id prefixes of a plugin's skills, when they are not the plugin name. */
 const FAMILIES: Readonly<Record<string, readonly string[]>> = {
   "agent-reviewer": ["review"],
+  // The user named the skill `agentic-authoring`; `authoring` alone reads as prose authoring.
+  authoring: ["agentic"],
   journeys: ["journey", "journeys"],
   // The agents' skill allowlists name `speckit-*`, which also covers spec-kit's own skills.
   "speckit-beads": ["speckit"],

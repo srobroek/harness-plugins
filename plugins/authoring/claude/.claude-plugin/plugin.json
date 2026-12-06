@@ -1,0 +1,12 @@
+{
+  "name": "authoring",
+  "description": "Write and audit agentic tooling: skills, agents, steering, plugins, tools, gates, commands and formulas, with a lint tool and auto-lint.",
+  "version": "0.0.0",
+  "author": {
+    "name": "Sjors Robroek",
+    "url": "https://github.com/srobroek"
+  },
+  "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/authoring",
+  "repository": "https://github.com/srobroek/harness-plugins",
+  "license": "Apache-2.0"
+}
