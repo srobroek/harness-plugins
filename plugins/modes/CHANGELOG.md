@@ -1,3 +1,9 @@
+## modes [2.2.0](https://github.com/srobroek/harness-plugins/compare/modes--v2.1.0...modes--v2.2.0) (2026-12-06)
+
+### Features
+
+* **modes:** accept /mode modes from other pi packages ([ad0ab4b](https://github.com/srobroek/harness-plugins/commit/ad0ab4b35adba10cb99b70795ce636bfc6fb9df1))
+
 ## modes [2.1.0](https://github.com/srobroek/harness-plugins/compare/modes--v2.0.6...modes--v2.1.0) (2026-12-06)
 
 ### Features
