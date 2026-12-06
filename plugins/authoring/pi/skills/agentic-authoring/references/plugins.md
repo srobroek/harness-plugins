@@ -70,10 +70,13 @@ The repository builds every harness tree from one source per plugin:
 
 - chezmoi owns machine-wide harness configuration under `~/.pi/agent/` and `~/.claude/`:
   settings, MCP servers, the global steering, and user extensions, skills and prompt templates.
+  Edit their chezmoi source with the `chezmoi-editor` skill, when installed, not the deployed files.
 - harness-plugins owns the installable packages. A change reaches pi after `pi update --extensions`,
   and a running session after `/reload`. `pi list` shows the installed packages, and `pi mcp list`
   shows the MCP servers.
-- A project keeps its own configuration under `.pi/` and `.claude/`. After the user trusts the
+- A project keeps its own configuration under `.pi/` and `.claude/`. For pi, settings go in
+  `.pi/settings.json`, MCP servers in `.pi/mcp.json`, skills in `.pi/skills/` and prompt templates in
+  `.pi/prompts/`. After the user trusts the
   project, pi loads its packages and resources. Review its executable extensions and its configuration before you grant trust.
 
 ## Commits and releases
