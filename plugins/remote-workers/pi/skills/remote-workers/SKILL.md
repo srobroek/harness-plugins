@@ -44,6 +44,9 @@ Run `remote_workers_doctor` with `machine`, the clone `path` and `fix: true` on 
 | `child-gates` | advisory: `warn` on gate-plan drift or an unreadable plan, `skip` when neither side has a plan command; never fails and never blocks a launch |
 | `clone` | the clone is clean, on its default branch, at origin's HEAD |
 | `disk`, `load` | as in step 1, with `lanes` already placed |
+| `beads-server-mode`, `dolt`, `gitlab`, `sccache` | advisory, `pass`, `warn` or `skip` only: `BEADS_DOLT_SERVER_MODE` set on the machine; the clone's Dolt server (from `.beads/metadata.json`, server mode only) accepts a TCP connect; `ssh -T git@gitlab.aws.dev` answers; `sccache` is on PATH |
+
+The report is advice: the doctor never launches or blocks a launch, and a `fail` is yours to act on.
 | `machine-settings` | `warn` only: the machine has no `subagents.machines` cwd (the detail holds the entry to add), the machine is not a Herdr saved machine, or an entry names a label Herdr has not saved |
 
 With `fix`, when `pi` or `packages` differ, it runs `pi update --extensions` on the machine, and `pi update --self` first when the machine's pi is older, then probes and compares again. `fix.changed` lists what the update changed, and `fix.stillBehind` says the machine still differs. When home is the side that is behind, nothing is updated: `fix.homeBehind` tells you to run `pi update --extensions` and `/reload` at home. Do that yourself only if the user asks; no tool updates home.
@@ -99,14 +102,21 @@ A leaf cannot read the home machine's files, `.git/agent-scratch/` included. Eve
 
 ## Beads across machines
 
-The ledger stays at home. The orchestrator claims, comments on and closes beads, and a leaf on another machine runs no `bd` writes and reports in its reply.
+The orchestrator owns the bead. A leaf on another machine runs no `bd` writes: it claims, closes and comments on nothing.
 
-When orchestrators on several hosts share one ledger through its Dolt remote, each follows the federated-ledger rules in the `beads-guide` skill's `references/ledger.md`:
+- Before you launch the leaf, claim the bead with `bd update <id> --claim`.
+- Workers use the fleet's central Dolt server. The `BEADS_DOLT_SERVER_*` variables in `~/.config/fleet/env` select it.
+- ctrl stays embedded for repos not yet moved to the server.
+- When the clone has a `.beads` directory, provision always runs `bd bootstrap --yes`, in server mode too: there it clones a missing database onto the server.
+- The leaf returns its result in its reply. The orchestrator records what matters with `bd comment`.
+- The landing step closes the bead. `delivery_land` runs first. Then run the `bd update` and `bd close` commands from its result. They record `metadata.merge_sha`.
 
-- claim with a pull, an immediate push and a re-read;
-- pull before a close and push after it;
-- use an actor that names its host;
-- respect the epic's `remote_workers_host` owner;
+Orchestrators on a second host may share one ledger through its Dolt remote. They follow the federated-ledger rules in the `beads-guide` skill's `references/ledger.md`:
+
+- claim with a pull, an immediate push and a re-read
+- pull before a close and push after it
+- use an actor that names its host
+- respect the epic's `remote_workers_host` owner
 - add a `bd comment` on the epic at each milestone and at the end.
 
-Check a host's ledger with the `beads_preflight` tool, or `preflight.py` of the `beads-guide` skill, and fix its remote as its `references/setup.md` says.
+Check a host's ledger with the `beads_preflight` tool or the `beads-guide` skill's `preflight.py`. Fix its remote as `references/setup.md` says.

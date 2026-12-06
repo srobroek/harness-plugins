@@ -46,6 +46,7 @@ Loaded in every project by the global configuration. Do not add them per project
 | agent-seance | seance subagent and read-only seance_read tool: answer a question from a past session and its subagent transcripts |
 | architecture | Architecture skills (capability-first layout, ownership boundaries, durable docs/ knowledge) and an architect subagent that writes design documents |
 | ast-grep | Structural code search with the ast-grep CLI: a skill on patterns, Rust macro and Go call gotchas, bounded output, preview-only rewrites, and when to use Semgrep or rust-analyzer instead |
+| authoring | The agentic-authoring skill for skills, agents, steering, plugins, tools, gates, commands and formulas, the authoring_lint tool, and auto-lint after pi writes and edits |
 | autopilot | Unattended runs: /autopilot arms a no-questions session with a journal, a 4-minute tick and stop conditions |
 | aws | AWS working guidance as a skill, plus the read-only AWS MCP Server and the AWS Pricing MCP server, added in AWS projects |
 | business-rules | Business rules for any project: where the logic lives, host-code guards and adapters, the CEL adoption standard, rule tests, the rules CI gate, and CEL authoring skills adapted from cel-expr/skills |

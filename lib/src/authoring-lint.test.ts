@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { parseYamlMapping, parseYamlMappingWithPackage } from "./authoring-lint/markdown.ts"
 import {
   AGENT_DESCRIPTION,
   agenticFileKind,
@@ -96,6 +97,29 @@ describe("lintOmpSyntax", () => {
   })
   test("misses other URLs and plain words", () => {
     expect(lintOmpSyntax("x.md", "See https://example.com, then run bash.")).toEqual([])
+  })
+})
+
+describe("parseYamlMapping", () => {
+  test("parses a mapping, takes the last of a duplicate key, and gives {} for a list or an empty text", () => {
+    for (const parse of [parseYamlMapping, parseYamlMappingWithPackage]) {
+      expect(parse("name: a\nname: b\nsteps: 3\n")).toEqual({ name: "b", steps: 3 })
+      expect(parse("- a\n- b\n")).toEqual({})
+      expect(parse("")).toEqual({})
+    }
+  })
+  test("under Bun throws the SyntaxError wording of Bun.YAML.parse that the CI scripts print", () => {
+    expect(typeof Bun).toBe("object")
+    expect(() => parseYamlMapping("description: a: b")).toThrow(new SyntaxError("YAML Parse error: Unexpected token"))
+    expect(() => parseYamlMapping("name: x\n\tdescription: y")).toThrow("YAML Parse error: Tab characters cannot be used as indentation")
+    expect(() => parseYamlMapping('description: "open')).toThrow("YAML Parse error: Unexpected EOF")
+  })
+  test("without Bun throws a SyntaxError with the first line of the yaml package's message", () => {
+    expect(() => parseYamlMappingWithPackage("description: a: b")).toThrow(
+      new SyntaxError("YAML Parse error: Nested mappings are not allowed in compact mappings at line 1, column 14:"),
+    )
+    expect(() => parseYamlMappingWithPackage("name: x\n\tdescription: y")).toThrow("YAML Parse error: Tabs are not allowed as indentation")
+    expect(() => parseYamlMappingWithPackage('description: "open')).toThrow('YAML Parse error: Missing closing "quote')
   })
 })
 
@@ -331,5 +355,13 @@ describe("lintAgenticFile", () => {
   test("runs the prose rules on rules files and AGENTS.md", () => {
     expect(rules(lintAgenticFile("p/rules/r.md", "NEVER use opus.", none))).toEqual(["emphasis", "model-name"])
     expect(rules(lintAgenticFile("CLAUDE.md", "You might [b](gone.md).", none))).toEqual(["relative-link", "hedge"])
+  })
+  test("skips the model-roles contract and omp syntax under the generic profile, and keeps the generic checks", () => {
+    expect(lintAgenticFile("p/agents/a.md", agent("description: d\nmodel: x/y"), none, "generic")).toEqual([])
+    expect(rules(lintAgenticFile("p/agents/a.md", agent(`description: ${long(AGENT_DESCRIPTION + 1)}`), none, "generic"))).toEqual(["agent-description"])
+    expect(rules(lintAgenticFile("p/agents/a.md", "Review.\n", none, "generic"))).toEqual(["agent-frontmatter"])
+    expect(rules(lintAgenticFile("p/agents/a.md", agent("description: bad: YAML"), none, "generic"))).toEqual(["agent-frontmatter"])
+    const text = `${skill("d")}Load skill://x. You should [b](gone.md).\n`
+    expect(rules(lintAgenticFile("s/SKILL.md", text, none, "generic"))).toEqual(["relative-link", "hedge"])
   })
 })

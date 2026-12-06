@@ -1,3 +1,9 @@
+## remote-workers [1.4.0](https://github.com/srobroek/harness-plugins/compare/remote-workers--v1.3.0...remote-workers--v1.4.0) (2026-12-06)
+
+### Features
+
+* **remote-workers:** advisory doctor checks ([#384](https://github.com/srobroek/harness-plugins/issues/384)) ([981554e](https://github.com/srobroek/harness-plugins/commit/981554e481262c192d1863f54b8fb2211710601a))
+
 ## remote-workers [1.3.0](https://github.com/srobroek/harness-plugins/compare/remote-workers--v1.2.2...remote-workers--v1.3.0) (2026-12-05)
 
 ### Features

@@ -3,6 +3,8 @@
  * function over a file's path and text; the caller reads the file and prints the findings.
  */
 
+import { parseDocument } from "yaml"
+
 export type Severity = "error" | "warning"
 
 export type Finding = {
@@ -20,12 +22,37 @@ export type Finding = {
 /** YAML frontmatter at the start of a file: `---`, the YAML, `---`. */
 export const FRONTMATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/
 
+/** `parsed` when it is a mapping, `{}` for anything else. */
+function mappingOf(parsed: unknown): Record<string, unknown> {
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
+}
+
+/**
+ * Parse YAML text with the `yaml` package, which runs under Node. Duplicate keys are accepted, the
+ * last wins. Throws a `SyntaxError` reading `YAML Parse error: <the package's first message line>`.
+ */
+export function parseYamlMappingWithPackage(text: string): Record<string, unknown> {
+  const document = parseDocument(text, { uniqueKeys: false })
+  const error = document.errors[0]
+  if (error) throw new SyntaxError(`YAML Parse error: ${error.message.split("\n")[0]}`)
+  return mappingOf(document.toJS())
+}
+
+/**
+ * Parse YAML text to its top-level mapping, `{}` when the YAML is anything else. Bun parses with
+ * `Bun.YAML.parse`, so a script run on Bun reports what it always reported; any other runtime
+ * parses with the `yaml` package, whose error messages differ in wording. Throws a `SyntaxError`
+ * when the text does not parse.
+ */
+export function parseYamlMapping(text: string): Record<string, unknown> {
+  return typeof Bun === "undefined" ? parseYamlMappingWithPackage(text) : mappingOf(Bun.YAML.parse(text))
+}
+
 /** The parsed frontmatter mapping, `{}` when the YAML is not a mapping, `undefined` when there is no frontmatter. Throws when the YAML does not parse. */
 export function frontmatterData(text: string): Record<string, unknown> | undefined {
   const match = FRONTMATTER.exec(text.replace(/^\uFEFF/, ""))
   if (!match) return undefined
-  const parsed = Bun.YAML.parse(match[1] ?? "")
-  return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
+  return parseYamlMapping(match[1] ?? "")
 }
 
 /**

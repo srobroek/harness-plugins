@@ -282,6 +282,10 @@ describe("compareProbes", () => {
       clone: "skip",
       disk: "pass",
       load: "pass",
+      "beads-server-mode": "skip",
+      dolt: "skip",
+      gitlab: "skip",
+      sccache: "skip",
     })
   })
 
@@ -362,7 +366,7 @@ describe("doctor", () => {
     expect(remote.calls).toEqual([{ script: PROBE_SCRIPT, args: [""] }])
     expect(home.calls).toEqual([{ script: PROBE_SCRIPT, args: [""] }])
     expect(report.ok).toBe(true)
-    expect(report.checks.map((c) => c.name)).toEqual(["reach", "pi", "packages", "child-gates", "clone", "disk", "load", "machine-settings"])
+    expect(report.checks.map((c) => c.name)).toEqual(["reach", "pi", "packages", "child-gates", "clone", "disk", "load", "beads-server-mode", "dolt", "gitlab", "sccache", "machine-settings"])
   })
 
   test("an unreachable machine fails reach and skips the rest", async () => {

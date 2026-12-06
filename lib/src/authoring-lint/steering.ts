@@ -4,7 +4,7 @@
  */
 
 import path from "node:path"
-import { type Finding, fencedLines, withoutCodeSpans } from "./markdown.ts"
+import { type Finding, fencedLines, parseYamlMapping, withoutCodeSpans } from "./markdown.ts"
 
 type OmpCheck = { pattern: RegExp; message: (match: string) => string }
 
@@ -49,13 +49,12 @@ export function lintSkillFrontmatter(file: string, text: string): Finding[] {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text)
   const finding = (message: string): Finding[] => [{ file, line: 1, rule: "skill-frontmatter", severity: "error", message, match: "---" }]
   if (!match) return finding("SKILL.md has no frontmatter")
-  let data: unknown
+  let fields: Record<string, unknown>
   try {
-    data = Bun.YAML.parse(match[1] ?? "")
+    fields = parseYamlMapping(match[1] ?? "")
   } catch (error) {
     return finding(`frontmatter is not valid YAML (quote values that contain ": "): ${String(error)}`)
   }
-  const fields = (data && typeof data === "object" ? data : {}) as Record<string, unknown>
   const missing = ["name", "description"].filter((key) => typeof fields[key] !== "string" || !fields[key])
   return missing.length > 0 ? finding(`frontmatter has no ${missing.join(" or ")}`) : []
 }
