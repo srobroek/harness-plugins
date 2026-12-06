@@ -8,7 +8,9 @@ description: "Use for UI: build or redesign, DESIGN.md, wireframes, prototypes, 
 This guide only routes. Before you answer or act, load the matching skill with the skill
 tool, by id, in this same turn, and every other row the task spans. Answer from the loaded
 skill, not from this table. When the work starts, builds or redesigns a UI, load
-`impeccable` first: its steering applies before any other row.
+`impeccable` first: its steering applies before any other row. Then read
+[references/impeccable-overrides.md](references/impeccable-overrides.md): where it and
+`impeccable` disagree, the overrides win.
 
 | Situation | Load skill |
 | --- | --- |

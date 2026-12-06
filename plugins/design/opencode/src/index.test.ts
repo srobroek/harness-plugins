@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { type AgentPermission, permissionEffect, readAgentFile } from "@srobroek/opencode-lib/agent-files"
@@ -140,7 +140,9 @@ test("without impeccable on PATH a cached engine runs through the vendored launc
     seen.push({ argv, unsetEnv: options.unsetEnv })
     return { kind: "exited", exitCode: 0, signalCode: null, stdout: "[]", stderr: "" }
   }
-  const cached = "/home/u/.impeccable/bin/0.1.32/impeccable"
+  // The engine version the vendored launcher pins, so a bump of the pack keeps this test honest.
+  const engine = readFileSync(new URL("../../common/skills/impeccable/scripts/VERSION", import.meta.url), "utf8").trim()
+  const cached = `/home/u/.impeccable/bin/${engine}/impeccable`
   const fake = createFakeContext({ directory: "/project" })
   await createPlugin({
     exec,

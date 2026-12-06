@@ -1,7 +1,7 @@
 ---
 name: impeccable
 description: "Use to design, redesign, critique, audit, polish or animate a frontend: pages, dashboards, app UI, components, native screens or a design system (DESIGN.md)."
-version: 4.12.0
+version: 4.13.2
 user-invocable: true
 argument-hint: "[shape · audit|critique · animate|bolder|colorize|delight|layout|overdrive|quieter|typeset · adapt|clarify|distill · harden|onboard|optimize|polish · init|document|extract|live|generate] [target]"
 license: Apache 2.0
@@ -12,7 +12,9 @@ metadata:
   opencode/autoinvoke: false
 ---
 
-<!-- Vendored from pbakaus/impeccable skill-v4.12.0 (Apache-2.0) and modified by the design plugin; see NOTICE. Written by scripts/vendor-impeccable.ts; do not edit. -->
+<!-- Vendored from pbakaus/impeccable skill-v4.13.2 (Apache-2.0) and modified by the design plugin; see NOTICE. Written by scripts/vendor-impeccable.ts; do not edit. -->
+
+**Design plugin:** before you follow any route of this skill, load the `design-guide` skill and read the `design-guide` skill's `references/impeccable-overrides.md`. Where that page and this skill disagree, the page wins.
 
 This skill gives you the tools and permission to make design that earns the name out-of-distribution craft. Work as an award-winning design director would: production-grade code, a clear POV, a deep grasp of what the client and its users need, and exceptional craft.
 

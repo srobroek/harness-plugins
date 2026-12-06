@@ -46,7 +46,7 @@ and pi. Installing the plugin installs it; `impeccable install` is not needed. `
 loads it first for any new or redesigned UI, and `ui-ux-specialist` and `ui-implementer` load
 it before they start.
 
-- Pin: release `skill-v4.12.0`. `scripts/impeccable-pins.json` approves the tarball's sha256,
+- Pin: release `skill-v4.13.2`. `scripts/impeccable-pins.json` approves the tarball's sha256,
   and the vendor script refuses to extract a tarball that does not match it.
   `common/skills/impeccable/NOTICE` records the commit and the approved digest. Each harness gets upstream's own compiled form for that harness:
   the Claude Code plugin form, and the OpenCode and pi forms with their project install path
@@ -75,6 +75,17 @@ It fetches that `skill-v<version>` tag, refuses it unless its sha256 is the appr
 the pin to `scripts/impeccable-pins.json`, rewrites `common/skills/impeccable/`, moves the pin
 in the script, `package.json` and this README, and runs `bun run build`. It fails when an
 upstream launcher no longer has the line its download guard is anchored to.
+
+Renovate watches the `skill-v*` tags and opens a pull request that moves `IMPECCABLE_VERSION`.
+That pull request fails `scripts/vendor-impeccable.test.ts` until someone runs the two commands
+above for the new version and pushes the result. It never merges on its own.
+
+The vendored text stays as upstream wrote it, apart from the install paths, the listing
+description and the launchers' download guard. Changes to the skill's behavior go in an overrides page instead:
+
+- [`impeccable-overrides.md`](common/skills/design-guide/references/impeccable-overrides.md)
+  in `design-guide`, for example a smaller harden pass and no sign-in prompt.
+- `design-guide` and the agents that use `impeccable` load it after the skill.
 
 ## Agents
 
@@ -235,7 +246,7 @@ At session start, the package looks for these tools on `PATH` and names each mis
 
 | Tool | Used for | Install |
 | --- | --- | --- |
-| `impeccable` 4.12.0 or later | `design_impeccable_scan` and the engine of the `impeccable` skill | `mise use -g npm:impeccable` |
+| `impeccable` 4.13.2 or later | `design_impeccable_scan` and the engine of the `impeccable` skill | `mise use -g npm:impeccable` |
 | `npx` | the Playwright, `accessibility-scanner` and `wire-dsl` MCP servers | `mise use -g node` |
 
 The `impeccable` skill ships with the package. Remove an earlier project copy in

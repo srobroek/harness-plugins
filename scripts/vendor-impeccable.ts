@@ -28,7 +28,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 
 /** The vendored upstream release; `bun scripts/vendor-impeccable.ts <version>` moves it. */
-export const IMPECCABLE_VERSION = "4.12.0"
+export const IMPECCABLE_VERSION = "4.13.2"
 
 export const HARNESSES = ["opencode", "claude", "pi"] as const
 export type Harness = (typeof HARNESSES)[number]
@@ -87,6 +87,17 @@ export function rewriteSkillFrontmatter(text: string): string {
   if (lines.some((line) => line.startsWith("metadata:"))) throw new Error("impeccable SKILL.md already has a metadata block; merge opencode/autoinvoke by hand")
   lines.push("metadata:", "  opencode/autoinvoke: false")
   return `---\n${lines.join("\n")}\n---\n${text.slice(front[0].length)}`
+}
+
+/** The line that sends every entry to this skill, a router, an agent or a direct load, to the design plugin's overrides. */
+export const OVERRIDES_POINTER =
+  "**Design plugin:** before you follow any route of this skill, load the `design-guide` skill and read the `design-guide` skill's `references/impeccable-overrides.md`. Where that page and this skill disagree, the page wins."
+
+/** `SKILL.md` with the overrides pointer as the first body line, right below the frontmatter. */
+export function addOverridesPointer(text: string): string {
+  const front = /^---\r?\n[\s\S]*?\r?\n---\r?\n/.exec(text)
+  if (!front) throw new Error("impeccable SKILL.md has no frontmatter")
+  return `${front[0]}\n${OVERRIDES_POINTER}\n${text.slice(front[0].length)}`
 }
 
 const SH_ANCHOR = `if [ -n "$probing" ]; then
@@ -195,62 +206,13 @@ export function harnessForm(root: string, harness: Harness, version: string): Ma
     else if (name.endsWith(".md")) {
       const text = raw.toString("utf8")
       let next = rewriteProjectPaths(text, harness)
-      if (harness !== "claude") next = rewritePluginReference(name, next)
-      if (name === "SKILL.md") next = rewriteSkillFrontmatter(next)
+      if (name === "SKILL.md") next = addOverridesPointer(rewriteSkillFrontmatter(next))
       if (next !== text) next = withModificationNote(next, version)
       contents = Buffer.from(next)
     }
     form.set(name, { contents, executable })
   }
   return form
-}
-
-/** `reference/hooks.md` for OpenCode and pi: upstream's describes the Claude Code and other harness hooks. */
-export const PLUGIN_HOOKS_REFERENCE = `# /impeccable hooks
-
-The design plugin does not install impeccable's automatic detector hook on this harness. The
-hook would run this skill's launcher after every UI file edit; the plugin runs the detector on
-request instead.
-
-## Scan route
-
-Once the changed UI is finished, run the \`design_impeccable_scan\` tool on the changed files
-or the served URL, or \`<skill-base-dir>/scripts/impeccable detect --json <targets>\`. Treat
-its findings as a corroborating signal and confirm each one on the rendered surface.
-
-Neither route downloads unasked. The tool runs the impeccable on \`PATH\`. Without it, on
-OpenCode it uses an engine cached in \`~/.impeccable\`, or refuses at once and never downloads;
-on pi it asks before npx fetches impeccable, and refuses when the session cannot ask. The
-launcher uses the engine on \`PATH\` or in \`~/.impeccable\` and downloads one only with
-\`${ALLOW_DOWNLOAD_ENV}=1\`.
-
-## Routing
-
-The first argument is the action. Defaults to \`status\`.
-
-| Action | What to do |
-|---|---|
-| \`status\` | Say the design plugin wires no hook here, then run \`<skill-base-dir>/scripts/impeccable hooks status\` and print its output for the detector ignores. |
-| \`on\` | Do not run \`hooks on\` and do not edit harness settings. Say the plugin has no per-edit hook here and name the scan route above. |
-| \`off\`, \`reset\` | Run \`<skill-base-dir>/scripts/impeccable hooks <action>\` and print its output. |
-| \`ignore-rule\`, \`ignore-file\`, \`ignore-value\` | Run \`<skill-base-dir>/scripts/impeccable hooks <action> [args...]\` and print its output. These edit the detector ignores in \`.impeccable/config.json\`, which \`design_impeccable_scan\` and manual \`detect\` runs read too; add \`--local\` only when the user asks for a private exception. |
-
-When the launcher exits 127, the engine is missing: report it and its install,
-\`${ENGINE_INSTALL}\`, and do not rerun it with \`${ALLOW_DOWNLOAD_ENV}=1\` unless the user agrees.
-`
-
-const DOCTOR_UPDATE = "`impeccable context` reports that at boot as `UPDATE_AVAILABLE` and `npx impeccable update` fixes it, or the harness's plugin manager for a plugin install."
-const DOCTOR_UPDATE_PLUGIN =
-  "`impeccable context` reports that at boot as `UPDATE_AVAILABLE`. This copy ships with the design plugin, so only the harness's plugin manager updates it, with the plugin: never run `npx impeccable update` or `impeccable install` for it."
-
-/** The OpenCode and pi references that describe an install the design plugin does not make. */
-export function rewritePluginReference(name: string, text: string): string {
-  if (name === "reference/hooks.md") return PLUGIN_HOOKS_REFERENCE
-  if (name === "reference/doctor.md") {
-    if (text.split(DOCTOR_UPDATE).length !== 2) throw new Error("reference/doctor.md: the update sentence moved; update DOCTOR_UPDATE in scripts/vendor-impeccable.ts")
-    return text.replace(DOCTOR_UPDATE, DOCTOR_UPDATE_PLUGIN)
-  }
-  return text
 }
 
 function listFiles(dir: string, prefix = ""): string[] {
@@ -301,17 +263,19 @@ its frontmatter, and each launcher a comment at the change:
   that holds SKILL.md, because a plugin installs the skill elsewhere.
 - SKILL.md, every form: the description is cut to 160 characters, the listing limit of this
   repository, and metadata opencode/autoinvoke: false is added so OpenCode lists it through
-  the design-guide router.
+  the design-guide router. A first body line sends the reader to the design plugin's
+  overrides page in design-guide before any route.
 - scripts/impeccable and scripts/impeccable.cmd: the last-resort engine download runs only
   with ${ALLOW_DOWNLOAD_ENV}=1. Without it the launcher prints the install command
   (${ENGINE_INSTALL}) and exits 127, so the engine is never fetched unasked.
-- OpenCode and pi forms: reference/hooks.md is replaced by a page that routes to the
-  design_impeccable_scan tool, because the plugin installs no hook there; reference/doctor.md
-  says the plugin manager, not npx impeccable update, updates this copy.
 
 Not vendored: upstream's Claude Code agents (impeccable-*) and its hooks. The skill falls back
 to reference/degraded/ when those agents are absent, and the design plugin runs the detector
 through its design_impeccable_scan tool instead of the hook.
+
+Not changed here: where the design plugin departs from the skill's instructions, it says so
+in its own design-guide skill (references/impeccable-overrides.md), so this copy keeps
+upstream's text.
 
 Upstream NOTICE.md, verbatim:
 
@@ -407,21 +371,27 @@ async function download(url: string): Promise<Buffer> {
 const REPO = path.join(import.meta.dir, "..")
 export const VENDOR_DIR = path.join(REPO, "plugins", "design", "common", "skills", "impeccable")
 
-/** The places that name the pin, each as [file, text before, text after]. */
-export function pinSites(from: string, to: string): Array<[string, string, string]> {
+/** The places that name the pin, each as [file, pattern of the pinned text, text for version]. */
+export function pinSites(version: string): Array<[string, RegExp, string]> {
   return [
-    [path.join(import.meta.dir, "vendor-impeccable.ts"), `IMPECCABLE_VERSION = "${from}"`, `IMPECCABLE_VERSION = "${to}"`],
-    [path.join(REPO, "plugins", "design", "package.json"), `"version": ">=${from}"`, `"version": ">=${to}"`],
-    [path.join(REPO, "plugins", "design", "README.md"), `\`impeccable\` ${from} or later`, `\`impeccable\` ${to} or later`],
+    [path.join(import.meta.dir, "vendor-impeccable.ts"), /IMPECCABLE_VERSION = "\d+\.\d+\.\d+"/, `IMPECCABLE_VERSION = "${version}"`],
+    [path.join(REPO, "plugins", "design", "package.json"), /"version": ">=\d+\.\d+\.\d+"/, `"version": ">=${version}"`],
+    [path.join(REPO, "plugins", "design", "README.md"), /`impeccable` \d+\.\d+\.\d+ or later/, `\`impeccable\` ${version} or later`],
+    [path.join(REPO, "plugins", "design", "README.md"), /release `skill-v\d+\.\d+\.\d+`/, `release \`skill-v${version}\``],
   ]
 }
 
-/** Move the pin: this script's constant, the prerequisite's minimum version and the README row. */
-function bumpPin(from: string, to: string): void {
-  for (const [file, before, after] of pinSites(from, to)) {
-    const text = readFileSync(file, "utf8")
-    if (text.split(before).length !== 2) throw new Error(`${path.relative(REPO, file)}: expected one ${before}`)
-    writeFileSync(file, text.replace(before, after))
+/**
+ * Set every pin site to `version`, each on its own. A Renovate bump moves only the constant, so
+ * the other sites can lag it; comparing against the constant would skip them.
+ */
+export function syncPins(version: string, read = (file: string) => readFileSync(file, "utf8"), write = writeFileSync): void {
+  for (const [file, pattern, text] of pinSites(version)) {
+    const current = read(file)
+    const hits = current.match(new RegExp(pattern.source, "g")) ?? []
+    if (hits.length !== 1) throw new Error(`${path.relative(REPO, file)}: expected one ${pattern.source}, found ${hits.length}`)
+    const next = current.replace(pattern, text)
+    if (next !== current) write(file, next)
   }
 }
 
@@ -470,7 +440,7 @@ async function main(args: string[]): Promise<void> {
       const next = Object.fromEntries(Object.entries({ ...pins, [version]: approved }).sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true })))
       writeFileSync(PINS_FILE, `${JSON.stringify(next, null, 2)}\n`)
     }
-    if (version !== IMPECCABLE_VERSION) bumpPin(IMPECCABLE_VERSION, version)
+    syncPins(version)
     console.log(`vendor-impeccable: wrote skill-v${version} (${commit}) to ${path.relative(REPO, VENDOR_DIR)}; ${merged.size} files`)
   } finally {
     rmSync(scratch, { recursive: true, force: true })

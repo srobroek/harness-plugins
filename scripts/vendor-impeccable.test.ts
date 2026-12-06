@@ -7,20 +7,23 @@ import { parseSkillFile } from "../lib/src/skill-files.ts"
 import { SKILL_DESCRIPTION } from "./check-descriptions.ts"
 import {
   ALLOW_DOWNLOAD_ENV,
+  addOverridesPointer,
   approvedDigest,
   HARNESSES,
   IMPECCABLE_DESCRIPTION,
   IMPECCABLE_VERSION,
   mergeForms,
+  OVERRIDES_POINTER,
   type PackFile,
   PINS_FILE,
   PLATFORM_LICENSE_FILE,
   parseArgs,
   patchCmdLauncher,
   patchShLauncher,
-  rewritePluginReference,
+  pinSites,
   rewriteProjectPaths,
   rewriteSkillFrontmatter,
+  syncPins,
   VENDOR_DIR,
   variantName,
 } from "./vendor-impeccable.ts"
@@ -134,14 +137,41 @@ test("parseArgs reads the version and --approve", () => {
   expect(() => parseArgs(["latest"])).toThrow("is not X.Y.Z")
 })
 
-test("the OpenCode and pi references route to the scan tool and the plugin manager", () => {
-  const hooks = rewritePluginReference("reference/hooks.md", "Claude Code `.claude/settings.local.json`")
-  expect(hooks).toContain("design_impeccable_scan")
-  expect(hooks).not.toMatch(/\.claude|CLAUDE_CONFIG_DIR/)
-  const doctor =
-    "- x `impeccable context` reports that at boot as `UPDATE_AVAILABLE` and `npx impeccable update` fixes it, or the harness's plugin manager for a plugin install. Not this command's job."
-  expect(rewritePluginReference("reference/doctor.md", doctor)).toContain("only the harness's plugin manager updates it")
-  expect(() => rewritePluginReference("reference/doctor.md", "moved")).toThrow("update sentence moved")
+test("the design plugin's departures from impeccable live in its own steering, which the router and agents load", () => {
+  const design = path.join(import.meta.dir, "..", "plugins", "design")
+  const overrides = readFileSync(path.join(design, "common", "skills", "design-guide", "references", "impeccable-overrides.md"), "utf8")
+  for (const route of ["## harden", "## layout and typeset", "## doctor and updates", "## hooks", "## Sign-in", "## Critique by a subagent"])
+    expect(overrides).toContain(route)
+  expect(readFileSync(path.join(design, "common", "skills", "design-guide", "SKILL.md"), "utf8")).toContain("references/impeccable-overrides.md")
+  for (const agent of ["ui-implementer", "ui-ux-specialist"])
+    expect(readFileSync(path.join(design, "agents.src", `${agent}.md`), "utf8"), agent).toContain("references/impeccable-overrides.md")
+  expect(readFileSync(path.join(design, "agents.src", "design-critic.md"), "utf8")).toContain("not the `impeccable`\nskill's `critique` route")
+})
+
+test("a re-vendor after a constant-only Renovate bump still moves the prerequisite and README pins", () => {
+  const files = new Map(pinSites("9.9.9").map(([file]) => [file, readFileSync(file, "utf8")]))
+  const [constant] = pinSites("9.9.9")
+  files.set(constant![0], files.get(constant![0])!.replace(/IMPECCABLE_VERSION = "[\d.]+"/, 'IMPECCABLE_VERSION = "9.9.9"'))
+  syncPins("9.9.9", (file) => files.get(file)!, (file, text) => files.set(file as string, text as string))
+  for (const [file, , text] of pinSites("9.9.9")) expect(files.get(file), `${file}: ${text}`).toContain(text)
+  expect(pinSites("9.9.9").map(([, , text]) => text)).toEqual(['IMPECCABLE_VERSION = "9.9.9"', '"version": ">=9.9.9"', "`impeccable` 9.9.9 or later", "release `skill-v9.9.9`"])
+})
+
+test("SKILL.md sends every reader to the design plugin's overrides first", () => {
+  const out = addOverridesPointer("---\nname: impeccable\n---\n# Body\n")
+  expect(out).toBe(`---\nname: impeccable\n---\n\n${OVERRIDES_POINTER}\n# Body\n`)
+  for (const dir of [VENDOR_DIR, path.join(DESIGN, "pi", "skills", "impeccable"), path.join(DESIGN, "claude", "skills", "impeccable"), path.join(DESIGN, "opencode", "skills", "impeccable")])
+    expect(readFileSync(path.join(dir, "SKILL.md"), "utf8"), dir).toContain(OVERRIDES_POINTER)
+  for (const agent of ["ui-implementer", "ui-ux-specialist"])
+    expect(readFileSync(path.join(DESIGN, "common", "agents", `${agent}.pi.md`), "utf8"), agent).toContain("references/impeccable-overrides.md")
+  expect(readFileSync(path.join(DESIGN, "common", "agents", "design-critic.pi.md"), "utf8")).toContain("skill's `critique` route")
+})
+
+test("the pinned release is vendored (a Renovate bump PR fails here until it is)", () => {
+  const pins = JSON.parse(readFileSync(PINS_FILE, "utf8")) as Record<string, string>
+  const fix = `run bun scripts/vendor-impeccable.ts ${IMPECCABLE_VERSION} --approve <sha256 of your own download of the skill-v${IMPECCABLE_VERSION} tarball>`
+  expect(pins[IMPECCABLE_VERSION], `impeccable ${IMPECCABLE_VERSION} has no approved sha256: ${fix}`).toBeString()
+  expect(readFileSync(path.join(VENDOR_DIR, "SKILL.md"), "utf8").includes(`\nversion: ${IMPECCABLE_VERSION}\n`), `the vendored pack is not ${IMPECCABLE_VERSION}: ${fix}`).toBeTrue()
 })
 
 test("the vendored pack records its pin, licence and both launcher guards", () => {
@@ -182,10 +212,6 @@ for (const harness of HARNESSES) {
     expect(files.filter((name) => /\.(?:claude|opencode|pi|omp)\.[^./]+$/.test(name))).toEqual([])
     for (const name of files.filter((entry) => entry.endsWith(".md")))
       expect(readFileSync(path.join(dir, name), "utf8"), `${harness}/${name}`).not.toMatch(/\.(?:pi|opencode|claude)\/skills\/impeccable\/scripts/)
-    if (harness !== "claude") {
-      expect(readFileSync(path.join(dir, "reference", "hooks.md"), "utf8")).not.toMatch(/\.claude|CLAUDE_CONFIG_DIR/)
-      expect(readFileSync(path.join(dir, "reference", "doctor.md"), "utf8")).not.toContain("`npx impeccable update` fixes it")
-    }
   })
 }
 
