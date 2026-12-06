@@ -85,11 +85,11 @@ describe("the write planner's store classification", () => {
     })
   }
 
-  test("a readable empty carrier is still not an embedded store", () => {
+  test("a readable empty carrier leaves the mode unknown, so the write is locked", () => {
     const store = ledger("empty", (s) => writeFileSync(join(s, "metadata.json"), ""))
     expect(planEmbeddedWrites("bd update proj-1 --claim", root, { BEADS_DIR: store })).toEqual({
       kind: "writes",
-      writes: [],
+      writes: [{ offset: 0, selected: realpathSync(store), store: realpathSync(store) }],
     })
   })
 
