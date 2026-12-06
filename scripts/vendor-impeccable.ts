@@ -89,6 +89,17 @@ export function rewriteSkillFrontmatter(text: string): string {
   return `---\n${lines.join("\n")}\n---\n${text.slice(front[0].length)}`
 }
 
+/** The line that sends every entry to this skill, a router, an agent or a direct load, to the design plugin's overrides. */
+export const OVERRIDES_POINTER =
+  "**Design plugin:** before you follow any route of this skill, load the `design-guide` skill and read the `design-guide` skill's `references/impeccable-overrides.md`. Where that page and this skill disagree, the page wins."
+
+/** `SKILL.md` with the overrides pointer as the first body line, right below the frontmatter. */
+export function addOverridesPointer(text: string): string {
+  const front = /^---\r?\n[\s\S]*?\r?\n---\r?\n/.exec(text)
+  if (!front) throw new Error("impeccable SKILL.md has no frontmatter")
+  return `${front[0]}\n${OVERRIDES_POINTER}\n${text.slice(front[0].length)}`
+}
+
 const SH_ANCHOR = `if [ -n "$probing" ]; then
   # Inside another launcher's probe: no download, fail fast and quiet.
   exit 127
@@ -195,7 +206,7 @@ export function harnessForm(root: string, harness: Harness, version: string): Ma
     else if (name.endsWith(".md")) {
       const text = raw.toString("utf8")
       let next = rewriteProjectPaths(text, harness)
-      if (name === "SKILL.md") next = rewriteSkillFrontmatter(next)
+      if (name === "SKILL.md") next = addOverridesPointer(rewriteSkillFrontmatter(next))
       if (next !== text) next = withModificationNote(next, version)
       contents = Buffer.from(next)
     }
@@ -252,7 +263,8 @@ its frontmatter, and each launcher a comment at the change:
   that holds SKILL.md, because a plugin installs the skill elsewhere.
 - SKILL.md, every form: the description is cut to 160 characters, the listing limit of this
   repository, and metadata opencode/autoinvoke: false is added so OpenCode lists it through
-  the design-guide router.
+  the design-guide router. A first body line sends the reader to the design plugin's
+  overrides page in design-guide before any route.
 - scripts/impeccable and scripts/impeccable.cmd: the last-resort engine download runs only
   with ${ALLOW_DOWNLOAD_ENV}=1. Without it the launcher prints the install command
   (${ENGINE_INSTALL}) and exits 127, so the engine is never fetched unasked.
@@ -359,21 +371,26 @@ async function download(url: string): Promise<Buffer> {
 const REPO = path.join(import.meta.dir, "..")
 export const VENDOR_DIR = path.join(REPO, "plugins", "design", "common", "skills", "impeccable")
 
-/** The places that name the pin, each as [file, text before, text after]. */
-export function pinSites(from: string, to: string): Array<[string, string, string]> {
+/** The places that name the pin, each as [file, pattern of the pinned text, text for version]. */
+export function pinSites(version: string): Array<[string, RegExp, string]> {
   return [
-    [path.join(import.meta.dir, "vendor-impeccable.ts"), `IMPECCABLE_VERSION = "${from}"`, `IMPECCABLE_VERSION = "${to}"`],
-    [path.join(REPO, "plugins", "design", "package.json"), `"version": ">=${from}"`, `"version": ">=${to}"`],
-    [path.join(REPO, "plugins", "design", "README.md"), `\`impeccable\` ${from} or later`, `\`impeccable\` ${to} or later`],
+    [path.join(import.meta.dir, "vendor-impeccable.ts"), /IMPECCABLE_VERSION = "\d+\.\d+\.\d+"/, `IMPECCABLE_VERSION = "${version}"`],
+    [path.join(REPO, "plugins", "design", "package.json"), /"version": ">=\d+\.\d+\.\d+"/, `"version": ">=${version}"`],
+    [path.join(REPO, "plugins", "design", "README.md"), /`impeccable` \d+\.\d+\.\d+ or later/, `\`impeccable\` ${version} or later`],
   ]
 }
 
-/** Move the pin: this script's constant, the prerequisite's minimum version and the README row. */
-function bumpPin(from: string, to: string): void {
-  for (const [file, before, after] of pinSites(from, to)) {
-    const text = readFileSync(file, "utf8")
-    if (text.split(before).length !== 2) throw new Error(`${path.relative(REPO, file)}: expected one ${before}`)
-    writeFileSync(file, text.replace(before, after))
+/**
+ * Set every pin site to `version`, each on its own. A Renovate bump moves only the constant, so
+ * the other sites can lag it; comparing against the constant would skip them.
+ */
+export function syncPins(version: string, read = (file: string) => readFileSync(file, "utf8"), write = writeFileSync): void {
+  for (const [file, pattern, text] of pinSites(version)) {
+    const current = read(file)
+    const hits = current.match(new RegExp(pattern.source, "g")) ?? []
+    if (hits.length !== 1) throw new Error(`${path.relative(REPO, file)}: expected one ${pattern.source}, found ${hits.length}`)
+    const next = current.replace(pattern, text)
+    if (next !== current) write(file, next)
   }
 }
 
@@ -422,7 +439,7 @@ async function main(args: string[]): Promise<void> {
       const next = Object.fromEntries(Object.entries({ ...pins, [version]: approved }).sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true })))
       writeFileSync(PINS_FILE, `${JSON.stringify(next, null, 2)}\n`)
     }
-    if (version !== IMPECCABLE_VERSION) bumpPin(IMPECCABLE_VERSION, version)
+    syncPins(version)
     console.log(`vendor-impeccable: wrote skill-v${version} (${commit}) to ${path.relative(REPO, VENDOR_DIR)}; ${merged.size} files`)
   } finally {
     rmSync(scratch, { recursive: true, force: true })

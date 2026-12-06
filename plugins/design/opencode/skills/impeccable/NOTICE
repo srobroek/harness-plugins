@@ -38,7 +38,8 @@ its frontmatter, and each launcher a comment at the change:
   that holds SKILL.md, because a plugin installs the skill elsewhere.
 - SKILL.md, every form: the description is cut to 160 characters, the listing limit of this
   repository, and metadata opencode/autoinvoke: false is added so OpenCode lists it through
-  the design-guide router.
+  the design-guide router. A first body line sends the reader to the design plugin's
+  overrides page in design-guide before any route.
 - scripts/impeccable and scripts/impeccable.cmd: the last-resort engine download runs only
   with IMPECCABLE_ALLOW_DOWNLOAD=1. Without it the launcher prints the install command
   (mise use -g npm:impeccable) and exits 127, so the engine is never fetched unasked.

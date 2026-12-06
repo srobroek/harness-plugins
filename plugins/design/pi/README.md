@@ -81,10 +81,11 @@ That pull request fails `scripts/vendor-impeccable.test.ts` until someone runs t
 above for the new version and pushes the result. It never merges on its own.
 
 The vendored text stays as upstream wrote it, apart from the install paths, the listing
-description and the launchers' download guard. The plugin changes the skill's behavior in
-[its overrides page](common/skills/design-guide/references/impeccable-overrides.md) instead.
-Examples are a smaller harden pass, assessments sized to the target and no sign-in prompt.
-`design-guide` and the agents that use `impeccable` load that page after the skill.
+description and the launchers' download guard. Changes to the skill's behavior go in an overrides page instead:
+
+- [`impeccable-overrides.md`](common/skills/design-guide/references/impeccable-overrides.md)
+  in `design-guide`, for example a smaller harden pass and no sign-in prompt.
+- `design-guide` and the agents that use `impeccable` load it after the skill.
 
 ## Agents
 

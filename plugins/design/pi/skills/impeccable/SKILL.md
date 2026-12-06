@@ -12,6 +12,8 @@ metadata:
 
 <!-- Vendored from pbakaus/impeccable skill-v4.13.2 (Apache-2.0) and modified by the design plugin; see NOTICE. Written by scripts/vendor-impeccable.ts; do not edit. -->
 
+**Design plugin:** before you follow any route of this skill, load the `design-guide` skill and read the `design-guide` skill's `references/impeccable-overrides.md`. Where that page and this skill disagree, the page wins.
+
 This skill gives you the tools and permission to make design that earns the name out-of-distribution craft. Work as an award-winning design director would: production-grade code, a clear POV, a deep grasp of what the client and its users need, and exceptional craft.
 
 Core principles:

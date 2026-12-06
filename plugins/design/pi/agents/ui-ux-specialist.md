@@ -18,6 +18,8 @@ surface, and hand critique to independent readers.
 Before acting, load the `impeccable` skill first, for its design steering, then the
 `design-system-audit`, `ui-review`, and `design-prototype` skills,
 and apply the `design-upstream-preflight` skill for the routes this task enables.
+Then load the `design-guide` skill and read its `references/impeccable-overrides.md`: where it
+and `impeccable` disagree, the overrides win.
 
 ## Task
 

@@ -7,19 +7,23 @@ import { parseSkillFile } from "../lib/src/skill-files.ts"
 import { SKILL_DESCRIPTION } from "./check-descriptions.ts"
 import {
   ALLOW_DOWNLOAD_ENV,
+  addOverridesPointer,
   approvedDigest,
   HARNESSES,
   IMPECCABLE_DESCRIPTION,
   IMPECCABLE_VERSION,
   mergeForms,
+  OVERRIDES_POINTER,
   type PackFile,
   PINS_FILE,
   PLATFORM_LICENSE_FILE,
   parseArgs,
   patchCmdLauncher,
   patchShLauncher,
+  pinSites,
   rewriteProjectPaths,
   rewriteSkillFrontmatter,
+  syncPins,
   VENDOR_DIR,
   variantName,
 } from "./vendor-impeccable.ts"
@@ -142,6 +146,24 @@ test("the design plugin's departures from impeccable live in its own steering, w
   for (const agent of ["ui-implementer", "ui-ux-specialist"])
     expect(readFileSync(path.join(design, "agents.src", `${agent}.md`), "utf8"), agent).toContain("references/impeccable-overrides.md")
   expect(readFileSync(path.join(design, "agents.src", "design-critic.md"), "utf8")).toContain("not the `impeccable`\nskill's `critique` route")
+})
+
+test("a re-vendor after a constant-only Renovate bump still moves the prerequisite and README pins", () => {
+  const files = new Map(pinSites("9.9.9").map(([file]) => [file, readFileSync(file, "utf8")]))
+  const [constant] = pinSites("9.9.9")
+  files.set(constant![0], files.get(constant![0])!.replace(/IMPECCABLE_VERSION = "[\d.]+"/, 'IMPECCABLE_VERSION = "9.9.9"'))
+  syncPins("9.9.9", (file) => files.get(file)!, (file, text) => files.set(file as string, text as string))
+  for (const [file, , text] of pinSites("9.9.9")) expect(files.get(file), file).toContain(text)
+})
+
+test("SKILL.md sends every reader to the design plugin's overrides first", () => {
+  const out = addOverridesPointer("---\nname: impeccable\n---\n# Body\n")
+  expect(out).toBe(`---\nname: impeccable\n---\n\n${OVERRIDES_POINTER}\n# Body\n`)
+  for (const dir of [VENDOR_DIR, path.join(DESIGN, "pi", "skills", "impeccable"), path.join(DESIGN, "claude", "skills", "impeccable"), path.join(DESIGN, "opencode", "skills", "impeccable")])
+    expect(readFileSync(path.join(dir, "SKILL.md"), "utf8"), dir).toContain(OVERRIDES_POINTER)
+  for (const agent of ["ui-implementer", "ui-ux-specialist"])
+    expect(readFileSync(path.join(DESIGN, "common", "agents", `${agent}.pi.md`), "utf8"), agent).toContain("references/impeccable-overrides.md")
+  expect(readFileSync(path.join(DESIGN, "common", "agents", "design-critic.pi.md"), "utf8")).toContain("skill's `critique` route")
 })
 
 test("the pinned release is vendored (a Renovate bump PR fails here until it is)", () => {
