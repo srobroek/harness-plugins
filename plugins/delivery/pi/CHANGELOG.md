@@ -1,3 +1,9 @@
+## delivery [1.2.7](https://github.com/srobroek/harness-plugins/compare/delivery--v1.2.6...delivery--v1.2.7) (2026-12-06)
+
+### Bug Fixes
+
+* **delivery:** keep a clone registered while recovery is pending after a failed lookup or an explicit cleanup ([#393](https://github.com/srobroek/harness-plugins/issues/393)) ([affb415](https://github.com/srobroek/harness-plugins/commit/affb41538b0d809cac0b8a67e69d12fe2d9161cc))
+
 ## delivery [1.2.6](https://github.com/srobroek/harness-plugins/compare/delivery--v1.2.5...delivery--v1.2.6) (2026-12-06)
 
 ### Bug Fixes
