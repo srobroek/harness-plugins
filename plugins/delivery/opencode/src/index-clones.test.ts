@@ -217,6 +217,16 @@ test("a landing whose cleanup did not finish is registered under .clones and ret
   expect((await registryOf())).toBeUndefined()
 })
 
+test("a landing whose inline cleanup removed the worktree but could not prove its absence is registered until a pass finishes its recovery", async () => {
+  cleanupResult = { ...(REMOVED as object), partlyRemoved: false, recoveryPending: true } as never
+  const s = await session()
+  const landed = await s.land()
+  expect(landed.output.cleanup).toMatchObject({ ok: true, recoveryPending: true })
+  const registry = await registryOf()
+  expect(registry).toMatchObject({ clones: [{ commonDir: commonB, repo: "o/b" }] })
+  expect(registry?.clones[0]?.receiptIds).toHaveLength(1)
+})
+
 test("a fresh setupDelivery after a restart still finds the registered receipts", async () => {
   const first = await session()
   await first.land()

@@ -26,6 +26,8 @@ export type CleanupReport = {
   localRefDeleted?: boolean
   /** True when the worktree was already gone, so this call removed nothing. */
   alreadyCleaned?: boolean
+  /** True when the removal ran but its absence is unproven: the landing stays pending until a later pass finishes it. */
+  recoveryPending?: boolean
   /** What cleanup left in place on purpose (a branch it did not own, a ref that moved, a note). */
   kept?: string[]
   /** True when cleanup was not attempted (option off or ledger work first). */
@@ -78,6 +80,7 @@ export function reportFromCleanup(result: CleanupResult): CleanupReport {
     ...(result.alreadyCleaned ? {} : result.partlyRemoved ? { partlyRemoved: path } : { removed: path }),
     localRefDeleted: result.localRefDeleted,
     alreadyCleaned: result.alreadyCleaned,
+    ...(result.recoveryPending ? { recoveryPending: true } : {}),
     kept: result.report.skipped,
   }
 }

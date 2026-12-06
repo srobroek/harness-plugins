@@ -6,6 +6,7 @@
  * lives on disk, repository-scoped, next to the lane claims:
  *
  *   <common>/opencode/locks/<sha1(dir)>.lock                   one lock per worktree
+ *   <common>/opencode/locks/removal-<sha1(resolved dir)>.lock  one per delivery removal record (`lockedRemoval`)
  *   <common>/opencode/holds/<sha1(dir)>/<sha1(session)>.json   running background jobs, per session
  *
  * The lock is the Beads embedded write lock's protocol (`lease-lock.ts`). Everything that reads or
@@ -15,7 +16,7 @@
 
 import { createHash, randomUUID } from "node:crypto"
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { type LeaseOptions, withLease } from "./lease-lock.ts"
 import { canonicalDirectory, type Read } from "./worktree-claims.ts"
 
@@ -60,7 +61,10 @@ export type LockOptions = {
  * steal lock. Re-entrant along one async call chain. Throws {@link LockTimeout} if it cannot be taken.
  */
 export async function withDiskLock<T>(commonDir: string, directory: string, options: LockOptions, work: () => Promise<T>): Promise<T> {
-  const path = lockFile(commonDir, directory)
+  return withLockAt(lockFile(commonDir, directory), directory, options, work)
+}
+
+async function withLockAt<T>(path: string, directory: string, options: LockOptions, work: () => Promise<T>): Promise<T> {
   mkdirSync(join(path, ".."), { recursive: true })
   const result = await withLease(path, {
     owner: options.sessionID,
@@ -257,9 +261,42 @@ export async function lockedWorktreeRead<T>(
   lock: LockOptions,
   read: () => Promise<T>,
 ): Promise<{ locked: false; reason: string } | { locked: true; value: T }> {
+  return lockedAt(lockFile(commonDir, directory), directory, lock, read)
+}
+
+/**
+ * A delivery removal's lock (`removal-<sha1>` beside the worktree locks), keyed like its record (`removalFile`) by the
+ * resolved path the receipt names. The worktree's own lock is keyed by the real path while the directory exists and by
+ * the resolved one once it is gone, so a pass that finds the directory gone cannot meet the remover on it; this key is
+ * the same before and after.
+ */
+export const removalLockFile = (commonDir: string, worktree: string) =>
+  join(commonDir, "opencode", "locks", `removal-${sha1(resolve(worktree))}.lock`)
+
+/**
+ * Run `work` under the lock of delivery's removal of `worktree` ({@link removalLockFile}). A delivery remover holds it
+ * around its whole removal, record included, and the pass that recovers a removal from its record holds it from the
+ * read to the record's deletion. Taken before the worktree's lock when both are held. A lock that cannot be taken is
+ * a refusal, not an error; a failure inside `work` is not ours to mask.
+ */
+export function lockedRemoval<T>(
+  commonDir: string,
+  worktree: string,
+  lock: LockOptions,
+  work: () => Promise<T>,
+): Promise<{ locked: false; reason: string } | { locked: true; value: T }> {
+  return lockedAt(removalLockFile(commonDir, worktree), worktree, lock, work)
+}
+
+async function lockedAt<T>(
+  path: string,
+  directory: string,
+  lock: LockOptions,
+  read: () => Promise<T>,
+): Promise<{ locked: false; reason: string } | { locked: true; value: T }> {
   let entered = false
   try {
-    return await withDiskLock(commonDir, directory, lock, async () => {
+    return await withLockAt(path, directory, lock, async () => {
       entered = true
       return { locked: true as const, value: await read() }
     })

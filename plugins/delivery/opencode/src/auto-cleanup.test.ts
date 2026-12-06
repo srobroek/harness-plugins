@@ -40,6 +40,7 @@ const success: Extract<CleanupResult, { ok: true }> = {
   remoteBranchAbsence: "absent",
   alreadyCleaned: false,
   partlyRemoved: false,
+  recoveryPending: false,
   localRefDeleted: true,
   report: { removed: ["worktree /w/a", "local branch b"], skipped: [] },
 }

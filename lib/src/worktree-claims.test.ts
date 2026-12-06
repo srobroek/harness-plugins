@@ -13,14 +13,20 @@ import {
   ownershipOf,
   parseClaim,
   parseLanding,
+  parseRemoval,
+  type RemovalRecord,
   readClaim,
   readLanding,
   readNotices,
+  readRemoval,
   recordNotice,
+  removalFile,
   removeClaim,
   removeLanding,
+  removeRemoval,
   writeClaim,
   writeLanding,
+  writeRemoval,
 } from "./worktree-claims.ts"
 
 const roots: string[] = []
@@ -139,6 +145,35 @@ describe("landing records on disk", () => {
     const common = scratch()
     writeFileSync(join(common, "opencode"), "not a directory")
     expect(listLandings(common)).toEqual({ records: [], unreadable: true })
+  })
+})
+
+describe("removal records on disk", () => {
+  const removal: RemovalRecord = { worktree: "/wt/a", physicalTarget: "/real/wt/a", roots: ["ses_p"], worktrees: ["/wt/a", "/real/wt/a"], removedAt: 9 }
+
+  test("write, read by the resolved path, remove", () => {
+    const common = scratch()
+    expect(readRemoval(common, "/wt/a")).toEqual({ kind: "missing" })
+    writeRemoval(common, { ...removal, worktree: "/wt/./a" })
+    expect(readRemoval(common, "/wt/a")).toEqual({ kind: "present", value: removal })
+    expect(removalFile(common, "/wt/a")).toContain("/opencode/removals/")
+    removeRemoval(common, "/wt/a")
+    expect(readRemoval(common, "/wt/a")).toEqual({ kind: "missing" })
+  })
+
+  test("a corrupt record, one without spellings or its physical worktree, or one naming another path is unreadable, not missing", () => {
+    const common = scratch()
+    mkdirSync(join(common, "opencode", "removals"), { recursive: true })
+    writeFileSync(removalFile(common, "/wt/a"), "{not json")
+    expect(readRemoval(common, "/wt/a").kind).toBe("unreadable")
+    writeFileSync(removalFile(common, "/wt/a"), JSON.stringify({ ...removal, worktrees: [] }))
+    expect(readRemoval(common, "/wt/a").kind).toBe("unreadable")
+    const { physicalTarget: _physicalTarget, ...unbound } = removal
+    writeFileSync(removalFile(common, "/wt/a"), JSON.stringify(unbound))
+    expect(readRemoval(common, "/wt/a").kind).toBe("unreadable")
+    writeFileSync(removalFile(common, "/wt/a"), JSON.stringify({ ...removal, worktree: "/wt/b" }))
+    expect(readRemoval(common, "/wt/a").kind).toBe("unreadable")
+    expect(parseRemoval({ ...removal, roots: [""] })).toBeUndefined()
   })
 })
 

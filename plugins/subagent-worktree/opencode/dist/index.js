@@ -3,7 +3,7 @@
 // plugins/subagent-worktree/opencode/src/index.ts
 import { realpath, stat } from "fs/promises";
 import { homedir as homedir2, hostname as hostname3 } from "os";
-import { join as join5, resolve as resolve4 } from "path";
+import { join as join5, resolve as resolve5 } from "path";
 import { Plugin } from "@opencode/plugin";
 import { Error as ToolError } from "@opencode/plugin/promise/tool";
 
@@ -218,7 +218,7 @@ function landingsFor(records, directory) {
 // lib/src/worktree-locks.ts
 import { createHash as createHash2, randomUUID as randomUUID2 } from "crypto";
 import { mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync2, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "fs";
-import { join as join2 } from "path";
+import { join as join2, resolve as resolve2 } from "path";
 
 // lib/src/lease-lock.ts
 import { AsyncLocalStorage } from "async_hooks";
@@ -682,7 +682,9 @@ class LockTimeout extends Error {
   }
 }
 async function withDiskLock(commonDir, directory, options, work) {
-  const path = lockFile(commonDir, directory);
+  return withLockAt(lockFile(commonDir, directory), directory, options, work);
+}
+async function withLockAt(path, directory, options, work) {
   mkdirSync2(join2(path, ".."), { recursive: true });
   const result = await withLease(path, {
     owner: options.sessionID,
@@ -1663,18 +1665,18 @@ function createGit(run) {
 
 // plugins/subagent-worktree/opencode/src/lifecycle.ts
 import { existsSync, realpathSync as realpathSync3 } from "fs";
-import { join as join4, resolve as resolve3 } from "path";
+import { join as join4, resolve as resolve4 } from "path";
 
 // lib/src/running-reports.ts
 import { createHash as createHash3, randomUUID as randomUUID3 } from "crypto";
 import { mkdirSync as mkdirSync3, readdirSync as readdirSync3, realpathSync as realpathSync2, renameSync as renameSync3, rmSync as rmSync3, statSync as statSync3, writeFileSync as writeFileSync3 } from "fs";
 import { homedir, hostname as hostname2 } from "os";
-import { basename, join as join3, resolve as resolve2, sep } from "path";
+import { basename, join as join3, resolve as resolve3, sep } from "path";
 var MAX_REPORT_BYTES = 1024 * 1024;
 function receiptsRoot(env = process.env) {
   const configured = env.DELIVERY_RECEIPTS_DIR?.trim() ?? "";
   const home = env.HOME?.trim() ?? "";
-  return configured === "" ? join3(home === "" ? homedir() : home, ".omp", "receipts") : resolve2(configured);
+  return configured === "" ? join3(home === "" ? homedir() : home, ".omp", "receipts") : resolve3(configured);
 }
 var runningDirectory = (receiptsRoot) => join3(receiptsRoot, ".running");
 var isObject3 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -1787,7 +1789,7 @@ function mayReach(command, cwd, forms, canonical) {
     return true;
   if (UNCERTAIN_REACH.test(command))
     return true;
-  return command.split(/[\s;&|(){}<>=:,]+/).some((word) => word !== "" && !word.startsWith("-") && within3(canonical(resolve2(cwd, word)), forms));
+  return command.split(/[\s;&|(){}<>=:,]+/).some((word) => word !== "" && !word.startsWith("-") && within3(canonical(resolve3(cwd, word)), forms));
 }
 function neededLookups(reports, forms, clock) {
   const ids = new Set;
@@ -1862,7 +1864,7 @@ function parseRootEntry(text) {
   } catch {
     return;
   }
-  if (!isObject3(raw) || typeof raw.root !== "string" || raw.root === "" || resolve2(raw.root) !== raw.root)
+  if (!isObject3(raw) || typeof raw.root !== "string" || raw.root === "" || resolve3(raw.root) !== raw.root)
     return;
   if (typeof raw.pid !== "number" || !Number.isInteger(raw.pid) || raw.pid < 1)
     return;
@@ -1871,14 +1873,14 @@ function parseRootEntry(text) {
   return { root: raw.root, pid: raw.pid, host: raw.host, instance: raw.instance };
 }
 function physicalRoot(path) {
-  const absolute = resolve2(path);
+  const absolute = resolve3(path);
   let existing = absolute;
   const rest = [];
   for (;; ) {
     try {
       return join3(realpathSync2(existing), ...rest);
     } catch {
-      const parent = resolve2(existing, "..");
+      const parent = resolve3(existing, "..");
       if (parent === existing)
         return absolute;
       rest.unshift(basename(existing));
@@ -1961,7 +1963,7 @@ async function reportsBlockRemoval(check) {
   };
   const take = async (path) => {
     try {
-      mkdirSync3(resolve2(path, ".."), { recursive: true });
+      mkdirSync3(resolve3(path, ".."), { recursive: true });
       const taken = await holdLease(path, { owner: "running-report check", ...check.lease });
       if (taken.kind !== "held")
         return `the running-work store lease could not be taken (${taken.reason}), so running work cannot be ruled out`;
@@ -2359,7 +2361,7 @@ var canonical = (path) => {
   try {
     return realpathSync3(path);
   } catch {
-    return resolve3(path);
+    return resolve4(path);
   }
 };
 function within4(path, root) {
@@ -3757,7 +3759,7 @@ var processAlive2 = (pid) => {
   }
 };
 var randomSuffix = () => crypto.randomUUID().slice(0, 6);
-var normalize = (path) => realpath(path).catch(() => resolve4(path));
+var normalize = (path) => realpath(path).catch(() => resolve5(path));
 function appendContent(content, note) {
   if (content === undefined)
     return note;
@@ -3918,7 +3920,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     const parsed = porcelain === undefined ? undefined : parseWorktrees(porcelain);
     const entries = parsed === undefined ? undefined : await Promise.all(parsed.map(async (entry) => ({ ...entry, directory: await normalize(entry.directory) })));
     const raw = requested.startsWith("~/") ? join5(homedir2(), requested.slice(2)) : requested;
-    const path = await normalize(resolve4(parentDir, raw));
+    const path = await normalize(resolve5(parentDir, raw));
     const current = entries && containingWorktree(await normalize(parentDir), entries)?.directory;
     return { lookup: findWorktree(requested, path, entries), current };
   };

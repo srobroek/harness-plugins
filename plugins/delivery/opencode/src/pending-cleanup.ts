@@ -61,10 +61,13 @@ import {
   ownershipOf,
   readClaim,
   readLanding,
+  readRemoval,
   removeLanding,
+  removeRemoval,
   writeLanding,
+  writeRemoval,
 } from "@srobroek/opencode-lib/worktree-claims"
-import { holdsState, type LockOptions, lockedWorktreeRead, lockedWorktreeRemoval, lockedWrite } from "@srobroek/opencode-lib/worktree-locks"
+import { holdsState, type LockOptions, lockedRemoval, lockedWorktreeRead, lockedWorktreeRemoval, lockedWrite } from "@srobroek/opencode-lib/worktree-locks"
 import { ownershipDeferral, PARTLY_REMOVED_NOTE } from "./auto-cleanup.ts"
 import {
   CLEANUP_BOUNDS,
@@ -77,6 +80,7 @@ import {
   ledgerState,
   type RemovalFacts,
   type RepositoryIdentity,
+  worktreeAbsence,
 } from "./cleanup.ts"
 import { CleanupDeferred, explicitDeferral } from "./cleanup-tool.ts"
 import { addClone, type CloneEntry, mergeClone, readClones, registrationNeeded, settleReceipts, withoutReceipts } from "./clone-registry.ts"
@@ -93,7 +97,7 @@ import {
   repoKeyOf,
   repositoryContext,
 } from "./landing-receipt.ts"
-import { type LaneClient, laneSessionsIn, moveLaneHome } from "./lane-move.ts"
+import { type GoneLaneMove, goneLaneMove, type LaneClient, laneSessionsIn, moveLaneHome, removalTargets, unprovenRemoval } from "./lane-move.ts"
 
 /** A receipt file's name: `<epoch>-<merge oid prefix>.json` (see `receiptId`). */
 const RECEIPT_FILE = /^\d+-(?:[0-9a-f]{12}|nomerge)\.json$/
@@ -1232,7 +1236,29 @@ export function createPendingCleanup(deps: PendingDeps) {
     let checkedWorktree: string | undefined
     return {
       proofSection: proofIn(repo),
-      removalSection: sectionIn(repo, hold),
+      // A removal that ran without a proven absence moves no session (`afterRemoval` is skipped), so its lane
+      // roots are recorded for the pass that later finds the worktree gone. The removal's lock is held around the
+      // whole removal, record included: that pass takes it too, so it never decides from a record not yet written.
+      removalSection: async (worktree: string, run: () => Promise<CleanupFailure | RemovalFacts>): Promise<CleanupFailure | RemovalFacts> => {
+        const common = await commonOf(repo)
+        if (common === null) return { ok: false, reason: UNRESOLVED_COMMON }
+        const outcome = await lockedRemoval(common, worktree, { sessionID: "delivery", now, ...deps.lock }, () =>
+          sectionIn(repo, hold)(worktree, async () => {
+            const facts = await run()
+            const record = unprovenRemoval(facts, worktree, roots, forms, now())
+            if (record === undefined || !facts.ok) return facts
+            try {
+              writeRemoval(common, record)
+              return facts
+            } catch (error) {
+              const reason = error instanceof Error ? error.message : String(error)
+              return { ...facts, unfinished: [...facts.unfinished, `the removal of ${worktree} could not be recorded, so its lane's sessions will not be moved home later: ${reason}`] }
+            }
+          }),
+        )
+        if (outcome.locked) return outcome.value
+        return { ok: false, reason: `worktree.held: observed ${outcome.reason}, expected no competing remover; nothing was removed` }
+      },
       finalCheck: async (worktree: string, spellings: readonly string[] = []): Promise<string | undefined> => {
         const common = await commonOf(repo)
         checkedCommon = common
@@ -1400,6 +1426,54 @@ export function createPendingCleanup(deps: PendingDeps) {
     await gcClones()
   }
 
+  /**
+   * The already-gone path of a pass, for `worktree`: the sessions a recorded removal proves are the
+   * lane's move home, once the worktree is proven gone (unregistered and absent on disk at every path of
+   * `removalTargets`), and the record is dropped after that one attempt. All of it runs under the removal's
+   * lock, the one its remover holds until the record is written; a lock that is busy defers the whole
+   * decision (`keep`), so a remover still at work is never read as "no record". A record that cannot be
+   * used yet is kept and reported. With no record nothing moves, and it is reported when a landing record
+   * (`landed`) is about to be dropped. A failure is reported, keeps the record and never ends the pass.
+   */
+  const moveGoneLane = async (repo: Repository, worktree: string, receipt: { key: string; receiptId: string }, landed: boolean): Promise<GoneLaneMove["action"]> => {
+    const common = await commonOf(repo)
+    const fields = { receiptId: receipt.receiptId, repo: receipt.key, worktree }
+    // A failed lookup is not "no record": the decision waits for a pass that can read the removal's state.
+    if (common === null) {
+      warnOnce(`gone-lane:${receipt.key}/${receipt.receiptId}:unresolved`, "the lane's sessions of a gone worktree were not moved home yet", { ...fields, reason: "the git common directory could not be resolved" })
+      return "keep"
+    }
+    try {
+      // Tried once: a remover holds this lock through its whole removal, and the pass must not wait on that.
+      const outcome = await lockedRemoval(common, worktree, { sessionID: "delivery", now, ...deps.lock, waitMs: 0 }, async (): Promise<GoneLaneMove["action"]> => {
+        const recorded = readRemoval(common, worktree)
+        const absence =
+          recorded.kind === "present" ? await worktreeAbsence(repo.cwd, removalTargets(worktree, recorded.value), deps.cleanup?.run, observationMs) : "unknown"
+        const decision = goneLaneMove(worktree, recorded, absence)
+        if (decision.action !== "move") {
+          if (decision.action === "keep" || landed) {
+            warnOnce(`gone-lane:${receipt.key}/${receipt.receiptId}:${decision.reason}`, "the lane's sessions of a gone worktree were not moved home", { ...fields, reason: decision.reason })
+          }
+          return decision.action
+        }
+        // SAFETY: the host's session client has the lane methods `LaneClient` names; a missing one fails the lane read, which is reported.
+        const client = ctx.session as unknown as LaneClient
+        const lane = await laneSessionsIn(client, decision.roots, decision.worktrees)
+        const notes = await moveLaneHome(client, lane, canonicalCheckout(common, repo.cwd))
+        removeRemoval(common, worktree)
+        if (notes.length > 0) warnOnce(`gone-lane:${receipt.key}/${receipt.receiptId}:moved`, "the lane's sessions of a gone worktree were not all moved home", { ...fields, reason: notes.join("; ") })
+        return "move"
+      })
+      if (outcome.locked) return outcome.value
+      warnOnce(`gone-lane:${receipt.key}/${receipt.receiptId}:locked`, "the lane's sessions of a gone worktree were not moved home yet: its removal is in progress", { ...fields, reason: outcome.reason })
+      return "keep"
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      warnOnce(`gone-lane:${receipt.key}/${receipt.receiptId}:${reason}`, "the lane's sessions of a gone worktree were not moved home", { ...fields, reason })
+      return "keep"
+    }
+  }
+
   /** One pass over `repo`'s pending receipts for a finished turn of `sessionID`. */
   const runIn = async (repo: Repository, sessionID: string, idle: boolean, scan?: PassListing): Promise<Set<string>> => {
     /** The receipts this pass found done: their worktree is gone, or the cleanup just succeeded. */
@@ -1421,12 +1495,22 @@ export function createPendingCleanup(deps: PendingDeps) {
     await gcIn(repo)
     // A worktree that is gone is done, whatever the window holds.
     const present: LandingReceipt[] = []
+    // Worktrees whose recorded lane this pass moved: another receipt of the same worktree finds no record left.
+    const movedLanes = new Set<string>()
     for (const receipt of pending) {
       if (receipt.worktree.path !== null && !existsSync(receipt.worktree.path)) {
         doneIds.add(idOf(receipt))
+        const landing = recorded.byReceipt.get(receipt.receiptId)
+        const gone = resolve(receipt.worktree.path)
+        const landed = landing !== undefined && landing.denied === undefined && !movedLanes.has(gone)
+        const lane = await moveGoneLane(repo, receipt.worktree.path, { key, receiptId: receipt.receiptId }, landed)
+        if (lane === "move") movedLanes.add(gone)
+        // A kept record keeps the receipt unsettled, and its landing record, so a clone's registration survives for the
+        // pass that moves it; that pass drops the landing record.
+        if (lane === "keep") continue
         finished.add(receipt.receiptId)
         // Gone is evidence the worktree is done, but never erases a denial.
-        if (recorded.common !== null && recorded.byReceipt.get(receipt.receiptId)?.denied === undefined) {
+        if (recorded.common !== null && landing?.denied === undefined) {
           await dropLanding(repo, recorded.common, { receiptId: receipt.receiptId, worktree: receipt.worktree.path }, false)
         }
       } else if (!doneIds.has(idOf(receipt))) present.push(receipt)
@@ -1525,7 +1609,16 @@ export function createPendingCleanup(deps: PendingDeps) {
           await ctx.session.synthetic({ sessionID, text: partlyRemovedText(receipt, result.report.skipped) } as never).catch(() => {})
         } else if (result.ok) {
           doneIds.add(idOf(receipt))
-          finished.add(receipt.receiptId)
+          if (result.alreadyCleaned) {
+            // Another remover took the worktree after this pass saw it: its record is decided under its lock, as a gone worktree's is.
+            const gone = resolve(worktree)
+            const lane = await moveGoneLane(repo, worktree, { key, receiptId: receipt.receiptId }, meta !== undefined && meta.denied === undefined && !movedLanes.has(gone))
+            if (lane === "move") movedLanes.add(gone)
+            if (lane === "keep") continue
+          }
+          // A removal that went unproven left its lane for the pass that finds the worktree gone: the receipt is not settled yet.
+          const unproven = recorded.common !== null && readRemoval(recorded.common, worktree).kind !== "missing"
+          if (!unproven) finished.add(receipt.receiptId)
           if (recorded.common !== null && recorded.byReceipt.get(receipt.receiptId)?.denied === undefined) {
             await dropLanding(repo, recorded.common, { receiptId: receipt.receiptId, worktree }, false)
           }
