@@ -6,7 +6,7 @@ The researcher subagent: answers one scoped question from code, docs and the web
 | Kind | opencode | omp | pi |
 | --- | --- | --- | --- |
 | skills | - | - | - |
-| agents | researcher | researcher | researcher |
+| agents | researcher | researcher | researcher, researcher-remote |
 | commands | - | - | - |
 | rules | - | - | - |
 | hooks | - | - | - |

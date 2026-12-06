@@ -1805,6 +1805,71 @@ function pickMachine(candidates, options = {}) {
   return { ...ranked[0] === undefined ? {} : { machine: ranked[0].machine }, ranked, rejected };
 }
 
+// lib/src/remote-twins.ts
+var REMOTE_TWINS = [
+  { plugin: "agent-coder", agent: "coder" },
+  { plugin: "agent-mechanic", agent: "mechanic" },
+  { plugin: "agent-researcher", agent: "researcher" },
+  { plugin: "agent-reviewer", agent: "code-reviewer" }
+];
+var SUFFIX = "-remote";
+var remoteTwinName = (agent) => `${agent}${SUFFIX}`;
+function twinFor(agent) {
+  return REMOTE_TWINS.some((twin) => twin.agent === agent) ? remoteTwinName(agent) : undefined;
+}
+function twinOf(name) {
+  if (!name.endsWith(SUFFIX))
+    return;
+  const agent = name.slice(0, -SUFFIX.length);
+  return REMOTE_TWINS.some((twin) => twin.agent === agent) ? agent : undefined;
+}
+
+// plugins/remote-workers/pi-src/twin-gate.ts
+var NO_WORKAROUND = "Do not work around this refusal with a wrapper, another tool or a subagent; use the named agent, or ask the user for permission.";
+var record = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
+var present = (value) => value === "null" ? undefined : value;
+function text2(value) {
+  const given = present(value);
+  return typeof given === "string" && given.trim() !== "" ? given.trim() : undefined;
+}
+function stepAgents(params) {
+  const items = (value) => Array.isArray(value) ? value.map(record).filter((item) => item !== undefined) : [];
+  const tasks = items(present(params.tasks));
+  const chain = items(present(params.chain));
+  return [...tasks, ...chain, ...chain.flatMap((step) => items(step.parallel))].flatMap((item) => text2(item.agent) ?? []);
+}
+function launchesOf(input) {
+  const params = record(input);
+  if (params === undefined || text2(params.action) !== undefined)
+    return [];
+  const options = record(present(params.options)) ?? {};
+  if (text2(options.script) !== undefined)
+    return [];
+  const machine = text2(params.machine) ?? text2(options.machine);
+  const workflow = present(params.workflow);
+  let agents;
+  if (workflow === undefined || workflow === false || workflow === "false") {
+    agents = [...text2(params.agent) ? [text2(params.agent)] : [], ...stepAgents(params)];
+  } else if (typeof workflow === "string" && workflow.trim() === "parallel") {
+    const args = record(present(params.args)) ?? {};
+    agents = stepAgents({ tasks: args.tasks });
+  } else {
+    agents = [];
+  }
+  return agents.map((agent) => ({ agent, machine }));
+}
+function twinLaunchProblem(input) {
+  for (const { agent, machine } of launchesOf(input)) {
+    const twin = twinFor(agent);
+    if (machine !== undefined && twin !== undefined)
+      return `Launch ${twin} instead of ${agent} on machine ${machine}: pi-subagents refuses to place ${agent}, because it cannot copy its subagentOnlyExtensions to the machine, and ${twin} takes them from the machine's own packages. ${NO_WORKAROUND}`;
+    const base = twinOf(agent);
+    if (machine === undefined && base !== undefined)
+      return `Launch ${base} instead of ${agent} when the launch sets no machine: ${agent} loads none of ${base}'s extensions, so locally it runs without them. ${NO_WORKAROUND}`;
+  }
+  return;
+}
+
 // plugins/remote-workers/pi-src/remote-workers.ts
 var machine = Type.String({ description: "hc machine name or id (hc machine ls)" });
 var minFreeGiB = Type.Optional(Type.Number({ description: "Free disk the disk check needs, GiB; default 5" }));
@@ -1948,6 +2013,12 @@ function createExtension(overrides = {}) {
   return (pi) => {
     for (const tool of remoteAgentsTools(overrides))
       pi.registerTool(tool);
+    pi.on("tool_call", (event) => {
+      if (event.toolName !== "subagent")
+        return;
+      const reason = twinLaunchProblem(event.input);
+      return reason ? { block: true, reason } : undefined;
+    });
   };
 }
 var remote_workers_default = createExtension();
