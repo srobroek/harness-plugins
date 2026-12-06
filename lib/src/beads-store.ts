@@ -156,11 +156,21 @@ export const bdWhere: StoreResolver = (cwd, env, selectors = []) => {
   return answer.path
 }
 
+let defaultResolver: StoreResolver = bdWhere
 let storeResolver: StoreResolver = bdWhere
 
-/** Test seam: replace the resolver every default-resolver lookup uses; pass nothing to restore bd. */
+/** Test seam: replace the resolver every default-resolver lookup uses; pass nothing to restore the default. */
 export function setStoreResolverForTests(resolver?: StoreResolver): void {
-  storeResolver = resolver ?? bdWhere
+  storeResolver = resolver ?? defaultResolver
+}
+
+/**
+ * Test seam for the test preload: the resolver a test gets when it sets none, so no test runs the real `bd`
+ * (absent in CI). Tests of {@link bdWhere} itself call it directly.
+ */
+export function setDefaultStoreResolverForTests(resolver: StoreResolver): void {
+  defaultResolver = resolver
+  storeResolver = resolver
 }
 
 /**
