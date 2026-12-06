@@ -188,6 +188,28 @@ export const MODE_RULES: Readonly<Record<AgentId, readonly AgentPermission[]>> =
 /** A decision on one tool call. `headCheck` names the directory whose checked-out branch must be read before a mutating git command runs. */
 export type Verdict = { effect: "allow"; headCheck?: string } | { effect: "ask" | "deny"; reason: string }
 
+/**
+ * Everything the guard and the reminders need about one mode. The three built-in modes add the
+ * OpenCode plugin's git allowlist (`builtin`); a mode another package offers through
+ * `@srobroek/opencode-lib/pi-mode-registry` has only its rules.
+ */
+export type ModeSpec = {
+  id: string
+  name: string
+  purpose: string
+  allowed: string
+  next: string
+  tools: readonly string[]
+  rules: readonly AgentPermission[]
+  /** Set for debug, refactor and concept; selects the git guard and debug's scratch-write check. */
+  builtin?: AgentId
+  /** The role instructions of an offered mode; a built-in mode reads its shipped agent file instead. */
+  role?: string
+}
+
+/** The modes `/mode` knows, by id, in cycle order. */
+export type ModeCatalog = ReadonlyMap<string, ModeSpec>
+
 /** Where the call runs: the session directory (the user's checkout) and the home directory. */
 export type CallEnv = { cwd: string; home: string }
 
@@ -200,9 +222,9 @@ function strictest(verdicts: readonly Verdict[]): Verdict {
 }
 
 /** `effect` as a verdict; `what` completes "<Mode> mode may not …" or "<Mode> mode needs the user's approval to …". */
-function verdict(mode: AgentId, effect: Effect, what: string): Verdict {
+function verdict(mode: ModeSpec, effect: Effect, what: string): Verdict {
   if (effect === "allow") return ALLOW
-  const name = MODE_ROLES[mode].name
+  const name = mode.name
   return { effect, reason: effect === "deny" ? `${name} mode may not ${what}` : `${name} mode needs the user's approval to ${what}` }
 }
 
@@ -229,8 +251,8 @@ function homeRules(rules: readonly AgentPermission[], home: string): AgentPermis
 }
 
 /** The verdict of `action` rules on one resolved path: project-relative inside the checkout, absolute outside it. */
-function pathVerdict(mode: AgentId, action: "read" | "edit", path: string, start: string, home: string, raw: string): Verdict {
-  const rules = MODE_RULES[mode]
+function pathVerdict(mode: ModeSpec, action: "read" | "edit", path: string, start: string, home: string, raw: string): Verdict {
+  const rules = mode.rules
   if (inside(path, start)) {
     const rel = relative(start, path).split(sep).join("/")
     return verdict(mode, permissionEffect(rules, action, rel), `${action} ${raw}`)
@@ -243,7 +265,7 @@ function pathVerdict(mode: AgentId, action: "read" | "edit", path: string, start
 }
 
 /** The verdict on reading or writing `raw` under both readings of the path (symlinks followed, and `..` by name). */
-function fileVerdict(mode: AgentId, action: "read" | "edit", raw: string, env: CallEnv): Verdict {
+function fileVerdict(mode: ModeSpec, action: "read" | "edit", raw: string, env: CallEnv): Verdict {
   try {
     const start = canonical(env.cwd)
     const home = canonical(env.home)
@@ -253,13 +275,13 @@ function fileVerdict(mode: AgentId, action: "read" | "edit", raw: string, env: C
   }
 }
 
-function writeVerdict(mode: AgentId, toolName: string, input: unknown, env: CallEnv): Verdict {
+function writeVerdict(mode: ModeSpec, toolName: string, input: unknown, env: CallEnv): Verdict {
   const targets = writeTargets(toolName, input)
   if (targets.length === 0) return { effect: "deny", reason: "the write has no readable target path, so it cannot be checked" }
   return strictest(
     targets.flatMap((raw) => {
       const rules = fileVerdict(mode, "edit", raw, env)
-      if (mode !== "debug") return [rules]
+      if (mode.builtin !== "debug") return [rules]
       const scratch = checkDebugWrite(toolPath(raw, env), { home: env.home, startDir: env.cwd, roots: PI_SCRATCH })
       return [rules, ...(scratch === undefined ? [] : [{ effect: "deny", reason: scratch } as const])]
     }),
@@ -288,15 +310,16 @@ export function shellWorkdir(command: string, cwd: string): { command: string; w
 }
 
 /** The shell rules on the whole command and on each simple command in it, as OpenCode checks a compound command. */
-function shellVerdict(mode: AgentId, input: unknown, env: CallEnv): Verdict {
+function shellVerdict(mode: ModeSpec, input: unknown, env: CallEnv): Verdict {
   const command = (input as { command?: unknown } | null)?.command
   if (typeof command !== "string" || command.trim() === "") {
     return { effect: "deny", reason: "the bash call has no readable command, so it cannot be checked" }
   }
   const texts = [command.trim(), ...commandTexts(parse(command))]
-  const rules = strictest(texts.map((text) => verdict(mode, permissionEffect(MODE_RULES[mode], "shell", text), `run \`${text}\``)))
-  if (rules.effect === "deny" || mode === "concept") return rules
-  const git = inspectShellCall("bash", shellWorkdir(command, env.cwd), mode, { startDir: env.cwd, home: env.home, roots: PI_SCRATCH })
+  const rules = strictest(texts.map((text) => verdict(mode, permissionEffect(mode.rules, "shell", text), `run \`${text}\``)))
+  // Concept and offered modes have no git allowlist of their own; their shell rules decide.
+  if (rules.effect === "deny" || mode.builtin === undefined || mode.builtin === "concept") return rules
+  const git = inspectShellCall("bash", shellWorkdir(command, env.cwd), mode.builtin, { startDir: env.cwd, home: env.home, roots: PI_SCRATCH })
   if (git.reason !== undefined) {
     const hint = /shell workdir/.test(git.reason) ? "; on pi, start the call with `cd <worktree> && ` and chain the rest with `&&`" : ""
     return { effect: "deny", reason: `${git.reason}${hint}` }
@@ -309,9 +332,9 @@ function shellVerdict(mode: AgentId, input: unknown, env: CallEnv): Verdict {
 const SUBAGENT_READ_ACTIONS: ReadonlySet<string> = new Set(["status", "list", "get", "guide", "models", "doctor", "stop"])
 
 /** Only a single launch of a named helper, or a read-only action, can be checked against the mode's helper list. */
-function subagentVerdict(mode: AgentId, input: unknown): Verdict {
+function subagentVerdict(mode: ModeSpec, input: unknown): Verdict {
   const call = input !== null && typeof input === "object" ? (input as Record<string, unknown>) : {}
-  const name = MODE_ROLES[mode].name
+  const name = mode.name
   if (call.workflow !== undefined) {
     return { effect: "deny", reason: `${name} mode launches one named helper at a time; a workflow can start agents it cannot check` }
   }
@@ -321,7 +344,7 @@ function subagentVerdict(mode: AgentId, input: unknown): Verdict {
       : { effect: "deny", reason: `${name} mode allows only the ${[...SUBAGENT_READ_ACTIONS].join(", ")} subagent actions` }
   }
   if (typeof call.agent !== "string") return { effect: "deny", reason: `${name} mode needs the helper named in \`agent\`` }
-  return verdict(mode, permissionEffect(MODE_RULES[mode], "subagent", call.agent), `launch ${call.agent}`)
+  return verdict(mode, permissionEffect(mode.rules, "subagent", call.agent), `launch ${call.agent}`)
 }
 
 /**
@@ -330,28 +353,29 @@ function subagentVerdict(mode: AgentId, input: unknown): Verdict {
  * mode's `webfetch` rule. A `path` reads files, a folder recursively, without the mode's `read` rules,
  * so it is refused even when another field is set too.
  */
-function indexVerdict(mode: AgentId, input: unknown): Verdict {
+function indexVerdict(mode: ModeSpec, input: unknown): Verdict {
   const call = input !== null && typeof input === "object" ? (input as Record<string, unknown>) : {}
-  const name = MODE_ROLES[mode].name
+  const name = mode.name
   if (call.path !== undefined) {
     return {
       effect: "deny",
       reason: `${name} mode refuses \`ctx_index\` with \`path\`: it reads files past the mode's read rules (\`.env\` files need the user's approval); use \`read\``,
     }
   }
-  if (typeof call.url === "string" && call.content === undefined) return verdict(mode, permissionEffect(MODE_RULES[mode], "webfetch", call.url), `index ${call.url}`)
+  if (typeof call.url === "string" && call.content === undefined) return verdict(mode, permissionEffect(mode.rules, "webfetch", call.url), `index ${call.url}`)
   if (typeof call.content === "string" && call.url === undefined) return ALLOW
   return { effect: "deny", reason: "`ctx_index` needs exactly one of `content` or `url` here, so the call cannot be checked" }
 }
 
-/** The verdict on `toolName` called with `input` in `mode`. */
-export function decideToolCall(mode: AgentId, toolName: string, input: unknown, env: CallEnv): Verdict {
+/** The verdict on `toolName` called with `input` in `id`: a built-in mode's id, or any mode's spec. */
+export function decideToolCall(id: AgentId | ModeSpec, toolName: string, input: unknown, env: CallEnv): Verdict {
+  const mode = specOf(id)
   if (RUNTIME_TOOLS.has(toolName) || CONTEXT7_TOOLS.has(toolName)) return ALLOW
   if (CODE_RUNNING_TOOLS.has(toolName)) {
-    return { effect: "deny", reason: `\`${toolName}\` runs code the ${MODE_ROLES[mode].name} mode guard cannot check; use bash` }
+    return { effect: "deny", reason: `\`${toolName}\` runs code the ${mode.name} mode guard cannot check; use bash` }
   }
-  if (!MODE_TOOLS[mode].includes(toolName)) {
-    return { effect: "deny", reason: `\`${toolName}\` is not available in ${MODE_ROLES[mode].name} mode` }
+  if (!mode.tools.includes(toolName)) {
+    return { effect: "deny", reason: `\`${toolName}\` is not available in ${mode.name} mode` }
   }
   switch (toolName) {
     case "read": {
@@ -389,65 +413,10 @@ export function childMode(systemPrompt: string, sessionName: string | undefined,
  * The main session's mode, as `/mode` stores it on the branch. `saved` is the user's own tool list: the
  * tools active before the first mode when a mode is on, and the tools `/mode off` restored when none is.
  */
-export type ModeState = { mode?: AgentId; saved?: readonly string[] }
+export type ModeState = { mode?: string; saved?: readonly string[] }
 
 /** What `/mode <choice>` does: the next state, the tools to activate, the modes left and entered, and what to tell the user. */
-export type Transition = { state: ModeState; tools?: readonly string[]; left?: AgentId; entered?: AgentId; notice: string }
-
-/** The `/mode` arguments: a mode, or `off`. */
-export const MODE_CHOICES: readonly string[] = [...AGENT_IDS, "off"]
-
-/** The main-session shortcut that cycles the modes (Ctrl+Option+M on macOS). */
-export const MODE_CYCLE_SHORTCUT = "ctrl+alt+m"
-
-/** The `/mode` choice the cycle shortcut makes from `mode`: off, each mode in `AGENT_IDS` order, then off again. */
-export function nextModeChoice(mode: AgentId | undefined): string {
-  if (mode === undefined) return AGENT_IDS[0]
-  return AGENT_IDS[AGENT_IDS.indexOf(mode) + 1] ?? "off"
-}
-
-/** `/mode <choice>` from `state`, with `active` the tools active now; undefined for an unknown choice. */
-export function switchMode(state: ModeState, choice: string, active: readonly string[]): Transition | undefined {
-  if (choice === "off") {
-    if (state.mode === undefined) return { state, notice: "No mode is active." }
-    const tools = state.saved ?? active
-    return { state: { saved: tools }, tools, left: state.mode, notice: `Left ${MODE_ROLES[state.mode].name} mode.` }
-  }
-  const next = AGENT_IDS.find((id) => id === choice)
-  if (next === undefined) return undefined
-  if (next === state.mode) return { state, notice: `Already in ${MODE_ROLES[next].name} mode.` }
-  return {
-    // Outside a mode the active tools are the user's own; a mode-to-mode switch keeps the first snapshot.
-    state: { mode: next, saved: state.mode === undefined ? [...active] : (state.saved ?? [...active]) },
-    tools: MODE_TOOLS[next],
-    left: state.mode,
-    entered: next,
-    notice: `${MODE_ROLES[next].name} mode: other tools are off and the guard checks every call. Leave with /mode off.`,
-  }
-}
-
-/**
- * The main session's mode after a branch change (`/tree`, resume, reload). `target` is the last `/mode`
- * entry on the new branch, `left` the state on the branch being left, and `earliest` the first tool
- * snapshot the session recorded. A branch with a mode gets that mode's tools and guard. Leaving a mode
- * for a branch without one restores the user's tools: the branch's own `/mode off` snapshot first, since
- * it is what that branch last had, then the snapshot of the mode being left, then the session's tools
- * from before any mode. With no snapshot at all the mode stays on, so its tools never run unguarded.
- */
-export function branchMode(target: ModeState, left: ModeState, earliest?: readonly string[]): { state: ModeState; tools?: readonly string[] } {
-  if (target.mode !== undefined) return { state: target, tools: MODE_TOOLS[target.mode] }
-  if (left.mode === undefined) return { state: target }
-  const tools = target.saved ?? left.saved ?? earliest
-  return tools === undefined ? { state: left } : { state: { saved: tools }, tools }
-}
-
-/** A stored `ModeState`, or the empty state when `data` is not one. */
-export function readState(data: unknown): ModeState {
-  const value = data !== null && typeof data === "object" ? (data as { mode?: unknown; saved?: unknown }) : {}
-  const mode = AGENT_IDS.find((id) => id === value.mode)
-  const saved = Array.isArray(value.saved) && value.saved.every((tool) => typeof tool === "string") ? (value.saved as string[]) : undefined
-  return { ...(mode === undefined ? {} : { mode }), ...(saved === undefined ? {} : { saved }) }
-}
+export type Transition = { state: ModeState; tools?: readonly string[]; left?: ModeSpec; entered?: ModeSpec; notice: string }
 
 const ALLOWED: Readonly<Record<AgentId, string>> = {
   debug: `a \`debug-<slug>\` worktree under \`~/${PI_SCRATCH.worktrees}/<project>/\`, and \`~/${PI_SCRATCH.ledger}/\``,
@@ -461,23 +430,115 @@ const NEXT: Readonly<Record<AgentId, string>> = {
   concept: "leave with `/mode off`, then plan the work, for example in Plannotator's plan mode",
 }
 
+/** The built-in modes as specs, in `AGENT_IDS` order. */
+export const BUILTIN_MODES: ModeCatalog = new Map(
+  AGENT_IDS.map((id) => [
+    id,
+    { id, ...MODE_ROLES[id], allowed: ALLOWED[id], next: NEXT[id], tools: MODE_TOOLS[id], rules: MODE_RULES[id], builtin: id },
+  ]),
+)
+
+function specOf(mode: AgentId | ModeSpec): ModeSpec {
+  return typeof mode === "string" ? (BUILTIN_MODES.get(mode) as ModeSpec) : mode
+}
+
+/**
+ * `modes` with `offered` added after the built-in and earlier offers, or undefined when its id is
+ * taken or `off`. The status tool is added to its tools, as every mode lists it.
+ */
+export function addMode(modes: ModeCatalog, offered: Omit<ModeSpec, "builtin">): ModeCatalog | undefined {
+  if (offered.id === "off" || modes.has(offered.id)) return undefined
+  const tools = offered.tools.includes(STATUS_TOOL) ? offered.tools : [...offered.tools, STATUS_TOOL]
+  const { builtin: _ignored, ...rest } = offered as ModeSpec
+  return new Map([...modes, [offered.id, { ...rest, tools }]])
+}
+
+/** The `/mode` arguments: each mode, then `off`. */
+export function modeChoices(modes: ModeCatalog = BUILTIN_MODES): string[] {
+  return [...modes.keys(), "off"]
+}
+
+/** The `/mode` arguments of the built-in modes. */
+export const MODE_CHOICES: readonly string[] = modeChoices()
+
+/** The main-session shortcut that cycles the modes (Ctrl+Option+M on macOS). */
+export const MODE_CYCLE_SHORTCUT = "ctrl+alt+m"
+
+/** The `/mode` choice the cycle shortcut makes from `mode`: off, each mode in catalog order, then off again. */
+export function nextModeChoice(mode: string | undefined, modes: ModeCatalog = BUILTIN_MODES): string {
+  const ids = [...modes.keys()]
+  if (mode === undefined) return ids[0] ?? "off"
+  const at = ids.indexOf(mode)
+  return at < 0 ? "off" : (ids[at + 1] ?? "off")
+}
+
+/** `/mode <choice>` from `state`, with `active` the tools active now; undefined for an unknown choice. */
+export function switchMode(state: ModeState, choice: string, active: readonly string[], modes: ModeCatalog = BUILTIN_MODES): Transition | undefined {
+  const current = state.mode === undefined ? undefined : modes.get(state.mode)
+  if (choice === "off") {
+    if (current === undefined) return { state, notice: "No mode is active." }
+    const tools = state.saved ?? active
+    return { state: { saved: tools }, tools, left: current, notice: `Left ${current.name} mode.` }
+  }
+  const next = modes.get(choice)
+  if (next === undefined) return undefined
+  if (next === current) return { state, notice: `Already in ${next.name} mode.` }
+  return {
+    // Outside a mode the active tools are the user's own; a mode-to-mode switch keeps the first snapshot.
+    state: { mode: next.id, saved: current === undefined ? [...active] : (state.saved ?? [...active]) },
+    tools: next.tools,
+    left: current,
+    entered: next,
+    notice: `${next.name} mode: other tools are off and the guard checks every call. Leave with /mode off.`,
+  }
+}
+
+/**
+ * The main session's mode after a branch change (`/tree`, resume, reload). `target` is the last `/mode`
+ * entry on the new branch, `left` the state on the branch being left, and `earliest` the first tool
+ * snapshot the session recorded. A branch with a mode gets that mode's tools and guard. Leaving a mode
+ * for a branch without one restores the user's tools: the branch's own `/mode off` snapshot first, since
+ * it is what that branch last had, then the snapshot of the mode being left, then the session's tools
+ * from before any mode. With no snapshot at all the mode stays on, so its tools never run unguarded.
+ */
+export function branchMode(
+  target: ModeState,
+  left: ModeState,
+  earliest?: readonly string[],
+  modes: ModeCatalog = BUILTIN_MODES,
+): { state: ModeState; tools?: readonly string[] } {
+  const targetMode = target.mode === undefined ? undefined : modes.get(target.mode)
+  if (targetMode !== undefined) return { state: target, tools: targetMode.tools }
+  if (left.mode === undefined) return { state: target }
+  const tools = target.saved ?? left.saved ?? earliest
+  return tools === undefined ? { state: left } : { state: { saved: tools }, tools }
+}
+
+/** A stored `ModeState`, or the empty state when `data` is not one; a mode `modes` does not know reads as none. */
+export function readState(data: unknown, modes: ModeCatalog = BUILTIN_MODES): ModeState {
+  const value = data !== null && typeof data === "object" ? (data as { mode?: unknown; saved?: unknown }) : {}
+  const mode = typeof value.mode === "string" && modes.has(value.mode) ? value.mode : undefined
+  const saved = Array.isArray(value.saved) && value.saved.every((tool) => typeof tool === "string") ? (value.saved as string[]) : undefined
+  return { ...(mode === undefined ? {} : { mode }), ...(saved === undefined ? {} : { saved }) }
+}
+
 const wrap = (text: string) => `<system-reminder>\n${text}\n</system-reminder>`
 
 /** What the main session is told when the user enters `mode` with `/mode`. Static per mode, so the prompt cache holds. */
-export function enterReminder(mode: AgentId): string {
-  const { name, purpose } = MODE_ROLES[mode]
+export function enterReminder(id: AgentId | ModeSpec): string {
+  const { name, purpose, allowed, next } = specOf(id)
   return wrap(
     [
       `You are in ${name} mode: ${purpose}`,
-      `You may edit files only in: ${ALLOWED[mode]}. The modes extension refuses other writes and every tool outside this mode's list.`,
-      `You remain in ${name} mode until the user runs \`/mode off\` or picks another mode. If the user asks for work outside it, do not do it; tell them to ${NEXT[mode]}.`,
+      `You may edit files only in: ${allowed}. The modes extension refuses other writes and every tool outside this mode's list.`,
+      `You remain in ${name} mode until the user runs \`/mode off\` or picks another mode. If the user asks for work outside it, do not do it; tell them to ${next}.`,
     ].join("\n\n"),
   )
 }
 
 /** What the main session is told when the user leaves `mode`. */
-export function leaveReminder(mode: AgentId): string {
-  const { name } = MODE_ROLES[mode]
+export function leaveReminder(id: AgentId | ModeSpec): string {
+  const { name } = specOf(id)
   return wrap(
     `You are NO LONGER in ${name} mode. The previous ${name} restrictions no longer apply. Any ${name} mode instructions from earlier in this conversation are no longer active.`,
   )
@@ -487,13 +548,19 @@ export function leaveReminder(mode: AgentId): string {
  * What `modes_status` reports: the active mode, its tools and where it may write, with pi's roots
  * spelled out. OMP registers no `/mode`, so there the inactive text names the agents instead.
  */
-export function statusText(mode: AgentId | undefined, env: CallEnv, host: { omp?: boolean } = {}): string {
-  if (mode === undefined)
+export function statusText(
+  id: AgentId | ModeSpec | undefined,
+  env: CallEnv,
+  host: { omp?: boolean } = {},
+  modes: ModeCatalog = BUILTIN_MODES,
+): string {
+  if (id === undefined)
     return host.omp
       ? "No mode is active. This host has no `/mode` command: launch the `debug`, `refactor` or `concept` agent instead."
-      : "No mode is active. The user enters one with `/mode debug`, `/mode refactor` or `/mode concept`."
-  const lines = [`${MODE_ROLES[mode].name} mode is active.`, `Tools: ${MODE_TOOLS[mode].join(", ")}.`, `Writes: ${ALLOWED[mode]}.`]
-  if (mode === "debug") {
+      : `No mode is active. The user enters one with ${[...modes.keys()].map((choice) => `\`/mode ${choice}\``).join(", ")}.`
+  const mode = specOf(id)
+  const lines = [`${mode.name} mode is active.`, `Tools: ${mode.tools.join(", ")}.`, `Writes: ${mode.allowed}.`]
+  if (mode.builtin === "debug") {
     const project = env.cwd.split(sep).filter(Boolean).pop() ?? "project"
     lines.push(
       `Create the scratch worktree as ${join(env.home, PI_SCRATCH.worktrees, project)}${sep}debug-<slug>, with \`git worktree add --detach <path>\` or \`git worktree add -b debug/<slug> <path>\`.`,

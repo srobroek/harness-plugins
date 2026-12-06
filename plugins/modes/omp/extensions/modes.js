@@ -5,6 +5,51 @@ import { readFileSync } from "fs";
 import { homedir as homedir3 } from "os";
 import { fileURLToPath as fileURLToPath2 } from "url";
 
+// lib/src/pi-mode-registry.ts
+var MODE_REGISTER_EVENT = "srobroek.modes:register";
+var MODE_DISCOVER_EVENT = "srobroek.modes:discover";
+var ID = /^[a-z][a-z0-9-]*$/;
+var EFFECTS = new Set(["allow", "ask", "deny"]);
+var isText = (value) => typeof value === "string" && value.trim() !== "";
+function readOfferedMode(data) {
+  if (data === null || typeof data !== "object")
+    return;
+  const mode = data;
+  if (typeof mode.id !== "string" || !ID.test(mode.id))
+    return;
+  if (![mode.name, mode.purpose, mode.allowed, mode.next, mode.role].every(isText))
+    return;
+  if (!Array.isArray(mode.tools) || !mode.tools.every(isText))
+    return;
+  const rulesValid = Array.isArray(mode.rules) && mode.rules.every((rule) => rule !== null && typeof rule === "object" && isText(rule.action) && isText(rule.resource) && EFFECTS.has(rule.effect));
+  if (!rulesValid)
+    return;
+  const text = (value) => value;
+  return {
+    id: mode.id,
+    name: text(mode.name),
+    purpose: text(mode.purpose),
+    allowed: text(mode.allowed),
+    next: text(mode.next),
+    role: text(mode.role),
+    tools: mode.tools.map(text),
+    rules: mode.rules.map(({ action, resource, effect }) => ({ action, resource, effect }))
+  };
+}
+function usable(events) {
+  return typeof events?.on === "function" && typeof events?.emit === "function";
+}
+function receivePiModes(events, accept) {
+  if (!usable(events))
+    return;
+  events.on(MODE_REGISTER_EVENT, (data) => {
+    const mode = readOfferedMode(data);
+    if (mode !== undefined)
+      accept(mode);
+  });
+  events.emit(MODE_DISCOVER_EVENT, undefined);
+}
+
 // plugins/modes/opencode/src/head-guard.ts
 import { execFile } from "child_process";
 var runSymbolicRef = (cwd) => new Promise((resolve, reject) => {
@@ -2108,7 +2153,7 @@ function strictest(verdicts) {
 function verdict(mode, effect, what) {
   if (effect === "allow")
     return ALLOW;
-  const name = MODE_ROLES[mode].name;
+  const name = mode.name;
   return { effect, reason: effect === "deny" ? `${name} mode may not ${what}` : `${name} mode needs the user's approval to ${what}` };
 }
 function toolPath(raw, env) {
@@ -2129,7 +2174,7 @@ function homeRules(rules, home) {
   return rules.map((r) => r.resource.startsWith("~/") ? { ...r, resource: join2(home, r.resource.slice(2)) } : r);
 }
 function pathVerdict(mode, action, path, start, home, raw) {
-  const rules = MODE_RULES[mode];
+  const rules = mode.rules;
   if (inside2(path, start)) {
     const rel = relative2(start, path).split(sep2).join("/");
     return verdict(mode, permissionEffect(rules, action, rel), `${action} ${raw}`);
@@ -2156,7 +2201,7 @@ function writeVerdict(mode, toolName, input, env) {
     return { effect: "deny", reason: "the write has no readable target path, so it cannot be checked" };
   return strictest(targets.flatMap((raw) => {
     const rules = fileVerdict(mode, "edit", raw, env);
-    if (mode !== "debug")
+    if (mode.builtin !== "debug")
       return [rules];
     const scratch = checkDebugWrite(toolPath(raw, env), { home: env.home, startDir: env.cwd, roots: PI_SCRATCH });
     return [rules, ...scratch === undefined ? [] : [{ effect: "deny", reason: scratch }]];
@@ -2180,10 +2225,10 @@ function shellVerdict(mode, input, env) {
     return { effect: "deny", reason: "the bash call has no readable command, so it cannot be checked" };
   }
   const texts = [command.trim(), ...commandTexts(parse(command))];
-  const rules = strictest(texts.map((text) => verdict(mode, permissionEffect(MODE_RULES[mode], "shell", text), `run \`${text}\``)));
-  if (rules.effect === "deny" || mode === "concept")
+  const rules = strictest(texts.map((text) => verdict(mode, permissionEffect(mode.rules, "shell", text), `run \`${text}\``)));
+  if (rules.effect === "deny" || mode.builtin === undefined || mode.builtin === "concept")
     return rules;
-  const git = inspectShellCall("bash", shellWorkdir(command, env.cwd), mode, { startDir: env.cwd, home: env.home, roots: PI_SCRATCH });
+  const git = inspectShellCall("bash", shellWorkdir(command, env.cwd), mode.builtin, { startDir: env.cwd, home: env.home, roots: PI_SCRATCH });
   if (git.reason !== undefined) {
     const hint = /shell workdir/.test(git.reason) ? "; on pi, start the call with `cd <worktree> && ` and chain the rest with `&&`" : "";
     return { effect: "deny", reason: `${git.reason}${hint}` };
@@ -2195,7 +2240,7 @@ function shellVerdict(mode, input, env) {
 var SUBAGENT_READ_ACTIONS = new Set(["status", "list", "get", "guide", "models", "doctor", "stop"]);
 function subagentVerdict(mode, input) {
   const call = input !== null && typeof input === "object" ? input : {};
-  const name = MODE_ROLES[mode].name;
+  const name = mode.name;
   if (call.workflow !== undefined) {
     return { effect: "deny", reason: `${name} mode launches one named helper at a time; a workflow can start agents it cannot check` };
   }
@@ -2204,11 +2249,11 @@ function subagentVerdict(mode, input) {
   }
   if (typeof call.agent !== "string")
     return { effect: "deny", reason: `${name} mode needs the helper named in \`agent\`` };
-  return verdict(mode, permissionEffect(MODE_RULES[mode], "subagent", call.agent), `launch ${call.agent}`);
+  return verdict(mode, permissionEffect(mode.rules, "subagent", call.agent), `launch ${call.agent}`);
 }
 function indexVerdict(mode, input) {
   const call = input !== null && typeof input === "object" ? input : {};
-  const name = MODE_ROLES[mode].name;
+  const name = mode.name;
   if (call.path !== undefined) {
     return {
       effect: "deny",
@@ -2216,19 +2261,20 @@ function indexVerdict(mode, input) {
     };
   }
   if (typeof call.url === "string" && call.content === undefined)
-    return verdict(mode, permissionEffect(MODE_RULES[mode], "webfetch", call.url), `index ${call.url}`);
+    return verdict(mode, permissionEffect(mode.rules, "webfetch", call.url), `index ${call.url}`);
   if (typeof call.content === "string" && call.url === undefined)
     return ALLOW;
   return { effect: "deny", reason: "`ctx_index` needs exactly one of `content` or `url` here, so the call cannot be checked" };
 }
-function decideToolCall(mode, toolName, input, env) {
+function decideToolCall(id, toolName, input, env) {
+  const mode = specOf(id);
   if (RUNTIME_TOOLS.has(toolName) || CONTEXT7_TOOLS.has(toolName))
     return ALLOW;
   if (CODE_RUNNING_TOOLS.has(toolName)) {
-    return { effect: "deny", reason: `\`${toolName}\` runs code the ${MODE_ROLES[mode].name} mode guard cannot check; use bash` };
+    return { effect: "deny", reason: `\`${toolName}\` runs code the ${mode.name} mode guard cannot check; use bash` };
   }
-  if (!MODE_TOOLS[mode].includes(toolName)) {
-    return { effect: "deny", reason: `\`${toolName}\` is not available in ${MODE_ROLES[mode].name} mode` };
+  if (!mode.tools.includes(toolName)) {
+    return { effect: "deny", reason: `\`${toolName}\` is not available in ${mode.name} mode` };
   }
   switch (toolName) {
     case "read": {
@@ -2253,47 +2299,6 @@ function childMode(systemPrompt, sessionName, hasParent) {
   const named = hasParent ? sessionName?.split(":")[0]?.trim() : undefined;
   return AGENT_IDS.find((id) => id === tagged) ?? AGENT_IDS.find((id) => id === named);
 }
-var MODE_CHOICES = [...AGENT_IDS, "off"];
-var MODE_CYCLE_SHORTCUT = "ctrl+alt+m";
-function nextModeChoice(mode) {
-  if (mode === undefined)
-    return AGENT_IDS[0];
-  return AGENT_IDS[AGENT_IDS.indexOf(mode) + 1] ?? "off";
-}
-function switchMode(state, choice, active) {
-  if (choice === "off") {
-    if (state.mode === undefined)
-      return { state, notice: "No mode is active." };
-    const tools = state.saved ?? active;
-    return { state: { saved: tools }, tools, left: state.mode, notice: `Left ${MODE_ROLES[state.mode].name} mode.` };
-  }
-  const next = AGENT_IDS.find((id) => id === choice);
-  if (next === undefined)
-    return;
-  if (next === state.mode)
-    return { state, notice: `Already in ${MODE_ROLES[next].name} mode.` };
-  return {
-    state: { mode: next, saved: state.mode === undefined ? [...active] : state.saved ?? [...active] },
-    tools: MODE_TOOLS[next],
-    left: state.mode,
-    entered: next,
-    notice: `${MODE_ROLES[next].name} mode: other tools are off and the guard checks every call. Leave with /mode off.`
-  };
-}
-function branchMode(target, left, earliest) {
-  if (target.mode !== undefined)
-    return { state: target, tools: MODE_TOOLS[target.mode] };
-  if (left.mode === undefined)
-    return { state: target };
-  const tools = target.saved ?? left.saved ?? earliest;
-  return tools === undefined ? { state: left } : { state: { saved: tools }, tools };
-}
-function readState(data) {
-  const value = data !== null && typeof data === "object" ? data : {};
-  const mode = AGENT_IDS.find((id) => id === value.mode);
-  const saved = Array.isArray(value.saved) && value.saved.every((tool) => typeof tool === "string") ? value.saved : undefined;
-  return { ...mode === undefined ? {} : { mode }, ...saved === undefined ? {} : { saved } };
-}
 var ALLOWED = {
   debug: `a \`debug-<slug>\` worktree under \`~/${PI_SCRATCH.worktrees}/<project>/\`, and \`~/${PI_SCRATCH.ledger}/\``,
   refactor: "source files; never test, fixture or snapshot files",
@@ -2304,28 +2309,91 @@ var NEXT = {
   refactor: "leave with `/mode off` for features, bug fixes or test changes",
   concept: "leave with `/mode off`, then plan the work, for example in Plannotator's plan mode"
 };
+var BUILTIN_MODES = new Map(AGENT_IDS.map((id) => [
+  id,
+  { id, ...MODE_ROLES[id], allowed: ALLOWED[id], next: NEXT[id], tools: MODE_TOOLS[id], rules: MODE_RULES[id], builtin: id }
+]));
+function specOf(mode) {
+  return typeof mode === "string" ? BUILTIN_MODES.get(mode) : mode;
+}
+function addMode(modes, offered) {
+  if (offered.id === "off" || modes.has(offered.id))
+    return;
+  const tools = offered.tools.includes(STATUS_TOOL) ? offered.tools : [...offered.tools, STATUS_TOOL];
+  const { builtin: _ignored, ...rest } = offered;
+  return new Map([...modes, [offered.id, { ...rest, tools }]]);
+}
+function modeChoices(modes = BUILTIN_MODES) {
+  return [...modes.keys(), "off"];
+}
+var MODE_CHOICES = modeChoices();
+var MODE_CYCLE_SHORTCUT = "ctrl+alt+m";
+function nextModeChoice(mode, modes = BUILTIN_MODES) {
+  const ids = [...modes.keys()];
+  if (mode === undefined)
+    return ids[0] ?? "off";
+  const at = ids.indexOf(mode);
+  return at < 0 ? "off" : ids[at + 1] ?? "off";
+}
+function switchMode(state, choice, active, modes = BUILTIN_MODES) {
+  const current = state.mode === undefined ? undefined : modes.get(state.mode);
+  if (choice === "off") {
+    if (current === undefined)
+      return { state, notice: "No mode is active." };
+    const tools = state.saved ?? active;
+    return { state: { saved: tools }, tools, left: current, notice: `Left ${current.name} mode.` };
+  }
+  const next = modes.get(choice);
+  if (next === undefined)
+    return;
+  if (next === current)
+    return { state, notice: `Already in ${next.name} mode.` };
+  return {
+    state: { mode: next.id, saved: current === undefined ? [...active] : state.saved ?? [...active] },
+    tools: next.tools,
+    left: current,
+    entered: next,
+    notice: `${next.name} mode: other tools are off and the guard checks every call. Leave with /mode off.`
+  };
+}
+function branchMode(target, left, earliest, modes = BUILTIN_MODES) {
+  const targetMode = target.mode === undefined ? undefined : modes.get(target.mode);
+  if (targetMode !== undefined)
+    return { state: target, tools: targetMode.tools };
+  if (left.mode === undefined)
+    return { state: target };
+  const tools = target.saved ?? left.saved ?? earliest;
+  return tools === undefined ? { state: left } : { state: { saved: tools }, tools };
+}
+function readState(data, modes = BUILTIN_MODES) {
+  const value = data !== null && typeof data === "object" ? data : {};
+  const mode = typeof value.mode === "string" && modes.has(value.mode) ? value.mode : undefined;
+  const saved = Array.isArray(value.saved) && value.saved.every((tool) => typeof tool === "string") ? value.saved : undefined;
+  return { ...mode === undefined ? {} : { mode }, ...saved === undefined ? {} : { saved } };
+}
 var wrap2 = (text) => `<system-reminder>
 ${text}
 </system-reminder>`;
-function enterReminder(mode) {
-  const { name, purpose } = MODE_ROLES[mode];
+function enterReminder(id) {
+  const { name, purpose, allowed, next } = specOf(id);
   return wrap2([
     `You are in ${name} mode: ${purpose}`,
-    `You may edit files only in: ${ALLOWED[mode]}. The modes extension refuses other writes and every tool outside this mode's list.`,
-    `You remain in ${name} mode until the user runs \`/mode off\` or picks another mode. If the user asks for work outside it, do not do it; tell them to ${NEXT[mode]}.`
+    `You may edit files only in: ${allowed}. The modes extension refuses other writes and every tool outside this mode's list.`,
+    `You remain in ${name} mode until the user runs \`/mode off\` or picks another mode. If the user asks for work outside it, do not do it; tell them to ${next}.`
   ].join(`
 
 `));
 }
-function leaveReminder(mode) {
-  const { name } = MODE_ROLES[mode];
+function leaveReminder(id) {
+  const { name } = specOf(id);
   return wrap2(`You are NO LONGER in ${name} mode. The previous ${name} restrictions no longer apply. Any ${name} mode instructions from earlier in this conversation are no longer active.`);
 }
-function statusText(mode, env, host = {}) {
-  if (mode === undefined)
-    return host.omp ? "No mode is active. This host has no `/mode` command: launch the `debug`, `refactor` or `concept` agent instead." : "No mode is active. The user enters one with `/mode debug`, `/mode refactor` or `/mode concept`.";
-  const lines = [`${MODE_ROLES[mode].name} mode is active.`, `Tools: ${MODE_TOOLS[mode].join(", ")}.`, `Writes: ${ALLOWED[mode]}.`];
-  if (mode === "debug") {
+function statusText(id, env, host = {}, modes = BUILTIN_MODES) {
+  if (id === undefined)
+    return host.omp ? "No mode is active. This host has no `/mode` command: launch the `debug`, `refactor` or `concept` agent instead." : `No mode is active. The user enters one with ${[...modes.keys()].map((choice) => `\`/mode ${choice}\``).join(", ")}.`;
+  const mode = specOf(id);
+  const lines = [`${mode.name} mode is active.`, `Tools: ${mode.tools.join(", ")}.`, `Writes: ${mode.allowed}.`];
+  if (mode.builtin === "debug") {
     const project = env.cwd.split(sep2).filter(Boolean).pop() ?? "project";
     lines.push(`Create the scratch worktree as ${join2(env.home, PI_SCRATCH.worktrees, project)}${sep2}debug-<slug>, with \`git worktree add --detach <path>\` or \`git worktree add -b debug/<slug> <path>\`.`, `Keep the ledger in ${join2(env.home, PI_SCRATCH.ledger)}${sep2}.`);
   }
@@ -2351,16 +2419,20 @@ function registerModes(pi, overrides = {}) {
   const headCheck = overrides.headCheck ?? ((workdir) => headRefusal(workdir));
   const home = overrides.home ?? homedir3();
   let state = {};
+  let modes = BUILTIN_MODES;
   let pending = [];
   const activeMode = (ctx) => {
     const child = childMode(ctx.getSystemPrompt() ?? "", pi.getSessionName(), hasParent(ctx));
-    return child === undefined ? { mode: state.mode, child: false } : { mode: child, child: true };
+    if (child !== undefined)
+      return { mode: BUILTIN_MODES.get(child), child: true };
+    return { mode: state.mode === undefined ? undefined : modes.get(state.mode), child: false };
   };
   const entering = (mode) => {
     try {
-      return `${enterReminder(mode)}
+      const text = mode.builtin === undefined ? mode.role : role(mode.builtin);
+      return text === undefined || text.trim() === "" ? enterReminder(mode) : `${enterReminder(mode)}
 
-${role(mode)}`;
+${text.trim()}`;
     } catch {
       return enterReminder(mode);
     }
@@ -2373,27 +2445,32 @@ ${role(mode)}`;
     parameters: { type: "object", properties: {}, additionalProperties: false },
     defaultActive: false,
     async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
-      return { content: [{ type: "text", text: statusText(activeMode(ctx).mode, { cwd: ctx.cwd, home }, { omp }) }], details: {} };
+      return { content: [{ type: "text", text: statusText(activeMode(ctx).mode, { cwd: ctx.cwd, home }, { omp }, modes) }], details: {} };
     }
   });
   if (omp)
     return;
-  const states = (entries) => entries.filter((entry) => entry.type === "custom" && entry.customType === STATE_ENTRY).map((entry) => readState(entry.data));
+  receivePiModes(pi.events, (offered) => {
+    modes = addMode(modes, offered) ?? modes;
+  });
+  const states = (entries) => entries.filter((entry) => entry.type === "custom" && entry.customType === STATE_ENTRY).map((entry) => readState(entry.data, modes));
   const restore = (ctx, oldLeafId) => {
     const target = states(ctx.sessionManager.getBranch()).at(-1) ?? {};
     const left = state.mode !== undefined || !oldLeafId ? state : states(ctx.sessionManager.getBranch(oldLeafId)).at(-1) ?? {};
     const earliest = states(ctx.sessionManager.getEntries()).find((recorded) => recorded.saved !== undefined)?.saved;
-    const next = branchMode(target, left, earliest);
+    const next = branchMode(target, left, earliest, modes);
     if (next.tools !== undefined)
       pi.setActiveTools([...next.tools]);
     state = next.state;
-    pending = state.mode === undefined ? [] : [entering(state.mode)];
+    const mode = state.mode === undefined ? undefined : modes.get(state.mode);
+    pending = mode === undefined ? [] : [entering(mode)];
   };
   pi.on("session_start", (_event, ctx) => restore(ctx));
   pi.on("session_tree", (event, ctx) => restore(ctx, event.oldLeafId));
   pi.on("session_compact", () => {
-    if (state.mode !== undefined)
-      pending = [entering(state.mode)];
+    const mode = state.mode === undefined ? undefined : modes.get(state.mode);
+    if (mode !== undefined)
+      pending = [entering(mode)];
   });
   pi.on("before_agent_start", (_event, ctx) => {
     try {
@@ -2410,9 +2487,9 @@ ${role(mode)}`;
     return { message: { customType: STATE_ENTRY, content, display: false } };
   });
   const apply = (choice, ctx) => {
-    const next = switchMode(state, choice, pi.getActiveTools());
+    const next = switchMode(state, choice, pi.getActiveTools(), modes);
     if (next === undefined) {
-      ctx.ui.notify(`Unknown mode "${choice}". Use /mode ${MODE_CHOICES.join("|")}.`, "error");
+      ctx.ui.notify(`Unknown mode "${choice}". Use /mode ${modeChoices(modes).join("|")}.`, "error");
       return;
     }
     if (next.tools !== undefined)
@@ -2425,23 +2502,24 @@ ${role(mode)}`;
     ctx.ui.notify(next.notice, "info");
   };
   pi.registerCommand("mode", {
-    description: "Work as debug, refactor or concept with its tools and guard; /mode off leaves",
+    description: "Work in a mode (debug, refactor, concept, or one a package adds) with its tools and guard; /mode off leaves",
     getArgumentCompletions: (prefix) => {
-      const items = MODE_CHOICES.filter((choice) => choice.startsWith(prefix.trim())).map((value) => ({ value, label: value }));
+      const items = modeChoices(modes).filter((choice) => choice.startsWith(prefix.trim())).map((value) => ({ value, label: value }));
       return items.length > 0 ? items : null;
     },
     handler: async (args, ctx) => {
       const choice = args.trim();
       if (choice === "") {
-        ctx.ui.notify(state.mode === undefined ? "No mode is active. Use /mode debug|refactor|concept." : `Mode: ${state.mode}. Leave with /mode off.`, "info");
+        const usage = modeChoices(modes).filter((id) => id !== "off").join("|");
+        ctx.ui.notify(state.mode === undefined ? `No mode is active. Use /mode ${usage}.` : `Mode: ${state.mode}. Leave with /mode off.`, "info");
         return;
       }
       apply(choice, ctx);
     }
   });
   pi.registerShortcut(MODE_CYCLE_SHORTCUT, {
-    description: "Cycle modes: off, debug, refactor, concept, off",
-    handler: (ctx) => apply(nextModeChoice(state.mode), ctx)
+    description: "Cycle modes: off, each mode in turn, then off",
+    handler: (ctx) => apply(nextModeChoice(state.mode, modes), ctx)
   });
   pi.on("tool_call", async (event, ctx) => {
     let active = { child: true };
@@ -2454,7 +2532,7 @@ ${role(mode)}`;
       if (verdict.effect === "deny")
         return { block: true, reason: verdict.reason };
       if (verdict.effect === "ask") {
-        if (!child && ctx.hasUI && await ctx.ui.confirm(`${mode} mode`, `${verdict.reason}. Allow this call?`))
+        if (!child && ctx.hasUI && await ctx.ui.confirm(`${mode.name} mode`, `${verdict.reason}. Allow this call?`))
           return;
         return { block: true, reason: `${verdict.reason}; ${child ? "a subagent cannot ask the user" : "the user did not approve it"}` };
       }
@@ -2475,6 +2553,7 @@ function modes(pi) {
 }
 export {
   AGENT_IDS,
+  BUILTIN_MODES,
   CODE_RUNNING_TOOLS,
   CONTEXT_ADMIN_TOOLS,
   CONTEXT_TOOLS,
@@ -2487,6 +2566,7 @@ export {
   RUNTIME_TOOLS,
   STATE_ENTRY,
   STATUS_TOOL,
+  addMode,
   branchMode,
   childMode,
   decideToolCall,
@@ -2494,6 +2574,7 @@ export {
   enterReminder,
   isOmpHost,
   leaveReminder,
+  modeChoices,
   nextModeChoice,
   readState,
   registerModes,

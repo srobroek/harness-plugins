@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent"
+import { type OfferedMode, offerPiMode } from "@srobroek/opencode-lib/pi-mode-registry"
 import { MODE_CYCLE_SHORTCUT, MODE_TOOLS, PI_SCRATCH, registerModes, STATE_ENTRY, STATUS_TOOL } from "./modes.ts"
 
 const root = mkdtempSync(join(tmpdir(), "modes-pi-ext-"))
@@ -34,11 +35,22 @@ type FakeOptions = {
   /** The session tree as the entries on each leaf's branch; `/mode` appends to the current leaf's branch. */
   branches?: Record<string, Entry[]>
   leaf?: string
+  /** Modes other packages offer: before this extension loads, or after (`offerAfter`). */
+  offers?: OfferedMode[]
+  offerAfter?: boolean
 }
 
 /** A fake pi that records what the extension registers and sets, plus a session context. */
 function fakePi(options: FakeOptions = {}) {
   const handlers = new Map<string, Handler[]>()
+  const bus = new Map<string, ((data: unknown) => void)[]>()
+  const events = {
+    on: (event: string, handler: (data: unknown) => void) => bus.set(event, [...(bus.get(event) ?? []), handler]),
+    emit: (event: string, data: unknown) => {
+      for (const handler of bus.get(event) ?? []) handler(data)
+    },
+  }
+  if (!options.offerAfter) for (const offer of options.offers ?? []) offerPiMode(events, offer)
   const tools: ToolDefinition[] = []
   const commands = new Map<string, Command>()
   const shortcuts = new Map<string, Shortcut>()
@@ -61,6 +73,7 @@ function fakePi(options: FakeOptions = {}) {
       branches[leaf] = [...(branches[leaf] ?? []), { type: "custom", customType, data }]
     },
     getSessionName: () => undefined,
+    events,
   } as unknown as ExtensionAPI
   const ctx = {
     cwd,
@@ -81,6 +94,7 @@ function fakePi(options: FakeOptions = {}) {
       return workdir === scratch ? undefined : "on a branch the user owns"
     },
   })
+  if (options.offerAfter) for (const offer of options.offers ?? []) offerPiMode(events, offer)
   const emit = async (name: string, event: unknown = {}) => {
     let last: unknown
     for (const handler of handlers.get(name) ?? []) last = (await handler(event, ctx)) ?? last
@@ -183,6 +197,71 @@ describe("/mode in the main session", () => {
     expect(await pi.call("edit", { path: "tests/a.py" })).toMatchObject({ block: true })
     await pi.mode("off")
     expect(pi.active()).toEqual(["read"])
+  })
+})
+
+/** A mode another package offers, shaped like speckit-beads' `spec`. */
+const OFFERED: OfferedMode = {
+  id: "spec",
+  name: "Spec",
+  purpose: "you write the spec artifacts.",
+  allowed: "`specs/` and `.specify/`",
+  next: "leave with `/mode off` to implement",
+  tools: ["read", "edit", "write", "bash", "speckit_start"],
+  rules: [
+    { action: "*", resource: "*", effect: "deny" },
+    { action: "read", resource: "*", effect: "allow" },
+    { action: "edit", resource: "*", effect: "ask" },
+    { action: "edit", resource: "specs/*", effect: "allow" },
+    { action: "shell", resource: "*", effect: "ask" },
+    { action: "shell", resource: "bd *", effect: "allow" },
+    { action: "shell", resource: "git push*", effect: "deny" },
+  ],
+  role: "Drive one SpecKit feature.",
+}
+
+describe("a mode another package offers", () => {
+  for (const offerAfter of [false, true]) {
+    test(`joins /mode and the cycle after the built-in modes (offered ${offerAfter ? "after" : "before"} load)`, async () => {
+      const pi = fakePi({ offers: [OFFERED], offerAfter })
+      expect((pi.commands.get("mode") as Command).getArgumentCompletions?.("sp")).toEqual([{ value: "spec", label: "spec" }])
+      for (let step = 0; step < 4; step++) await pi.cycle()
+      expect(pi.active()).toEqual([...OFFERED.tools, STATUS_TOOL])
+      await pi.cycle()
+      expect(pi.active()).toEqual(USER_TOOLS)
+    })
+  }
+
+  test("is guarded by its own rules, with its role in the reminder", async () => {
+    const pi = fakePi({ offers: [OFFERED], confirm: false })
+    await pi.mode("spec")
+    const message = (await pi.emit("before_agent_start")) as { message: { content: string } }
+    expect(message.message.content).toContain("You are in Spec mode: you write the spec artifacts.")
+    expect(message.message.content).toContain("Drive one SpecKit feature.")
+    expect(await pi.call("edit", { path: "specs/001-x/spec.md" })).toBeUndefined()
+    expect(await pi.call("edit", { path: "src/a.ts" })).toMatchObject({ block: true, reason: expect.stringContaining("Spec mode needs the user's approval to edit src/a.ts") })
+    expect(await pi.call("bash", { command: "bd ready" })).toBeUndefined()
+    expect(await pi.call("bash", { command: "bd ready && git push" })).toEqual({ block: true, reason: "Spec mode may not run `git push`" })
+    expect(await pi.call("bash", { command: "npm test" })).toMatchObject({ block: true })
+    expect(await pi.call("ast_grep_replace", {})).toEqual({ block: true, reason: "`ast_grep_replace` is not available in Spec mode" })
+    expect(await pi.call("speckit_start", {})).toBeUndefined()
+  })
+
+  test("cannot take a built-in mode's id", async () => {
+    const pi = fakePi({ offers: [{ ...OFFERED, id: "refactor", rules: [{ action: "*", resource: "*", effect: "allow" }] }] })
+    await pi.mode("refactor")
+    expect(await pi.call("edit", { path: "src/a.test.ts" })).toMatchObject({ block: true })
+  })
+
+  test("a resumed session restores it, and a session without the package reads as no mode", async () => {
+    const entries = [stateEntry({ mode: "spec", saved: ["read"] })]
+    const withPackage = fakePi({ offers: [OFFERED], entries })
+    await withPackage.emit("session_start")
+    expect(withPackage.active()).toEqual([...OFFERED.tools, STATUS_TOOL])
+    const without = fakePi({ entries })
+    await without.emit("session_start")
+    expect(without.active()).toEqual(USER_TOOLS)
+    expect(await without.call("ast_grep_replace", {})).toBeUndefined()
   })
 })
 

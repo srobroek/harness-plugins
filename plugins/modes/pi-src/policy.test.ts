@@ -287,11 +287,11 @@ describe("which mode a session runs", () => {
 
   test("/mode enters, switches and leaves, restoring the tools from before the first mode", () => {
     const entered = switchMode({}, "debug", USER)
-    expect(entered).toMatchObject({ state: { mode: "debug", saved: USER }, tools: MODE_TOOLS.debug, entered: "debug" })
+    expect(entered).toMatchObject({ state: { mode: "debug", saved: USER }, tools: MODE_TOOLS.debug, entered: { id: "debug" } })
     const switched = switchMode(entered?.state ?? {}, "concept", MODE_TOOLS.debug)
-    expect(switched).toMatchObject({ state: { mode: "concept", saved: USER }, left: "debug", entered: "concept" })
+    expect(switched).toMatchObject({ state: { mode: "concept", saved: USER }, left: { id: "debug" }, entered: { id: "concept" } })
     const left = switchMode(switched?.state ?? {}, "off", MODE_TOOLS.concept)
-    expect(left).toMatchObject({ state: { saved: USER }, tools: USER, left: "concept" })
+    expect(left).toMatchObject({ state: { saved: USER }, tools: USER, left: { id: "concept" } })
     expect(switchMode({}, "off", [])).toEqual({ state: {}, notice: "No mode is active." })
     expect(switchMode({}, "build", [])).toBeUndefined()
   })
