@@ -1,3 +1,9 @@
+## subagent-worktree [0.9.14](https://github.com/srobroek/harness-plugins/compare/subagent-worktree--v0.9.13...subagent-worktree--v0.9.14) (2026-12-06)
+
+### Bug Fixes
+
+* **delivery:** move a lane's sessions home when a later pass finds its unproven removal gone ([#389](https://github.com/srobroek/harness-plugins/issues/389)) ([aaa18e4](https://github.com/srobroek/harness-plugins/commit/aaa18e47c3a0f4a98522ef2b77f32967b9fbebb2))
+
 ## subagent-worktree [0.9.13](https://github.com/srobroek/harness-plugins/compare/subagent-worktree--v0.9.12...subagent-worktree--v0.9.13) (2026-12-05)
 
 ### Bug Fixes
