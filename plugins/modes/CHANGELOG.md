@@ -1,3 +1,9 @@
+## modes [2.1.0](https://github.com/srobroek/harness-plugins/compare/modes--v2.0.6...modes--v2.1.0) (2026-12-06)
+
+### Features
+
+* **modes:** cycle the pi modes with ctrl+alt+m ([cbbf019](https://github.com/srobroek/harness-plugins/commit/cbbf0198e15d6fd6928d672b1523cc297f26dc9d))
+
 ## modes [2.0.6](https://github.com/srobroek/harness-plugins/compare/modes--v2.0.5...modes--v2.0.6) (2026-12-05)
 
 ### Bug Fixes
