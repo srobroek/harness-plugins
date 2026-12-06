@@ -46,7 +46,7 @@ and pi. Installing the plugin installs it; `impeccable install` is not needed. `
 loads it first for any new or redesigned UI, and `ui-ux-specialist` and `ui-implementer` load
 it before they start.
 
-- Pin: release `skill-v4.12.0`. `scripts/impeccable-pins.json` approves the tarball's sha256,
+- Pin: release `skill-v4.13.2`. `scripts/impeccable-pins.json` approves the tarball's sha256,
   and the vendor script refuses to extract a tarball that does not match it.
   `common/skills/impeccable/NOTICE` records the commit and the approved digest. Each harness gets upstream's own compiled form for that harness:
   the Claude Code plugin form, and the OpenCode and pi forms with their project install path

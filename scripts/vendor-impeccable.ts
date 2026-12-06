@@ -377,6 +377,7 @@ export function pinSites(version: string): Array<[string, RegExp, string]> {
     [path.join(import.meta.dir, "vendor-impeccable.ts"), /IMPECCABLE_VERSION = "\d+\.\d+\.\d+"/, `IMPECCABLE_VERSION = "${version}"`],
     [path.join(REPO, "plugins", "design", "package.json"), /"version": ">=\d+\.\d+\.\d+"/, `"version": ">=${version}"`],
     [path.join(REPO, "plugins", "design", "README.md"), /`impeccable` \d+\.\d+\.\d+ or later/, `\`impeccable\` ${version} or later`],
+    [path.join(REPO, "plugins", "design", "README.md"), /release `skill-v\d+\.\d+\.\d+`/, `release \`skill-v${version}\``],
   ]
 }
 

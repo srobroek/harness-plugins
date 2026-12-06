@@ -153,7 +153,8 @@ test("a re-vendor after a constant-only Renovate bump still moves the prerequisi
   const [constant] = pinSites("9.9.9")
   files.set(constant![0], files.get(constant![0])!.replace(/IMPECCABLE_VERSION = "[\d.]+"/, 'IMPECCABLE_VERSION = "9.9.9"'))
   syncPins("9.9.9", (file) => files.get(file)!, (file, text) => files.set(file as string, text as string))
-  for (const [file, , text] of pinSites("9.9.9")) expect(files.get(file), file).toContain(text)
+  for (const [file, , text] of pinSites("9.9.9")) expect(files.get(file), `${file}: ${text}`).toContain(text)
+  expect(pinSites("9.9.9").map(([, , text]) => text)).toEqual(['IMPECCABLE_VERSION = "9.9.9"', '"version": ">=9.9.9"', "`impeccable` 9.9.9 or later", "release `skill-v9.9.9`"])
 })
 
 test("SKILL.md sends every reader to the design plugin's overrides first", () => {
