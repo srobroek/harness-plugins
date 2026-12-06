@@ -260,6 +260,13 @@ describe("pi list failure", () => {
     await doctor({ machine: "builder", fix: true }, remote, homeWithFailedList(), { update: updates.update })
     expect(updates.calls.length).toBeGreaterThan(0)
   })
+
+  test("a failed pi list still lets the updater run when valid gate plans differ and pi versions match", async () => {
+    const updates = recorder()
+    const remote: Transport = { machine: "builder", run: async () => ok(failedList(probeText({ version: "1.9.0", hash: "h0" }))) }
+    await doctor({ machine: "builder", fix: true }, remote, homeFake(), { update: updates.update })
+    expect(updates.calls.length).toBeGreaterThan(0)
+  })
 })
 
 describe("retired packages", () => {

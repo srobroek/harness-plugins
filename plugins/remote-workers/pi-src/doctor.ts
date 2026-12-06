@@ -425,7 +425,10 @@ function validPlansDiffer(home: Probe, remote: Probe): boolean {
  * packages differ, or the machine is the home host or of unknown identity. Undefined when it runs.
  */
 export function skipUpdate(home: Probe, before: Probe, beforeChecks: readonly Check[]): FixReport | undefined {
-  if (!failed(beforeChecks)) return { updated: [], changed: [] }
+  // A failed `pi list` only warns now. Before, it failed and so let differing valid plans reach the updater;
+  // keep that one path (gate drift alone, with a good listing, stays advisory).
+  const listFailedEarly = home.piListFailed || before.piListFailed
+  if (!failed(beforeChecks) && !(listFailedEarly && validPlansDiffer(home, before))) return { updated: [], changed: [] }
   const homeHint = homeHintFor(home, before)
   if (homeHint !== undefined && onlyHomeBehind(home, before) && compareVersions(before.pi, home.pi) !== -1)
     return { updated: [], changed: [], homeBehind: homeHint }

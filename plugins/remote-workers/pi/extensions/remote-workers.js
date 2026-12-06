@@ -1505,7 +1505,8 @@ function validPlansDiffer(home, remote) {
   return plans !== undefined && diffPlans(plans.home, plans.remote).length > 0;
 }
 function skipUpdate(home, before, beforeChecks) {
-  if (!failed(beforeChecks))
+  const listFailedEarly = home.piListFailed || before.piListFailed;
+  if (!failed(beforeChecks) && !(listFailedEarly && validPlansDiffer(home, before)))
     return { updated: [], changed: [] };
   const homeHint = homeHintFor(home, before);
   if (homeHint !== undefined && onlyHomeBehind(home, before) && compareVersions(before.pi, home.pi) !== -1)
