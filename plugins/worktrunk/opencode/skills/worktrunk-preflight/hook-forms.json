@@ -166,7 +166,7 @@
   "words": [
    "sync"
   ],
-  "expected": false
+  "expected": true
  },
  {
   "command": "true # uv sync",
@@ -174,7 +174,7 @@
   "words": [
    "sync"
   ],
-  "expected": false
+  "expected": true
  },
  {
   "command": "echo 'uv sync",

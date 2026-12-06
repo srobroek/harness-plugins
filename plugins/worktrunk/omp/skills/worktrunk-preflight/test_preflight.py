@@ -469,6 +469,7 @@ class PreflightRegressionTests(unittest.TestCase):
             self.assertEqual(result.status, "warn")
 
     def test_audit_hook_runs_counts_provisioning(self) -> None:
+        self.assertTrue(preflight.hook_runs("cat <<'EOF'\n# Don't edit\nThis file's generated.\nEOF\nuv sync", "uv", ("sync",)))
         # Lenient by design (as on main): a printed uv sync also counts.
         self.assertTrue(preflight.hook_runs("echo uv sync", "uv", ("sync",)))
         self.assertTrue(preflight.hook_runs("FOO=1 uv sync --frozen", "uv", ("sync",)))
@@ -482,7 +483,8 @@ class PreflightRegressionTests(unittest.TestCase):
 
     def test_hook_runs_comment_before_newline(self) -> None:
         self.assertTrue(preflight.hook_runs("set -e # stop on failure\nuv sync", "uv", ("sync",)))
-        self.assertFalse(preflight.hook_runs("echo hi # uv sync", "uv", ("sync",)))
+        # Lenient by design (as on main): a commented uv sync also counts.
+        self.assertTrue(preflight.hook_runs("echo hi # uv sync", "uv", ("sync",)))
 
     def test_apply_ignores_triple_quote_in_toml_comment(self) -> None:
         original = '[post-start]\nlint = "make lint" # was """\n\n[other]\nx = 1\n'

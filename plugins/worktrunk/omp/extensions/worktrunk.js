@@ -2588,10 +2588,10 @@ function simpleCommandWords(command) {
   return commands;
 }
 function hookRuns(command, executable, words) {
-  const commands = simpleCommandWords(command);
-  if (commands === undefined)
-    return false;
-  const tokens = commands.flat();
+  const accurate = simpleCommandWords(command)?.flat();
+  return [accurate, shellWords(command)].some((tokens) => tokens !== undefined && sequenceAfter(tokens, executable, words));
+}
+function sequenceAfter(tokens, executable, words) {
   return tokens.some((token, index) => token === executable && tokens.some((_word, offset) => offset > index && offset + words.length <= tokens.length && words.every((word, k) => tokens[offset + k] === word)));
 }
 function uvSyncNeeded(root) {

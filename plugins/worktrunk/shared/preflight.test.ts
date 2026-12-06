@@ -394,6 +394,7 @@ describe("worktrunk preflight", () => {
     })
 
     test("a hook that runs the provisioning command counts", () => {
+      expect(hookRuns("cat <<'EOF'\n# Don't edit\nThis file's generated.\nEOF\nuv sync", "uv", ["sync"])).toBe(true)
       expect(hookRuns("uv sync", "uv", ["sync"])).toBe(true)
       expect(hookRuns("FOO=1 uv sync --frozen", "uv", ["sync"])).toBe(true)
       expect(hookRuns("make deps && uv sync", "uv", ["sync"])).toBe(true)
@@ -409,7 +410,8 @@ describe("worktrunk preflight", () => {
 
     test("a trailing comment on a set -e line does not hide the next command", () => {
       expect(hookRuns("set -e # stop on failure\nuv sync", "uv", ["sync"])).toBe(true)
-      expect(hookRuns("echo hi # uv sync", "uv", ["sync"])).toBe(false)
+      // Lenient by design (as on main): a commented uv sync also counts.
+      expect(hookRuns("echo hi # uv sync", "uv", ["sync"])).toBe(true)
     })
 
     const applyTo = async (original: string, files: Record<string, string> = {}) => {

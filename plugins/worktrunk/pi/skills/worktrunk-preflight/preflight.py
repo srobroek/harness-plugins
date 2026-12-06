@@ -660,12 +660,20 @@ def simple_commands(command: str) -> list[list[str]] | None:
 
 def hook_runs(command: str, executable: str, words: tuple[str, ...]) -> bool:
     # As on main: the executable followed, anywhere later in the hook, by the words. A wrapper of any kind,
-    # `$(...)` or a later command can sit between them. Only the tokenising changed: quotes, line
-    # continuations and comments now follow the shell.
+    # `$(...)` or a later command can sit between them. Both main's shlex tokens and the shell-accurate ones
+    # are tried, so every hook main counted still counts (a heredoc body the new lexer misreads included).
+    candidates: list[list[str]] = []
     simple = simple_commands(command)
-    if simple is None:
-        return False
-    tokens = [word for command_words in simple for word in command_words]
+    if simple is not None:
+        candidates.append([word for command_words in simple for word in command_words])
+    try:
+        candidates.append(shlex.split(command))
+    except ValueError:
+        candidates.append([])  # main's tokens: an unterminated quote yields none
+    return any(_sequence_after(tokens, executable, words) for tokens in candidates)
+
+
+def _sequence_after(tokens: list[str], executable: str, words: tuple[str, ...]) -> bool:
     for index, token in enumerate(tokens):
         if token != executable:
             continue

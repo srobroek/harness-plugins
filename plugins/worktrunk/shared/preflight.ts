@@ -702,11 +702,13 @@ export function simpleCommandWords(command: string): string[][] | undefined {
  */
 export function hookRuns(command: string, executable: string, words: readonly string[]): boolean {
   // As on main: the executable followed, anywhere later in the hook, by the words. A wrapper of any kind,
-  // `$(...)` or a later command can sit between them. Only the tokenising changed: quotes, line
-  // continuations and comments now follow the shell.
-  const commands = simpleCommandWords(command)
-  if (commands === undefined) return false
-  const tokens = commands.flat()
+  // `$(...)` or a later command can sit between them. Both main's tokens and the shell-accurate ones are
+  // tried, so every hook main counted still counts (a heredoc body the new lexer misreads included).
+  const accurate = simpleCommandWords(command)?.flat()
+  return [accurate, shellWords(command)].some((tokens) => tokens !== undefined && sequenceAfter(tokens, executable, words))
+}
+
+function sequenceAfter(tokens: readonly string[], executable: string, words: readonly string[]): boolean {
   return tokens.some(
     (token, index) =>
       token === executable &&
