@@ -2392,11 +2392,11 @@ function translateBracketSet(body) {
   }
   if (stuff === "")
     return "(?!)";
-  if (stuff.startsWith("!"))
-    return `[^${stuff.slice(1)}]`;
-  if (stuff.startsWith("^") || stuff.startsWith("["))
-    return `[\\${stuff}]`;
-  return `[${stuff}]`;
+  const negated = stuff.startsWith("!");
+  let set = (negated ? stuff.slice(1) : stuff).replaceAll("]", "\\]");
+  if (!negated && (set.startsWith("^") || set.startsWith("[")))
+    set = `\\${set}`;
+  return negated ? `[^${set}]` : `[${set}]`;
 }
 function fnmatchCase(name, pattern) {
   let source = "";

@@ -497,9 +497,12 @@ function translateBracketSet(body: string): string {
     stuff = chunks.map((chunk) => chunk.replaceAll("\\", "\\\\").replaceAll("-", "\\-")).join("-")
   }
   if (stuff === "") return "(?!)"
-  if (stuff.startsWith("!")) return `[^${stuff.slice(1)}]`
-  if (stuff.startsWith("^") || stuff.startsWith("[")) return `[\\${stuff}]`
-  return `[${stuff}]`
+  // Python's `re` reads a `]` inside the set (always the first, after any `!`) as a literal; JavaScript
+  // would close the class there, so every `]` is escaped. A leading `^` or `[` is escaped as CPython does.
+  const negated = stuff.startsWith("!")
+  let set = (negated ? stuff.slice(1) : stuff).replaceAll("]", "\\]")
+  if (!negated && (set.startsWith("^") || set.startsWith("["))) set = `\\${set}`
+  return negated ? `[^${set}]` : `[${set}]`
 }
 
 /** Python's `fnmatch.fnmatchcase`: `*` and `?` also match `/`. */
