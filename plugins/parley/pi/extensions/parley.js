@@ -3910,7 +3910,7 @@ class PiParley {
       if (closing)
         this.#close(round, closing);
       if (round.status === "cancelled" && round.reason === NO_UI)
-        return { ...unavailable(NO_UI), round: round.number, round_id: round.id, pending: collect(round, { ...ids === undefined ? {} : { ids } }).pending };
+        return { ...unavailable(NO_UI), round: round.number, round_id: round.id, pending: collect(round, { ...ids === undefined ? {} : { ids }, keep: true }).pending };
       return { ...collect(round, { ...ids === undefined ? {} : { ids }, timedOut: outcome === "timeout" }), channel: "tui" };
     } finally {
       stop();

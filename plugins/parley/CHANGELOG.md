@@ -1,3 +1,9 @@
+## parley [0.5.6](https://github.com/srobroek/harness-plugins/compare/parley--v0.5.5...parley--v0.5.6) (2026-12-06)
+
+### Bug Fixes
+
+* **parley:** keep answers undelivered when a no-UI withdraw returns none ([#392](https://github.com/srobroek/harness-plugins/issues/392)) ([8e27d09](https://github.com/srobroek/harness-plugins/commit/8e27d09d49042108e5b23d6a1dadb7f141a49ac8))
+
 ## parley [0.5.5](https://github.com/srobroek/harness-plugins/compare/parley--v0.5.4...parley--v0.5.5) (2026-12-05)
 
 ### Bug Fixes

@@ -140,6 +140,17 @@ describe("no panel after all", () => {
     expect(closures[0]?.round.reason).toBe(NO_UI)
   })
 
+  test("a withdrawn round does not mark its partial answers delivered", async () => {
+    const { parley, closures } = harness()
+    const asked = parley.ask({ questions }, ui)
+    await tick()
+    const id = parley.current()?.id as string
+    parley.rounds.submit(id, [{ id: "db", status: "accepted" }], false, Date.now())
+    parley.withdraw(id)
+    expect((await asked).result).toMatchObject({ status: "unavailable", reason: NO_UI, answers: [], pending: ["retries"] })
+    expect(closures[0]?.round.delivered.size).toBe(0)
+  })
+
   test("a host that withdraws inside present never leaves the call waiting", async () => {
     let parley: PiParley | undefined
     const own = harness({ present: (round) => parley?.withdraw(round.id) })
