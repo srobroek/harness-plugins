@@ -1,3 +1,9 @@
+## agent-coder [0.20.0](https://github.com/srobroek/harness-plugins/compare/agent-coder--v0.19.2...agent-coder--v0.20.0) (2026-12-06)
+
+### Features
+
+* **remote-workers:** remote twins for coder, mechanic, researcher and code-reviewer, and a launch gate that picks them ([40fb5da](https://github.com/srobroek/harness-plugins/commit/40fb5dae7b76cf09b02f6101d085323f40055190)), closes [nicobailon/pi-subagents#3446](https://github.com/nicobailon/pi-subagents/issues/3446) [#3447](https://github.com/srobroek/harness-plugins/issues/3447)
+
 ## agent-coder [0.19.2](https://github.com/srobroek/harness-plugins/compare/agent-coder--v0.19.1...agent-coder--v0.19.2) (2026-12-05)
 
 ## agent-coder [0.19.1](https://github.com/srobroek/harness-plugins/compare/agent-coder--v0.19.0...agent-coder--v0.19.1) (2026-12-05)
