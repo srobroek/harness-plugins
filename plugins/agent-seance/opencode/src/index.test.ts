@@ -184,3 +184,39 @@ describe("helpers", () => {
     expect(renderTurn(turn, 3)).toContain("end: failed — error: boom")
   })
 })
+
+describe("redacted matching and clip order", () => {
+  const token = "abcdefghijklmnopqrstuvwxyz0123"
+  const one = (...content: unknown[]): FakeContextOptions => ({
+    directory: "/repo",
+    sessions: [session("ses_caller"), session("ses_me", { parentID: "ses_caller", agent: "seance" }), session("ses_x", { title: "X" })],
+    messages: { ses_x: [user("go"), assistant(...content), idle()] },
+  })
+
+  test("a Bearer label ending one text part and its token starting the next stay redacted and unmatchable", async () => {
+    const { execute, cleanup } = await setup(one(text("Authorization: Bearer"), text(token)))
+    const all = await execute({ session: "ses_x" }, context)
+    expect(all.content).not.toContain(token)
+    expect(all.content).toContain("Authorization: [redacted]")
+    const byToken = await execute({ session: "ses_x", match: token }, context)
+    expect(byToken.content).toContain("No turn matches.")
+    await cleanup()
+  })
+
+  test("a query for the redaction marker selects no turn", async () => {
+    const { execute, cleanup } = await setup(one(text(`key sk-${"b".repeat(60)} done`)))
+    const result = await execute({ session: "ses_x", match: "[redacted]" }, context)
+    expect(result.content).toContain("No turn matches.")
+    await cleanup()
+  })
+
+  test("a secret before the 4000-character boundary does not pull hidden text into view", async () => {
+    const body = `${"a".repeat(100)} sk-${"b".repeat(60)} ${"c".repeat(3900)} HIDDENTAIL`
+    const { execute, cleanup } = await setup(one(text(body)))
+    const result = await execute({ session: "ses_x" }, context)
+    expect(result.content).toContain("[redacted]")
+    expect(result.content).not.toContain("HIDDENTAIL")
+    expect(result.content).not.toContain("c".repeat(3900))
+    await cleanup()
+  })
+})

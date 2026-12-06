@@ -7,7 +7,7 @@
 
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { isRecord, type Transcript, type Turn, toTranscript } from "@srobroek/opencode-lib/transcript"
-import { absoluteTime, clip, neutralize, oneLine, withCost } from "@srobroek/opencode-lib/transcript-text"
+import { absoluteTime, clip, neutralize, oneLine, redactSecrets, withCost } from "@srobroek/opencode-lib/transcript-text"
 
 export const TOOL_NAME = "seance_read"
 
@@ -198,14 +198,14 @@ export function renderTurn(turn: Turn, index: number): string {
   return lines.join("\n")
 }
 
-/** Turn indexes to show: from `from` on, only those containing `match` when given. */
+/** Turn indexes to show: from `from` on, only those whose redacted rendering contains `match` when given (the `[redacted]` marker itself never matches). */
 export function selectTurns(transcript: Transcript, from: number, match: string | undefined): number[] {
   const needle = match?.trim().toLowerCase()
   const out: number[] = []
   for (let index = from; index < transcript.turns.length; index += 1) {
     const turn = transcript.turns[index]
     if (!turn) continue
-    if (needle && !renderTurn(turn, index).toLowerCase().includes(needle)) continue
+    if (needle && !redactSecrets(renderTurn(turn, index)).split("[redacted]").join("\u0000").toLowerCase().includes(needle)) continue
     out.push(index)
   }
   return out
