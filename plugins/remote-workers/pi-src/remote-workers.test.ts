@@ -51,9 +51,18 @@ function settingsFile(): { path: string; done: () => void } {
 describe("extension", () => {
   test("registers the four remote-workers tools with short first description lines", () => {
     const names: string[] = []
-    createExtension()({ registerTool: (tool: Tool) => names.push(tool.name) } as unknown as ExtensionAPI)
+    createExtension()({ registerTool: (tool: Tool) => names.push(tool.name), on() {} } as unknown as ExtensionAPI)
     expect(names).toEqual(["remote_workers_pick", "remote_workers_provision", "remote_workers_doctor", "remote_workers_cleanup"])
     for (const tool of remoteAgentsTools()) expect(tool.description.split("\n")[0]?.length).toBeLessThanOrEqual(120)
+  })
+
+  test("the tool_call handler blocks a placed launch of an agent with a twin, and passes everything else", () => {
+    type Handler = (event: { toolName: string; input: unknown }) => { block: true; reason: string } | undefined
+    let handler: Handler | undefined
+    createExtension()({ registerTool() {}, on: (_event: string, fn: Handler) => (handler = fn) } as unknown as ExtensionAPI)
+    expect(handler?.({ toolName: "subagent", input: { agent: "code-reviewer", machine: "w1" } })?.reason).toContain("code-reviewer-remote")
+    expect(handler?.({ toolName: "subagent", input: { agent: "code-reviewer-remote", machine: "w1" } })).toBeUndefined()
+    expect(handler?.({ toolName: "bash", input: { agent: "code-reviewer", machine: "w1" } })).toBeUndefined()
   })
 
   test("an unknown machine fails provision and cleanup without running anything", async () => {
