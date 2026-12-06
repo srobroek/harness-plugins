@@ -205,14 +205,16 @@ function comparable(home: Probe): [string, string][] {
 
 /** The packages home lists that are missing or at another version on the machine. */
 export function packageDrift(home: Probe, remote: Probe): { name: string; project: boolean }[] {
+  // A failed listing is an unknown inventory, not an empty one: there is nothing to compare.
+  if (home.piListFailed || remote.piListFailed) return []
   return comparable(home)
     .filter(([name, version]) => remote.packages.get(name) !== version)
     .map(([name]) => ({ name, project: name.startsWith("project ") }))
 }
 
 export function packagesCheck(home: Probe, remote: Probe): Check {
-  if (home.piListFailed) return check("packages", "fail", "pi list failed at home; package parity was not checked")
-  if (remote.piListFailed) return check("packages", "fail", "pi list failed on the machine; package parity was not checked")
+  if (home.piListFailed) return check("packages", "warn", "pi list failed at home; package parity was not checked")
+  if (remote.piListFailed) return check("packages", "warn", "pi list failed on the machine; package parity was not checked")
   if (home.packages.size === 0) return check("packages", "skip", "home lists no pi packages")
   const retired = [...home.packages.keys()].filter(isRetired)
   const advisory = retired.length === 0 ? "" : `; advisory: ${retired.join(", ")} is retired and not compared (remove it from home's pi settings)`
@@ -442,7 +444,8 @@ const REMOTE_ONLY = ["clone", "disk", "load", "beads-server-mode", "dolt", "gitl
 
 function report(machine: string, path: string | undefined, checks: Check[], fix?: FixReport): DoctorReport {
   return {
-    ok: checks.every((entry) => entry.status !== "fail"),
+    // A fix that ran and failed is never success, even when every remaining check only warns.
+    ok: checks.every((entry) => entry.status !== "fail") && fix?.error === undefined,
     machine,
     ...(path === undefined ? {} : { path }),
     checks,
@@ -493,7 +496,10 @@ function validPlansDiffer(home: Probe, remote: Probe): boolean {
  * packages differ, or the machine is the home host or of unknown identity. Undefined when it runs.
  */
 export function skipUpdate(home: Probe, before: Probe, beforeChecks: readonly Check[]): FixReport | undefined {
-  if (!failed(beforeChecks)) return { updated: [], changed: [] }
+  // A failed `pi list` only warns now. Before, it failed and so let differing valid plans reach the updater;
+  // keep that one path (gate drift alone, with a good listing, stays advisory).
+  const listFailedEarly = home.piListFailed || before.piListFailed
+  if (!failed(beforeChecks) && !(listFailedEarly && validPlansDiffer(home, before))) return { updated: [], changed: [] }
   const homeHint = homeHintFor(home, before)
   if (homeHint !== undefined && onlyHomeBehind(home, before) && compareVersions(before.pi, home.pi) !== -1)
     return { updated: [], changed: [], homeBehind: homeHint }
@@ -602,7 +608,7 @@ export async function gateStep(
   const homeProbe = homeRead.probe
   const synced = await syncGates(remote, homeProbe, remoteProbe, path, signal, update)
   const checks = gateChecks(homeProbe, synced.probe)
-  return { ok: !failed(checks), checks, fix: synced.fix }
+  return { ok: !failed(checks) && synced.fix?.error === undefined, checks, fix: synced.fix }
 }
 
 export type DoctorDeps = {

@@ -1401,13 +1401,15 @@ function comparable(home) {
   return [...home.packages].filter(([name]) => !isRetired(name));
 }
 function packageDrift(home, remote) {
+  if (home.piListFailed || remote.piListFailed)
+    return [];
   return comparable(home).filter(([name, version]) => remote.packages.get(name) !== version).map(([name]) => ({ name, project: name.startsWith("project ") }));
 }
 function packagesCheck(home, remote) {
   if (home.piListFailed)
-    return check("packages", "fail", "pi list failed at home; package parity was not checked");
+    return check("packages", "warn", "pi list failed at home; package parity was not checked");
   if (remote.piListFailed)
-    return check("packages", "fail", "pi list failed on the machine; package parity was not checked");
+    return check("packages", "warn", "pi list failed on the machine; package parity was not checked");
   if (home.packages.size === 0)
     return check("packages", "skip", "home lists no pi packages");
   const retired = [...home.packages.keys()].filter(isRetired);
@@ -1580,7 +1582,7 @@ var COMPARED = ["pi", "packages", "child-gates"];
 var REMOTE_ONLY = ["clone", "disk", "load", "beads-server-mode", "dolt", "gitlab", "sccache"];
 function report(machine, path, checks, fix) {
   return {
-    ok: checks.every((entry) => entry.status !== "fail"),
+    ok: checks.every((entry) => entry.status !== "fail") && fix?.error === undefined,
     machine,
     ...path === undefined ? {} : { path },
     checks,
@@ -1617,7 +1619,8 @@ function validPlansDiffer(home, remote) {
   return plans !== undefined && diffPlans(plans.home, plans.remote).length > 0;
 }
 function skipUpdate(home, before, beforeChecks) {
-  if (!failed(beforeChecks))
+  const listFailedEarly = home.piListFailed || before.piListFailed;
+  if (!failed(beforeChecks) && !(listFailedEarly && validPlansDiffer(home, before)))
     return { updated: [], changed: [] };
   const homeHint = homeHintFor(home, before);
   if (homeHint !== undefined && onlyHomeBehind(home, before) && compareVersions(before.pi, home.pi) !== -1)
@@ -1696,7 +1699,7 @@ async function gateStep(remote, home, path, signal, update) {
   const homeProbe = homeRead.probe;
   const synced = await syncGates(remote, homeProbe, remoteProbe, path, signal, update);
   const checks = gateChecks(homeProbe, synced.probe);
-  return { ok: !failed(checks), checks, fix: synced.fix };
+  return { ok: !failed(checks) && synced.fix?.error === undefined, checks, fix: synced.fix };
 }
 async function doctor(options, remote, home, deps = {}) {
   const path = options.path;
@@ -1748,13 +1751,13 @@ function limitProblem(name, value, positive) {
   return Number.isFinite(value) && (positive ? value > 0 : value >= 0) ? undefined : `${name} must be a ${positive ? "positive" : "non-negative"} number`;
 }
 function pickMachine(candidates, options = {}) {
-  const invalid = limitProblem("minFreeGiB", options.minFreeGiB, false) ?? limitProblem("maxLoadPerCpu", options.maxLoadPerCpu, true) ?? limitProblem("cpusPerLane", options.cpusPerLane, false) ?? Object.entries(options.lanes ?? {}).map(([label, count]) => Number.isInteger(count) && count >= 0 ? undefined : `lanes.${label} must be a non-negative integer`).find((entry) => entry !== undefined);
+  const invalid = limitProblem("minFreeGiB", options.minFreeGiB, false) ?? limitProblem("maxLoadPerCpu", options.maxLoadPerCpu, true) ?? limitProblem("cpusPerLane", options.cpusPerLane, false) ?? (options.arch !== undefined && options.arch.trim() === "" ? "arch must not be blank; omit it to skip architecture filtering" : undefined) ?? Object.entries(options.lanes ?? {}).map(([label, count]) => Number.isInteger(count) && count >= 0 ? undefined : `lanes.${label} must be a non-negative integer`).find((entry) => entry !== undefined);
   if (invalid !== undefined)
     return { ranked: [], rejected: candidates.map((entry) => ({ machine: entry.machine, reason: invalid })) };
   const minFreeGiB = options.minFreeGiB ?? DEFAULT_MIN_FREE_GIB;
   const maxLoadPerCpu = options.maxLoadPerCpu ?? DEFAULT_MAX_LOAD_PER_CPU;
   const cpusPerLane = options.cpusPerLane ?? DEFAULT_CPUS_PER_LANE;
-  const wanted = options.arch === undefined || options.arch.trim() === "" ? undefined : normalizeArch(options.arch);
+  const wanted = options.arch === undefined ? undefined : normalizeArch(options.arch);
   const ranked = [];
   const rejected = [];
   for (const candidate of candidates) {

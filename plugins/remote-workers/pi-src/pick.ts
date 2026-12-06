@@ -41,6 +41,9 @@ export function pickMachine(candidates: readonly Candidate[], options: PickOptio
     limitProblem("minFreeGiB", options.minFreeGiB, false) ??
     limitProblem("maxLoadPerCpu", options.maxLoadPerCpu, true) ??
     limitProblem("cpusPerLane", options.cpusPerLane, false) ??
+    (options.arch !== undefined && options.arch.trim() === ""
+      ? "arch must not be blank; omit it to skip architecture filtering"
+      : undefined) ??
     Object.entries(options.lanes ?? {})
       .map(([label, count]) => (Number.isInteger(count) && count >= 0 ? undefined : `lanes.${label} must be a non-negative integer`))
       .find((entry) => entry !== undefined)
@@ -48,7 +51,7 @@ export function pickMachine(candidates: readonly Candidate[], options: PickOptio
   const minFreeGiB = options.minFreeGiB ?? DEFAULT_MIN_FREE_GIB
   const maxLoadPerCpu = options.maxLoadPerCpu ?? DEFAULT_MAX_LOAD_PER_CPU
   const cpusPerLane = options.cpusPerLane ?? DEFAULT_CPUS_PER_LANE
-  const wanted = options.arch === undefined || options.arch.trim() === "" ? undefined : normalizeArch(options.arch)
+  const wanted = options.arch === undefined ? undefined : normalizeArch(options.arch)
   const ranked: Ranked[] = []
   const rejected: Rejected[] = []
   for (const candidate of candidates) {
