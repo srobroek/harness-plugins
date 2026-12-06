@@ -128,7 +128,7 @@ var SECRETS = [
   /\bgh[pousr]_\w{20,}/g,
   /\bsk-[\w-]{20,}/g,
   /\bxox[abp]-[\w-]{10,}/g,
-  /\bBearer\s+\S{20,}/gi,
+  /\bBearer\s+\S{20,}/g,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/g
 ];
 function redactSecrets(text) {

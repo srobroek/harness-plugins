@@ -203,6 +203,13 @@ describe("redacted matching and clip order", () => {
     await cleanup()
   })
 
+  test("a query for the redaction marker selects no turn", async () => {
+    const { execute, cleanup } = await setup(one(text(`key sk-${"b".repeat(60)} done`)))
+    const result = await execute({ session: "ses_x", match: "[redacted]" }, context)
+    expect(result.content).toContain("No turn matches.")
+    await cleanup()
+  })
+
   test("a secret before the 4000-character boundary does not pull hidden text into view", async () => {
     const body = `${"a".repeat(100)} sk-${"b".repeat(60)} ${"c".repeat(3900)} HIDDENTAIL`
     const { execute, cleanup } = await setup(one(text(body)))

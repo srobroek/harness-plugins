@@ -7,7 +7,7 @@
 
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { isRecord, type Transcript, type Turn, toTranscript } from "@srobroek/opencode-lib/transcript"
-import { absoluteTime, clip, neutralize, neutralizeMarkup, oneLine, redactSecrets, withCost } from "@srobroek/opencode-lib/transcript-text"
+import { absoluteTime, clip, neutralize, oneLine, redactSecrets, withCost } from "@srobroek/opencode-lib/transcript-text"
 
 export const TOOL_NAME = "seance_read"
 
@@ -198,17 +198,14 @@ export function renderTurn(turn: Turn, index: number): string {
   return lines.join("\n")
 }
 
-/** Escaped length of text, never below its raw length: the budget counts what the markup escape makes of it. */
-const escapedLength = (text: string): number => neutralizeMarkup(text).length
-
-/** Turn indexes to show: from `from` on, only those whose redacted rendering contains `match` when given. */
+/** Turn indexes to show: from `from` on, only those whose redacted rendering contains `match` when given (the `[redacted]` marker itself never matches). */
 export function selectTurns(transcript: Transcript, from: number, match: string | undefined): number[] {
   const needle = match?.trim().toLowerCase()
   const out: number[] = []
   for (let index = from; index < transcript.turns.length; index += 1) {
     const turn = transcript.turns[index]
     if (!turn) continue
-    if (needle && !redactSecrets(renderTurn(turn, index)).toLowerCase().includes(needle)) continue
+    if (needle && !redactSecrets(renderTurn(turn, index)).split("[redacted]").join("\u0000").toLowerCase().includes(needle)) continue
     out.push(index)
   }
   return out
@@ -270,14 +267,14 @@ export async function readSession(env: SeanceEnv, input: ReadInput & { session: 
     `## Turns${input.match ? ` containing "${oneLine(input.match)}"` : ""} (${selected.length} from [${from}])`,
   )
   if (selected.length === 0) lines.push(input.match ? "No turn matches." : "No turns from this index.")
-  let used = escapedLength(lines.join("\n"))
+  let used = lines.join("\n").length
   let shown = 0
   let next: number | undefined
   for (const index of selected) {
     const turn = transcript.turns[index]
     if (!turn) continue
     let block = renderTurn(turn, index)
-    if (used + escapedLength(block) > budget) {
+    if (used + block.length > budget) {
       if (shown > 0) {
         next = index
         break
@@ -285,7 +282,7 @@ export async function readSession(env: SeanceEnv, input: ReadInput & { session: 
       block = clip(block, Math.max(500, budget - used))
     }
     lines.push(block)
-    used += escapedLength(block) + 1
+    used += block.length + 1
     shown += 1
   }
   const remaining = next === undefined ? 0 : selected.filter((index) => index >= next).length

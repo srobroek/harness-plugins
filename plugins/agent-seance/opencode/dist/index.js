@@ -246,7 +246,7 @@ var SECRETS = [
   /\bgh[pousr]_\w{20,}/g,
   /\bsk-[\w-]{20,}/g,
   /\bxox[abp]-[\w-]{10,}/g,
-  /\bBearer\s+\S{20,}/gi,
+  /\bBearer\s+\S{20,}/g,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/g
 ];
 function redactSecrets(text) {
@@ -806,7 +806,6 @@ function renderTurn(turn, index) {
   return lines.join(`
 `);
 }
-var escapedLength = (text) => neutralizeMarkup(text).length;
 function selectTurns(transcript, from, match) {
   const needle = match?.trim().toLowerCase();
   const out = [];
@@ -814,7 +813,7 @@ function selectTurns(transcript, from, match) {
     const turn = transcript.turns[index];
     if (!turn)
       continue;
-    if (needle && !redactSecrets(renderTurn(turn, index)).toLowerCase().includes(needle))
+    if (needle && !redactSecrets(renderTurn(turn, index)).split("[redacted]").join("\x00").toLowerCase().includes(needle))
       continue;
     out.push(index);
   }
@@ -862,8 +861,8 @@ async function readSession(env, input) {
   lines.push("", `## Turns${input.match ? ` containing "${oneLine(input.match)}"` : ""} (${selected.length} from [${from}])`);
   if (selected.length === 0)
     lines.push(input.match ? "No turn matches." : "No turns from this index.");
-  let used = escapedLength(lines.join(`
-`));
+  let used = lines.join(`
+`).length;
   let shown = 0;
   let next;
   for (const index of selected) {
@@ -871,7 +870,7 @@ async function readSession(env, input) {
     if (!turn)
       continue;
     let block = renderTurn(turn, index);
-    if (used + escapedLength(block) > budget) {
+    if (used + block.length > budget) {
       if (shown > 0) {
         next = index;
         break;
@@ -879,7 +878,7 @@ async function readSession(env, input) {
       block = clip(block, Math.max(500, budget - used));
     }
     lines.push(block);
-    used += escapedLength(block) + 1;
+    used += block.length + 1;
     shown += 1;
   }
   const remaining = next === undefined ? 0 : selected.filter((index) => index >= next).length;
