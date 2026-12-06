@@ -1,3 +1,9 @@
+## worktrunk [1.0.3](https://github.com/srobroek/harness-plugins/compare/worktrunk--v1.0.2...worktrunk--v1.0.3) (2026-12-06)
+
+### Bug Fixes
+
+* **worktrunk:** preflight audit fixes ([4437cf9](https://github.com/srobroek/harness-plugins/commit/4437cf953baf2f1416da94ac4cefaadf42820bda))
+
 ## worktrunk [1.0.2](https://github.com/srobroek/harness-plugins/compare/worktrunk--v1.0.1...worktrunk--v1.0.2) (2026-12-05)
 
 ### Bug Fixes
