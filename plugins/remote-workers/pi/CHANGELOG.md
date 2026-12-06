@@ -1,3 +1,9 @@
+## remote-workers [1.4.1](https://github.com/srobroek/harness-plugins/compare/remote-workers--v1.4.0...remote-workers--v1.4.1) (2026-12-06)
+
+### Bug Fixes
+
+* **remote-workers:** reject blank arch; warn on failed package listing ([#386](https://github.com/srobroek/harness-plugins/issues/386)) ([07c6989](https://github.com/srobroek/harness-plugins/commit/07c6989f4ecea8a41d530a918627038bb5cae3f6))
+
 ## remote-workers [1.4.0](https://github.com/srobroek/harness-plugins/compare/remote-workers--v1.3.0...remote-workers--v1.4.0) (2026-12-06)
 
 ### Features
