@@ -28,7 +28,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 
 /** The vendored upstream release; `bun scripts/vendor-impeccable.ts <version>` moves it. */
-export const IMPECCABLE_VERSION = "4.12.0"
+export const IMPECCABLE_VERSION = "4.13.2"
 
 export const HARNESSES = ["opencode", "claude", "pi"] as const
 export type Harness = (typeof HARNESSES)[number]
@@ -195,7 +195,6 @@ export function harnessForm(root: string, harness: Harness, version: string): Ma
     else if (name.endsWith(".md")) {
       const text = raw.toString("utf8")
       let next = rewriteProjectPaths(text, harness)
-      if (harness !== "claude") next = rewritePluginReference(name, next)
       if (name === "SKILL.md") next = rewriteSkillFrontmatter(next)
       if (next !== text) next = withModificationNote(next, version)
       contents = Buffer.from(next)
@@ -203,54 +202,6 @@ export function harnessForm(root: string, harness: Harness, version: string): Ma
     form.set(name, { contents, executable })
   }
   return form
-}
-
-/** `reference/hooks.md` for OpenCode and pi: upstream's describes the Claude Code and other harness hooks. */
-export const PLUGIN_HOOKS_REFERENCE = `# /impeccable hooks
-
-The design plugin does not install impeccable's automatic detector hook on this harness. The
-hook would run this skill's launcher after every UI file edit; the plugin runs the detector on
-request instead.
-
-## Scan route
-
-Once the changed UI is finished, run the \`design_impeccable_scan\` tool on the changed files
-or the served URL, or \`<skill-base-dir>/scripts/impeccable detect --json <targets>\`. Treat
-its findings as a corroborating signal and confirm each one on the rendered surface.
-
-Neither route downloads unasked. The tool runs the impeccable on \`PATH\`. Without it, on
-OpenCode it uses an engine cached in \`~/.impeccable\`, or refuses at once and never downloads;
-on pi it asks before npx fetches impeccable, and refuses when the session cannot ask. The
-launcher uses the engine on \`PATH\` or in \`~/.impeccable\` and downloads one only with
-\`${ALLOW_DOWNLOAD_ENV}=1\`.
-
-## Routing
-
-The first argument is the action. Defaults to \`status\`.
-
-| Action | What to do |
-|---|---|
-| \`status\` | Say the design plugin wires no hook here, then run \`<skill-base-dir>/scripts/impeccable hooks status\` and print its output for the detector ignores. |
-| \`on\` | Do not run \`hooks on\` and do not edit harness settings. Say the plugin has no per-edit hook here and name the scan route above. |
-| \`off\`, \`reset\` | Run \`<skill-base-dir>/scripts/impeccable hooks <action>\` and print its output. |
-| \`ignore-rule\`, \`ignore-file\`, \`ignore-value\` | Run \`<skill-base-dir>/scripts/impeccable hooks <action> [args...]\` and print its output. These edit the detector ignores in \`.impeccable/config.json\`, which \`design_impeccable_scan\` and manual \`detect\` runs read too; add \`--local\` only when the user asks for a private exception. |
-
-When the launcher exits 127, the engine is missing: report it and its install,
-\`${ENGINE_INSTALL}\`, and do not rerun it with \`${ALLOW_DOWNLOAD_ENV}=1\` unless the user agrees.
-`
-
-const DOCTOR_UPDATE = "`impeccable context` reports that at boot as `UPDATE_AVAILABLE` and `npx impeccable update` fixes it, or the harness's plugin manager for a plugin install."
-const DOCTOR_UPDATE_PLUGIN =
-  "`impeccable context` reports that at boot as `UPDATE_AVAILABLE`. This copy ships with the design plugin, so only the harness's plugin manager updates it, with the plugin: never run `npx impeccable update` or `impeccable install` for it."
-
-/** The OpenCode and pi references that describe an install the design plugin does not make. */
-export function rewritePluginReference(name: string, text: string): string {
-  if (name === "reference/hooks.md") return PLUGIN_HOOKS_REFERENCE
-  if (name === "reference/doctor.md") {
-    if (text.split(DOCTOR_UPDATE).length !== 2) throw new Error("reference/doctor.md: the update sentence moved; update DOCTOR_UPDATE in scripts/vendor-impeccable.ts")
-    return text.replace(DOCTOR_UPDATE, DOCTOR_UPDATE_PLUGIN)
-  }
-  return text
 }
 
 function listFiles(dir: string, prefix = ""): string[] {
@@ -305,13 +256,14 @@ its frontmatter, and each launcher a comment at the change:
 - scripts/impeccable and scripts/impeccable.cmd: the last-resort engine download runs only
   with ${ALLOW_DOWNLOAD_ENV}=1. Without it the launcher prints the install command
   (${ENGINE_INSTALL}) and exits 127, so the engine is never fetched unasked.
-- OpenCode and pi forms: reference/hooks.md is replaced by a page that routes to the
-  design_impeccable_scan tool, because the plugin installs no hook there; reference/doctor.md
-  says the plugin manager, not npx impeccable update, updates this copy.
 
 Not vendored: upstream's Claude Code agents (impeccable-*) and its hooks. The skill falls back
 to reference/degraded/ when those agents are absent, and the design plugin runs the detector
 through its design_impeccable_scan tool instead of the hook.
+
+Not changed here: where the design plugin departs from the skill's instructions, it says so
+in its own design-guide skill (references/impeccable-overrides.md), so this copy keeps
+upstream's text.
 
 Upstream NOTICE.md, verbatim:
 

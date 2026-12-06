@@ -32,7 +32,7 @@ test("Renovate can update the repomix permission example's fallback pin", () => 
 /** Renovate's "/regex/" pattern form; Renovate compiles named groups and lookaheads as JS does. */
 const filePattern = (pattern: string) => new RegExp(pattern.slice(1, -1))
 
-const files = [...new Bun.Glob("{docs,lib,plugins}/**").scanSync({ cwd: root, dot: true })].filter(
+const files = [...new Bun.Glob("{docs,lib,plugins,scripts}/**").scanSync({ cwd: root, dot: true })].filter(
   (file) => !file.includes("node_modules/"),
 )
 

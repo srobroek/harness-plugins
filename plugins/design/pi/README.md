@@ -76,6 +76,16 @@ the pin to `scripts/impeccable-pins.json`, rewrites `common/skills/impeccable/`,
 in the script, `package.json` and this README, and runs `bun run build`. It fails when an
 upstream launcher no longer has the line its download guard is anchored to.
 
+Renovate watches the `skill-v*` tags and opens a pull request that moves `IMPECCABLE_VERSION`.
+That pull request fails `scripts/vendor-impeccable.test.ts` until someone runs the two commands
+above for the new version and pushes the result. It never merges on its own.
+
+The vendored text stays as upstream wrote it, apart from the install paths, the listing
+description and the launchers' download guard. The plugin changes the skill's behavior in
+[its overrides page](common/skills/design-guide/references/impeccable-overrides.md) instead.
+Examples are a smaller harden pass, assessments sized to the target and no sign-in prompt.
+`design-guide` and the agents that use `impeccable` load that page after the skill.
+
 ## Agents
 
 | Agent | Role | Permissions |
@@ -235,7 +245,7 @@ At session start, the package looks for these tools on `PATH` and names each mis
 
 | Tool | Used for | Install |
 | --- | --- | --- |
-| `impeccable` 4.12.0 or later | `design_impeccable_scan` and the engine of the `impeccable` skill | `mise use -g npm:impeccable` |
+| `impeccable` 4.13.2 or later | `design_impeccable_scan` and the engine of the `impeccable` skill | `mise use -g npm:impeccable` |
 | `npx` | the Playwright, `accessibility-scanner` and `wire-dsl` MCP servers | `mise use -g node` |
 
 The `impeccable` skill ships with the package. Remove an earlier project copy in
