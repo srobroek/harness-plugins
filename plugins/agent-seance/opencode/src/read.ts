@@ -198,14 +198,14 @@ export function renderTurn(turn: Turn, index: number): string {
   return lines.join("\n")
 }
 
-/** Turn indexes to show: from `from` on, only those whose redacted rendering contains `match` when given (the `[redacted]` marker itself never matches). */
+/** Turn indexes to show: from `from` on, only those whose redacted rendering contains `match` when given (the `[redacted]` marker never matches; each marker-free span is searched on its own). */
 export function selectTurns(transcript: Transcript, from: number, match: string | undefined): number[] {
   const needle = match?.trim().toLowerCase()
   const out: number[] = []
   for (let index = from; index < transcript.turns.length; index += 1) {
     const turn = transcript.turns[index]
     if (!turn) continue
-    if (needle && !redactSecrets(renderTurn(turn, index)).split("[redacted]").join("\u0000").toLowerCase().includes(needle)) continue
+    if (needle && !redactSecrets(renderTurn(turn, index)).split("[redacted]").some((span) => span.toLowerCase().includes(needle))) continue
     out.push(index)
   }
   return out

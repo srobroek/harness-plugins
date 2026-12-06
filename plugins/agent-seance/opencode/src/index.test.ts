@@ -210,6 +210,26 @@ describe("redacted matching and clip order", () => {
     await cleanup()
   })
 
+  test("a NUL in the query never matches at a redaction marker", async () => {
+    const { execute, cleanup } = await setup(one(text(`key sk-${"b".repeat(60)} done`)))
+    for (const match of ["key \u0000 done", "\u0000", "key \u0000", "\u0000 done"]) {
+      const result = await execute({ session: "ses_x", match }, context)
+      expect(result.content).toContain("No turn matches.")
+    }
+    await cleanup()
+  })
+
+  test("a query spanning text, marker and text selects no turn, while each side still matches", async () => {
+    const { execute, cleanup } = await setup(one(text(`key sk-${"b".repeat(60)} done`)))
+    const across = await execute({ session: "ses_x", match: "key  done" }, context)
+    expect(across.content).toContain("No turn matches.")
+    for (const match of ["key", "done"]) {
+      const hit = await execute({ session: "ses_x", match }, context)
+      expect(hit.metadata.shown).toBe(1)
+    }
+    await cleanup()
+  })
+
   test("a secret before the 4000-character boundary does not pull hidden text into view", async () => {
     const body = `${"a".repeat(100)} sk-${"b".repeat(60)} ${"c".repeat(3900)} HIDDENTAIL`
     const { execute, cleanup } = await setup(one(text(body)))
