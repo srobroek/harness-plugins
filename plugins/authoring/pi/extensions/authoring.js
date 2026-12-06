@@ -7658,9 +7658,10 @@ function lintTargets(paths, cwd) {
     }
   };
   for (const given of paths) {
-    const target = resolveToolPath(given, cwd);
+    let target;
     let stats;
     try {
+      target = resolveToolPath(given, cwd);
       stats = lstatSync(target);
     } catch {
       missing.push(given);

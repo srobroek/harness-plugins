@@ -71,6 +71,14 @@ describe("lintTargets", () => {
     expect(targets).toEqual({ files: [], missing: ["gone"], skipped: ["README.md"], refused: [] })
   })
 
+  test("a path that cannot be resolved is reported and the other paths are still linted", () => {
+    const root = scratch()
+    const skill = put(root, "skills/demo/SKILL.md", "---\nname: demo\ndescription: d\n---\n")
+    const targets = lintTargets(["file://host/not-local", "skills/demo/SKILL.md"], root)
+    expect(targets.missing).toEqual(["file://host/not-local"])
+    expect(targets.files).toEqual([skill])
+  })
+
   test("refuses a named symbolic link or excluded directory instead of following it", () => {
     const root = scratch()
     put(root, "real/SKILL.md", CLEAN_SKILL)

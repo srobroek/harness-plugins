@@ -109,9 +109,11 @@ export function lintTargets(paths: readonly string[], cwd: string): LintTargets 
     }
   }
   for (const given of paths) {
-    const target = resolveToolPath(given, cwd)
+    let target: string
     let stats: ReturnType<typeof lstatSync>
     try {
+      // A path pi cannot resolve (a malformed file:// URL) is reported, not allowed to abort the other paths.
+      target = resolveToolPath(given, cwd)
       stats = lstatSync(target)
     } catch {
       missing.push(given)
