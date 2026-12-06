@@ -1592,12 +1592,24 @@ function wholeFileReads(command, cwd, depth = 0) {
   if (depth > 32)
     return [];
   const found = [];
+  const substituted = [];
   let dir = cwd;
   const scopes = [];
   const scan = scanShell(command, { executableSubstitutionsOnly: true });
-  for (const source of scan.substitutions)
-    found.push(...wholeFileReads(source, dir ?? cwd, depth + 1));
   const { items } = scan;
+  const unattached = [...scan.substitutions];
+  const attach = (item) => {
+    for (const word of [...item.words, ...item.redirects]) {
+      if (!word.expands)
+        continue;
+      for (const source of scanShell(command.slice(word.start, word.end), { executableSubstitutionsOnly: true }).substitutions) {
+        const at = unattached.indexOf(source);
+        if (at >= 0)
+          unattached.splice(at, 1);
+        substituted.push(...wholeFileReads(source, dir ?? cwd, depth + 1));
+      }
+    }
+  };
   const silenced = (item, next) => next?.kind === "operator" && PIPES.has(next.operator) || (item?.redirects.some((redirect) => writesStdout(command, redirect.start)) ?? false);
   for (let index = 0;index < items.length; index++) {
     const item = items[index];
@@ -1626,6 +1638,7 @@ function wholeFileReads(command, cwd, depth = 0) {
         found.length = scope.start;
       continue;
     }
+    attach(item);
     const words = [...item.words];
     while (words[0] && !words[0].quoted && CONTROL_PREFIXES.has(words[0].value))
       words.shift();
@@ -1673,7 +1686,9 @@ function wholeFileReads(command, cwd, depth = 0) {
       }
     }
   }
-  return found;
+  for (const source of unattached)
+    substituted.push(...wholeFileReads(source, cwd, depth + 1));
+  return [...substituted, ...found];
 }
 async function setupLargeRead(ctx, options) {
   const sessions = new Map;

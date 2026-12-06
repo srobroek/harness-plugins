@@ -282,6 +282,12 @@ describe("large-read guard", () => {
     }
     expect(wholeFileReads("cd sub && cat big.md", dir)).toEqual([big])
   })
+  test("resolves a substitution against the directory of its own command", () => {
+    expect(wholeFileReads("cd sub && echo $(cat big.md)", dir)).toEqual([big])
+    expect(wholeFileReads("echo $(cat big.md); cd sub", join(dir, "sub"))).toEqual([join(dir, "sub", "big.md")])
+    expect(wholeFileReads("echo $(cd sub && cat big.md)", dir)).toEqual([big])
+    expect(wholeFileReads("(echo $(cat big.md)) | grep x", join(dir, "sub"))).toEqual([join(dir, "sub", "big.md")])
+  })
   test("refuses each path once, for primary sessions and every child agent by default", async () => {
     const fake = createFakeContext({ sessions: [{ id: "root", location: { directory: dir } }, { id: "kid", parentID: "root", location: { directory: dir } }, { id: "lookup", parentID: "root", location: { directory: dir } }] })
     const cleanup = await plugin.setup(fake.context)

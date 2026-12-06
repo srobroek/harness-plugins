@@ -141,11 +141,25 @@ const firstWord = (item: SimpleCommand): string | undefined => item.words[0] && 
 export function wholeFileReads(command: string, cwd: string, depth = 0): string[] {
   if (depth > 32) return []
   const found: string[] = []
+  // Reads inside substitutions: a pipe or redirect on a group does not hide them.
+  const substituted: string[] = []
   let dir: string | null = cwd
   const scopes: Scope[] = []
   const scan = scanShell(command, { executableSubstitutionsOnly: true })
-  for (const source of scan.substitutions) found.push(...wholeFileReads(source, dir ?? cwd, depth + 1))
   const { items } = scan
+  // A substitution runs in the directory in effect at its containing command. Ones outside any
+  // word (an unquoted here-document body) are not attached to a command and keep the start directory.
+  const unattached = [...scan.substitutions]
+  const attach = (item: SimpleCommand): void => {
+    for (const word of [...item.words, ...item.redirects]) {
+      if (!word.expands) continue
+      for (const source of scanShell(command.slice(word.start, word.end), { executableSubstitutionsOnly: true }).substitutions) {
+        const at = unattached.indexOf(source)
+        if (at >= 0) unattached.splice(at, 1)
+        substituted.push(...wholeFileReads(source, dir ?? cwd, depth + 1))
+      }
+    }
+  }
   const silenced = (item: SimpleCommand | undefined, next: SimpleCommand | ShellOperator | undefined): boolean =>
     (next?.kind === "operator" && PIPES.has(next.operator)) || (item?.redirects.some((redirect) => writesStdout(command, redirect.start)) ?? false)
   for (let index = 0; index < items.length; index++) {
@@ -171,6 +185,7 @@ export function wholeFileReads(command: string, cwd: string, depth = 0): string[
       if (silenced(item, next)) found.length = scope.start
       continue
     }
+    attach(item)
     const words = [...item.words]
     while (words[0] && !words[0].quoted && CONTROL_PREFIXES.has(words[0].value)) words.shift()
     const { argv, directories } = commandWords(words.map((word) => word.value))
@@ -206,7 +221,8 @@ export function wholeFileReads(command: string, cwd: string, depth = 0): string[
       }
     }
   }
-  return found
+  for (const source of unattached) substituted.push(...wholeFileReads(source, cwd, depth + 1))
+  return [...substituted, ...found]
 }
 
 type SessionState = { seen: Set<string> }
