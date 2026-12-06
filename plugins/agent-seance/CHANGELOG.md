@@ -1,3 +1,9 @@
+## agent-seance [1.0.2](https://github.com/srobroek/harness-plugins/compare/agent-seance--v1.0.1...agent-seance--v1.0.2) (2026-12-06)
+
+### Bug Fixes
+
+* **session:** match the fine-grained github_pat_ token shape, not any identifier ([#388](https://github.com/srobroek/harness-plugins/issues/388)) ([e9decf6](https://github.com/srobroek/harness-plugins/commit/e9decf6abf026bafb18ac749483de2f0249ae4c8))
+
 ## agent-seance [1.0.1](https://github.com/srobroek/harness-plugins/compare/agent-seance--v1.0.0...agent-seance--v1.0.1) (2026-12-05)
 
 ### Bug Fixes
