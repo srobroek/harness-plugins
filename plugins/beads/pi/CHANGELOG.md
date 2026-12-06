@@ -1,3 +1,9 @@
+## beads [2.6.8](https://github.com/srobroek/harness-plugins/compare/beads--v2.6.7...beads--v2.6.8) (2026-12-06)
+
+### Bug Fixes
+
+* **beads:** find the store by walking ancestors the way bd does ([35b332f](https://github.com/srobroek/harness-plugins/commit/35b332f8624bd4c056cc1a0a5d6165c85f390188))
+
 ## beads [2.6.7](https://github.com/srobroek/harness-plugins/compare/beads--v2.6.6...beads--v2.6.7) (2026-12-05)
 
 ### Bug Fixes
