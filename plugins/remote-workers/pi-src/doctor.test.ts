@@ -365,6 +365,18 @@ describe("doctor --fix", () => {
     expect(report.checks.find((entry) => entry.name === "packages")?.status).toBe("fail")
   })
 
+  test("a failed pi list with differing plans and a failed repair is not success, in doctor and in the provision gate step", async () => {
+    const failing = () => recorder({ ok: false, machine: "builder", error: "pi.extensions: pi update --extensions failed" })
+    const listFails = (text: string) => text.replace(/pkg\t.*\n/, "").replace("probe_done\t1\n", "pi_list\tfailed\nprobe_done\t1\n")
+    const remote: Transport = { machine: "builder", run: async () => ok(listFails(probeText({ version: "1.9.0", hash: "h0" }))) }
+    const report = await doctor({ machine: "builder", fix: true }, remote, homeFake(), { update: failing().update })
+    expect(report.fix?.error).toBe("pi.extensions: pi update --extensions failed")
+    expect(report.ok).toBe(false)
+    const step = await gateStep(remote, homeFake(), "/p", undefined, failing().update)
+    expect(step.fix?.error).toBe("pi.extensions: pi update --extensions failed")
+    expect(step.ok).toBe(false)
+  })
+
   test("a failed update keeps the first probe and reports the error", async () => {
     const updates = recorder({ ok: false, machine: "builder", error: "pi.extensions: pi update --extensions failed" })
     const report = await doctor({ machine: "builder", fix: true }, machineFake([{ version: "1.9.0" }]), homeFake(), { update: updates.update })

@@ -374,7 +374,8 @@ const REMOTE_ONLY = ["clone", "disk", "load"] as const
 
 function report(machine: string, path: string | undefined, checks: Check[], fix?: FixReport): DoctorReport {
   return {
-    ok: checks.every((entry) => entry.status !== "fail"),
+    // A fix that ran and failed is never success, even when every remaining check only warns.
+    ok: checks.every((entry) => entry.status !== "fail") && fix?.error === undefined,
     machine,
     ...(path === undefined ? {} : { path }),
     checks,
@@ -537,7 +538,7 @@ export async function gateStep(
   const homeProbe = homeRead.probe
   const synced = await syncGates(remote, homeProbe, remoteProbe, path, signal, update)
   const checks = gateChecks(homeProbe, synced.probe)
-  return { ok: !failed(checks), checks, fix: synced.fix }
+  return { ok: !failed(checks) && synced.fix?.error === undefined, checks, fix: synced.fix }
 }
 
 export type DoctorDeps = {

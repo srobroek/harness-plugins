@@ -1468,7 +1468,7 @@ var COMPARED = ["pi", "packages", "child-gates"];
 var REMOTE_ONLY = ["clone", "disk", "load"];
 function report(machine, path, checks, fix) {
   return {
-    ok: checks.every((entry) => entry.status !== "fail"),
+    ok: checks.every((entry) => entry.status !== "fail") && fix?.error === undefined,
     machine,
     ...path === undefined ? {} : { path },
     checks,
@@ -1585,7 +1585,7 @@ async function gateStep(remote, home, path, signal, update) {
   const homeProbe = homeRead.probe;
   const synced = await syncGates(remote, homeProbe, remoteProbe, path, signal, update);
   const checks = gateChecks(homeProbe, synced.probe);
-  return { ok: !failed(checks), checks, fix: synced.fix };
+  return { ok: !failed(checks) && synced.fix?.error === undefined, checks, fix: synced.fix };
 }
 async function doctor(options, remote, home, deps = {}) {
   const path = options.path;
