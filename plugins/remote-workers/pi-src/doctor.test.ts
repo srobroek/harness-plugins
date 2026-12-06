@@ -29,6 +29,8 @@ type ProbeShape = {
   id?: string
   /** The `arch` line (`uname -m`); omitted by default. */
   arch?: string
+  /** Extra probe rows, e.g. `["sccache", "no"]`. */
+  rows?: string[][]
 }
 
 function probeText(shape: ProbeShape = {}): string {
@@ -56,6 +58,7 @@ function probeText(shape: ProbeShape = {}): string {
     ...(shape.arch === undefined ? [] : [["arch", shape.arch]]),
     ["gate_plan_state", state],
     ...(state === "reported" ? [["gate_plan_hex", Buffer.from(plan).toString("hex")]] : []),
+    ...(shape.rows ?? []),
     ["probe_done", "1"],
   ]
   return `${rows.map((row) => row.join("\t")).join("\n")}\n`
@@ -463,6 +466,57 @@ describe("machine settings", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe("environment checks", () => {
+  const statuses = async (rows: string[][] | undefined) => {
+    const report = await doctor({ machine: "builder" }, machineFake([{ rows }]), homeFake())
+    return { report, by: Object.fromEntries(report.checks.map((entry) => [entry.name, entry.status])) }
+  }
+
+  test("a probe that reports nothing skips every one and the report stays ok", async () => {
+    const { report, by } = await statuses(undefined)
+    expect([by["beads-server-mode"], by.dolt, by.gitlab, by.sccache]).toEqual(["skip", "skip", "skip", "skip"])
+    expect(report.ok).toBe(true)
+  })
+
+  test("healthy facts pass", async () => {
+    const { report, by } = await statuses([
+      ["beads_server_mode", "1"],
+      ["dolt_server", "reachable", "10.0.0.1:3307"],
+      ["gitlab_push", "ok"],
+      ["sccache", "yes"],
+    ])
+    expect([by["beads-server-mode"], by.dolt, by.gitlab, by.sccache]).toEqual(["pass", "pass", "pass", "pass"])
+    expect(report.checks.find((entry) => entry.name === "beads-server-mode")?.detail).toBe("BEADS_DOLT_SERVER_MODE=1")
+    expect(report.ok).toBe(true)
+  })
+
+  test("problems warn, never fail, and keep ok true", async () => {
+    const { report, by } = await statuses([
+      ["beads_server_mode", ""],
+      ["dolt_server", "unreachable", "10.0.0.1:3307"],
+      ["gitlab_push", "failed"],
+      ["sccache", "no"],
+    ])
+    expect([by["beads-server-mode"], by.dolt, by.gitlab, by.sccache]).toEqual(["skip", "warn", "warn", "warn"])
+    expect(report.checks.find((entry) => entry.name === "dolt")?.detail).toContain("10.0.0.1:3307")
+    expect(report.ok).toBe(true)
+  })
+
+  test("unconfigured, unchecked and unavailable skip", async () => {
+    expect((await statuses([["dolt_server", "unconfigured"]])).by.dolt).toBe("skip")
+    expect((await statuses([["dolt_server", "unchecked", "h:1"]])).by.dolt).toBe("skip")
+    expect((await statuses([["gitlab_push", "unavailable"]])).by.gitlab).toBe("skip")
+    expect((await statuses([["gitlab_push", "unbounded"]])).by.gitlab).toBe("skip")
+    expect((await statuses([["dolt_server", "unbounded", "h:1"]])).by.dolt).toBe("skip")
+  })
+
+  test("an unreached machine skips them", async () => {
+    const report = await doctor({ machine: "builder" }, "no such machine", homeFake())
+    expect(report.ok).toBe(false)
+    for (const name of ["beads-server-mode", "dolt", "gitlab", "sccache"]) expect(report.checks.find((entry) => entry.name === name)?.status).toBe("skip")
   })
 })
 

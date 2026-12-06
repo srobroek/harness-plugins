@@ -214,8 +214,10 @@ The run stops when any of these happens:
 - six ticks pass without progress
 - everything left is blocked or parked
 
-To stop, call `autopilot_status` with `action: "stop"` and a `reason`. The call
-does these things:
+When a tick decides to stop, the plugin stops the run itself and sends you the
+result: print the summary and end the turn. To stop for another reason, call
+`autopilot_status` with `action: "stop"` and a `reason`. A stop does these
+things:
 
 - writes `summary.md`
 - creates the `autopilot-handoff` bead
@@ -233,7 +235,9 @@ names one. Then print the summary and end the turn.
   then create the new one. The old automation's ticks are stale and end it.
 - If a stop reports `phase: "stopping"`, the summary or the handoff bead did not
   land. The next tick retries; call `autopilot_status` with `action: "stop"` to
-  retry now. The run is stopped only when both exist.
+  retry now. The run is stopped only when both exist. After three failures in a
+  row with the same error, the ticks end with an "Autopilot stop failed" prompt.
+  The run stays `stopping`: fix the cause, then call `action: "stop"` yourself.
 - `/autopilot review [run-id]`, in any session, loads the summary and asks one
   question per needs-input item.
 

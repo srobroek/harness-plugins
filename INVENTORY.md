@@ -11,7 +11,7 @@
 | agent-seance | 1.0.1 | development | global | opencode |
 | architecture | 0.15.2 | development | global | opencode, claude, omp, pi |
 | ast-grep | 1.4.1 | development | global | opencode, claude |
-| autopilot | 2.1.5 | development | global | opencode, pi |
+| autopilot | 2.1.6 | development | global | opencode, pi |
 | aws | 0.11.1 | development | global | opencode, claude, omp, pi |
 | beads | 2.6.7 | development | project | opencode, claude, pi |
 | build | 0.13.4 | development | project | opencode, omp, pi |
@@ -42,7 +42,7 @@
 | project-secrets | 1.2.2 | productivity | global | opencode, claude, omp, pi |
 | quality | 0.24.1 | development | global | opencode, claude, omp, pi |
 | ratchet | 1.4.3 | development | global | pi |
-| remote-workers | 1.3.0 | development | global | pi |
+| remote-workers | 1.4.0 | development | global | pi |
 | repomix | 0.8.2 | development | global | opencode, claude, pi |
 | secret-store | 2.0.4 | development | global | opencode, pi |
 | session | 1.0.3 | development | global | opencode |

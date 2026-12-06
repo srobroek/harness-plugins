@@ -65,3 +65,12 @@ test.each(["list", "ready", "blocked"])("readBeads reports a failed bd %s as an 
   const run: Run = async (_cwd, _command, args) => ({ ok: args[0] !== failing, stdout: "[]", stderr: "" })
   expect((await readBeads("/repo", run, "/l/.beads", { pauseMs: 0 })).ok).toBe(false)
 })
+
+test.each([
+  ["list", "not json"],
+  ["ready", "Error: store is locked"],
+  ["blocked", "{\"error\":\"x\"}"],
+])("readBeads reports a malformed bd %s reply as an incomplete read, not an empty one", async (malformed, stdout) => {
+  const run: Run = async (_cwd, _command, args) => ({ ok: true, stdout: args[0] === malformed ? stdout : "[]", stderr: "" })
+  expect((await readBeads("/repo", run, "/l/.beads", { pauseMs: 0 })).ok).toBe(false)
+})

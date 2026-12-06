@@ -1841,11 +1841,17 @@ function stallStep(child, previous, now) {
     return "park";
   return;
 }
-function repeatedError(journal) {
-  const errors = journal.filter((entry) => entry.error !== undefined);
-  const last = errors.at(-1);
-  const before = errors.at(-2);
-  return last && before && last.error === before.error ? last.error : undefined;
+function repeatedErrors(journal, from) {
+  const repeated = [];
+  const lastErrorByBead = new Map;
+  journal.forEach((entry, index) => {
+    if (entry.error === undefined)
+      return;
+    if (index >= from && lastErrorByBead.get(entry.bead) === entry.error)
+      repeated.push({ item: entry.bead ?? entry.error, error: entry.error });
+    lastErrorByBead.set(entry.bead, entry.error);
+  });
+  return repeated;
 }
 function stopReason(state, snapshot, newEntries, parked) {
   if (state.stopRequested)
@@ -1912,13 +1918,11 @@ function tick(previous, snapshot) {
       actions.push({ kind: "park", item: id, reason: `attempted ${count} times without closing` });
     }
   }
-  const repeated = repeatedError(newEntries.length ? snapshot.journal : []);
-  if (repeated !== undefined) {
-    const item = [...newEntries].reverse().find((entry) => entry.error === repeated)?.bead ?? repeated;
-    if (!parked.has(item)) {
-      parked.add(item);
-      actions.push({ kind: "park", item, reason: `same error twice: ${repeated}` });
-    }
+  for (const { item, error } of repeatedErrors(snapshot.journal, previous.journalLength)) {
+    if (parked.has(item))
+      continue;
+    parked.add(item);
+    actions.push({ kind: "park", item, reason: `same error twice: ${error}` });
   }
   const state = {
     ...previous,
@@ -2037,12 +2041,11 @@ var TICK_CODE = [
   "return { state: { ticks, skipped }, send: { prompt: out.prompt } };"
 ].join(`
 `);
-function automationRequest(runId, deadline, binding) {
+function automationRequest(runId, binding) {
   return {
     name: `autopilot ${runId}`,
     trigger: { type: "every", every: TICK_EVERY },
-    action: { type: "code", code: TICK_CODE, args: { run: runId, token: binding.token, session: binding.session } },
-    ...deadline !== undefined ? { expires: new Date(deadline + 60000).toISOString() } : {}
+    action: { type: "code", code: TICK_CODE, args: { run: runId, token: binding.token, session: binding.session } }
   };
 }
 
@@ -2050,12 +2053,12 @@ function automationRequest(runId, deadline, binding) {
 function parseArray(text) {
   const start = text.indexOf("[");
   if (start < 0)
-    return [];
+    return;
   try {
     const value = JSON.parse(text.slice(start));
-    return Array.isArray(value) ? value : [];
+    return Array.isArray(value) ? value : undefined;
   } catch {
-    return [];
+    return;
   }
 }
 var ids = (items) => items.map((item) => item?.id).filter((id) => typeof id === "string");
@@ -2068,13 +2071,17 @@ async function readOnce(directory, run, ledger, timeout) {
     run(directory, "bd", ["ready", "--brief", "--json", "--limit", "0"], timeout, env),
     run(directory, "bd", ["blocked", "--json"], timeout, env)
   ]);
-  const beads = parseArray(list.stdout).flatMap((raw) => {
+  const listed = parseArray(list.stdout);
+  const readied = parseArray(ready.stdout);
+  const blockedItems = parseArray(blocked.stdout);
+  const beads = (listed ?? []).flatMap((raw) => {
     const item = raw;
     if (typeof item?.id !== "string" || typeof item.status !== "string")
       return [];
     return [{ id: item.id, status: item.status, parent: item.parent ?? null, ...item.issue_type ? { issue_type: item.issue_type } : {}, labels: item.labels ?? null }];
   });
-  return { beads, ready: ids(parseArray(ready.stdout)), blocked: ids(parseArray(blocked.stdout)), ok: list.ok && ready.ok && blocked.ok };
+  const parsed = listed !== undefined && readied !== undefined && blockedItems !== undefined;
+  return { beads, ready: ids(readied ?? []), blocked: ids(blockedItems ?? []), ok: list.ok && ready.ok && blocked.ok && parsed };
 }
 async function scopeProblem(directory, run, ledger, scopeId, view, timeout) {
   if (!view.beads.some((bead) => bead.id === scopeId))
@@ -2841,6 +2848,17 @@ function replyText(message) {
 }
 var sameMetadata = (metadata, expected) => metadata !== undefined && Object.entries(expected).every(([key, value]) => metadata[key] === value);
 var voided = (reason) => ({ state: "void", reason });
+function reviewerToInterrupt(input) {
+  const { pointer, lead } = input;
+  const session = record(input.session);
+  if (session === undefined)
+    return true;
+  if (session.id !== pointer.session || session.parentID !== lead || session.agent !== REVIEW_AGENT)
+    return false;
+  if (!sameMetadata(record(session.metadata), reviewMetadata(pointer)))
+    return false;
+  return session.outcome !== "failed" && session.outcome !== "interrupted";
+}
 function resolveReview(input) {
   const { pointer, lead, now } = input;
   const session = record(input.session);
@@ -3406,6 +3424,22 @@ function staleTick(state, input) {
   return;
 }
 var handoffTitle = (runId) => `Autopilot handoff: run ${runId}`;
+function stoppedPrompt(reason, stopped) {
+  const handoff = typeof stopped.handoff === "string" ? ` Handoff bead: ${stopped.handoff}.` : "";
+  const summary = typeof stopped.summary === "string" ? `
+
+${stopped.summary}` : "";
+  return `Autopilot stopped: ${reason}. The summary and the handoff bead are written and the hooks are disarmed.${handoff} Print the summary below and end.${summary}`;
+}
+function withClosingPrompt(stopped) {
+  if (stopped.done !== true)
+    return stopped;
+  return { ...stopped, prompt: stoppedPrompt(typeof stopped.stopped === "string" ? stopped.stopped : "stop requested", stopped) };
+}
+var MAX_STOP_FAILURES = 3;
+function stopFailedPrompt(runId, attempts, error) {
+  return `Autopilot stop failed for run ${runId}: ${attempts} attempts in a row failed with: ${error}. The run is still stopping and its hooks stay armed; the plugin logged a blocker and its ticks no longer retry the stop. Fix the ledger or the run files, then call autopilot_status with action "stop" to finish the stop.`;
+}
 function parseId(stdout) {
   try {
     const value = JSON.parse(stdout.slice(Math.max(0, stdout.indexOf("{"))));
@@ -3551,6 +3585,7 @@ class Autopilot {
   #reported = new Set;
   #storageIssues = new Map;
   #landGrants = new Map;
+  #stopFailures = new Map;
   constructor(host, deps = {}) {
     this.host = host;
     this.#run = deps.run ?? runCommand;
@@ -3749,11 +3784,10 @@ class Autopilot {
   async snapshot(state, dir) {
     const now = this.#now();
     const armedAt = state.armedAt ?? now;
-    const [beads, commits, kids, leadBusy] = await Promise.all([
+    const [beads, commits, kids] = await Promise.all([
       this.#readBeads(state),
       commitCount(state.directory, this.#run),
-      this.host.children(state.sessionID),
-      this.leadBusy(state.sessionID)
+      this.host.children(state.sessionID)
     ]);
     if (beads.problem !== undefined && state.scope.kind === "bead")
       this.#journalScopeUnknown(dir, state.scope.id, beads.problem);
@@ -3768,8 +3802,7 @@ class Autopilot {
       commits,
       children,
       childrenComplete: kids.complete,
-      journal: dir.journal(),
-      leadBusy
+      journal: dir.journal()
     };
   }
   #journalScopeUnknown(dir, scopeId, problem) {
@@ -3847,12 +3880,19 @@ class Autopilot {
             return { ok: false, message: `autopilot: no run ${invocation.runId ?? "latest"} under ${root}.` };
           if (state.phase === "stopped" || state.phase === "stopping")
             return { ok: false, message: `autopilot: run ${state.runId} already stopped (${state.stopReason}); start a new one.` };
+          if (state.phase === "setup")
+            return { ok: false, message: `autopilot: run ${state.runId} is still in setup and was never armed; finish its setup in its own session ${state.sessionID} (autopilot_status with action "arm"), then resume it, or start a new run with /autopilot.` };
+          const occupant = this.armed.get(sessionID);
+          if (occupant !== undefined && occupant.runId !== state.runId)
+            return { ok: false, message: `autopilot: this session already has run ${occupant.runId}; use /autopilot stop first, then resume run ${state.runId}.` };
           for (const [other, armed] of this.armed)
             if (armed.runId === state.runId && other !== sessionID)
               await this.#disarm(other);
           const resumed = await dir.writeState(state, { ...state, sessionID, phase: "running", tick: { kind: timer ? "fallback" : "none", token: randomUUID5() } });
           this.#landGrants.delete(sessionID);
           await this.#arm(sessionID, { runId: state.runId, root });
+          if (state.sessionID !== sessionID)
+            await this.#interruptReviews(dir, state.sessionID);
           return { ok: true, state: resumed, ...state.tick.automationId ? { previous: state.tick.automationId } : {} };
         });
         if (!bound.ok)
@@ -3865,7 +3905,7 @@ class Autopilot {
           `Autopilot run ${state.runId} resumed in this session. Load the ${SKILL} skill and follow it; no questions.`,
           ...timer ? [TIMER_TICKS] : [
             ...bound.previous ? [`Delete the previous tick automation first: tools.opencode.automation_delete({ id: "${bound.previous}" }). Its ticks no longer count either way.`] : [],
-            `Create the tick automation with tools.opencode.automation_create(${JSON.stringify(automationRequest(state.runId, state.deadline, bindingOf(state)))}), then call autopilot_status with action "arm" and its automation_id; on failure call autopilot_status with action "fallback".`
+            `Create the tick automation with tools.opencode.automation_create(${JSON.stringify(automationRequest(state.runId, bindingOf(state)))}), then call autopilot_status with action "arm" and its automation_id; on failure call autopilot_status with action "fallback".`
           ],
           `Status: ${JSON.stringify(status)}`
         ].join(`
@@ -3928,11 +3968,17 @@ class Autopilot {
     const dir = this.#dirFor(sessionID, input.run);
     if (!dir && input.action === "tick")
       return { done: true, stale: `run ${input.run ?? "?"} is not armed; this automation ends here` };
+    if (dir && input.action === "tick" && input.run !== undefined && dir.runId !== input.run)
+      return { done: true, stale: `run ${input.run} is not armed; this automation ends here` };
     if (!dir)
       return { error: "no autopilot run for this session; start one with /autopilot" };
     const owned = input.action === "arm" && input.setup !== undefined ? await this.#owns(sessionID, dir) : true;
+    const tick = input.action === "tick";
     try {
-      return await this.#exclusive(dir, () => this.#statusLocked(dir, input, owned));
+      const result = await this.#exclusive(dir, () => this.#statusLocked(dir, input, owned));
+      if (tick && this.#stopFailures.get(dir.runId)?.runFile === true)
+        this.#stopFailures.delete(dir.runId);
+      return result;
     } catch (error) {
       if (error instanceof RunLockBusy)
         return { error: `run lock busy: ${error.message}; try again on the next tick` };
@@ -3942,12 +3988,22 @@ class Autopilot {
         this.#journalIssue(dir, `a state write lost to another writer and was not applied: ${error.message}`);
         return { error: `state moved on under this call (${error.message}); call again to act on the latest state`, stale: true };
       }
-      const message = this.#report(dir, error);
-      return {
-        error: message,
-        prompt: `Autopilot cannot use its run files: ${message}. It logged this as a blocker. Do not treat the run as finished; fix or report the file, then continue.`
-      };
+      return await this.#runFileFailure(dir, error, tick, sessionID);
     }
+  }
+  async#runFileFailure(dir, error, tick, lead) {
+    const message = this.#report(dir, error);
+    if (tick && this.armed.get(lead)?.runId !== dir.runId)
+      return { error: message, done: true, stale: `run ${dir.runId} is not armed for this session; this automation ends here` };
+    const failure = tick ? this.#countStopFailure(dir, message, true) : undefined;
+    if (failure?.gaveUp === true) {
+      await this.#interruptReviews(dir, lead);
+      return { error: message, done: true, stopFailed: true, attempts: failure.count, prompt: stopFailedPrompt(dir.runId, failure.count, message) };
+    }
+    return {
+      error: message,
+      prompt: `Autopilot cannot use its run files: ${message}. It logged this as a blocker. Do not treat the run as finished; fix or report the file, then continue.`
+    };
   }
   #journalIssue(dir, summary) {
     try {
@@ -3974,8 +4030,10 @@ class Autopilot {
       return this.#armRun(dir, state, input, owned);
     if (state.phase === "stopped")
       return { done: true, stopped: state.stopReason, summary: dir.summaryPath };
-    if (state.phase === "stopping")
-      return this.#finishStop(dir, state);
+    if (state.phase === "stopping") {
+      const finished = await this.#finishStop(dir, state);
+      return action === "tick" ? this.#tickStop(finished) : finished;
+    }
     if (action === "stop")
       return this.#beginStop(dir, state, input.reason ?? "stop requested");
     if (action === "fallback") {
@@ -3986,11 +4044,13 @@ class Autopilot {
     }
     if (state.phase !== "running")
       return { phase: state.phase, note: 'run is in setup: finish the setup round and call action "arm"' };
-    if (action === "tick" && await this.leadBusy(state.sessionID))
+    const pastDeadline = state.deadline !== undefined && this.#now() >= state.deadline;
+    if (action === "tick" && !pastDeadline && await this.leadBusy(state.sessionID))
       return { skip: "lead session busy" };
     const result = tick(state, await this.snapshot(state, dir));
+    let advanced = state;
     if (action === "tick") {
-      await dir.writeState(state, result.state);
+      advanced = await dir.writeState(state, result.state);
       for (const due of result.actions)
         if (due.kind === "park")
           dir.append({ ts: new Date(this.#now()).toISOString(), type: "blocker", summary: due.reason, bead: due.item, parked: true });
@@ -4010,8 +4070,16 @@ class Autopilot {
       ...storageErrors.length ? { storageErrors } : {}
     };
     if (result.stop !== undefined && action === "tick")
-      return { ...out, done: true, prompt: `Autopilot is stopping: ${result.stop}. Call autopilot_status with action "stop" and reason "${result.stop}", then print the summary and end.` };
+      return { ...out, ...await this.#stopFromTick(dir, advanced, result.stop) };
     return { ...out, prompt: tickPrompt(result) };
+  }
+  async#stopFromTick(dir, state, reason) {
+    return this.#tickStop(await this.#beginStop(dir, state, reason));
+  }
+  #tickStop(finished) {
+    if (finished.done === true)
+      return withClosingPrompt(finished);
+    return finished.stopFailed === true ? { ...finished, done: true } : finished;
   }
   async#armRun(dir, state, input, owned) {
     const timer = this.host.profile.ticks === "timer";
@@ -4052,7 +4120,7 @@ class Autopilot {
       ok: true,
       phase: "running",
       ping: first.ping,
-      automation: automationRequest(armed.runId, deadline, bindingOf(armed)),
+      automation: automationRequest(armed.runId, bindingOf(armed)),
       next: 'Create the automation with tools.opencode.automation_create(automation), then call autopilot_status with action "arm" and automation_id. If creation fails, call action "fallback". No questions from now on.'
     };
   }
@@ -4084,7 +4152,7 @@ class Autopilot {
       ok: true,
       phase: "running",
       ...budget,
-      automation: automationRequest(current.runId, current.deadline, bindingOf(current)),
+      automation: automationRequest(current.runId, bindingOf(current)),
       ...extended.changed && current.tick.automationId ? { next: `The budget changed: delete the tick automation ${current.tick.automationId}, create this one, then call autopilot_status with action "arm" and its automation_id.` } : {}
     };
   }
@@ -4164,7 +4232,7 @@ class Autopilot {
       return `autopilot: run ${state.runId} already has that budget; nothing changed.`;
     const deadline = state.deadline === undefined ? "none" : new Date(state.deadline).toISOString();
     const merge = this.#landGrants.get(sessionID)?.runId === state.runId ? " The delivery_land merge grant now runs to the new deadline." : "";
-    const next = this.host.profile.ticks === "timer" ? "The timer ticks go on." : `Delete the tick automation${state.tick.automationId ? ` ${state.tick.automationId}` : ""}, create tools.opencode.automation_create(${JSON.stringify(automationRequest(state.runId, state.deadline, bindingOf(state)))}), then call autopilot_status with action "arm" and its automation_id.`;
+    const next = this.host.profile.ticks === "timer" ? "The timer ticks go on." : `Delete the tick automation${state.tick.automationId ? ` ${state.tick.automationId}` : ""}, create tools.opencode.automation_create(${JSON.stringify(automationRequest(state.runId, bindingOf(state)))}), then call autopilot_status with action "arm" and its automation_id.`;
     return `Autopilot run ${state.runId} budget changed: deadline ${deadline}, until ${JSON.stringify(state.options.until ?? "")}.${merge} ${next}`;
   }
   #dropLandGrant(dir, state, why) {
@@ -4254,6 +4322,31 @@ class Autopilot {
     return this.#finishStop(dir, stopping);
   }
   async#finishStop(dir, stopping) {
+    await this.#interruptReviews(dir, stopping.sessionID);
+    const result = await this.#writeStopArtifacts(dir, stopping);
+    if (result.done === true) {
+      this.#stopFailures.delete(dir.runId);
+      return result;
+    }
+    const error = String(result.error ?? "the stop did not finish");
+    const failure = this.#countStopFailure(dir, error, false);
+    return failure.gaveUp ? { ...result, stopFailed: true, attempts: failure.count, prompt: stopFailedPrompt(dir.runId, failure.count, error) } : result;
+  }
+  #countStopFailure(dir, error, runFile) {
+    const previous = this.#stopFailures.get(dir.runId);
+    const failure = { error, count: previous?.error === error ? previous.count + 1 : 1, gaveUp: previous?.gaveUp === true, runFile };
+    if (!failure.gaveUp && failure.count >= MAX_STOP_FAILURES) {
+      failure.gaveUp = true;
+      try {
+        dir.append({ ts: new Date(this.#now()).toISOString(), type: "blocker", summary: `the stop failed ${failure.count} times in a row and its ticks no longer retry it: ${error}`.slice(0, 300), parked: true });
+      } catch (appendError) {
+        this.#warn("could not journal a stop that failed", { run: dir.runId, error: errorText(appendError) });
+      }
+    }
+    this.#stopFailures.set(dir.runId, failure);
+    return failure;
+  }
+  async#writeStopArtifacts(dir, stopping) {
     let state = stopping;
     const progress = state.stop ?? { journalLength: dir.journal().length, summary: false };
     const journal = dir.journal().slice(0, progress.journalLength);
@@ -4668,6 +4761,28 @@ class Autopilot {
       return "refused: the diff contains the prompt delimiter; start again";
     const nonce = randomUUID5();
     const prompt = buildReviewPrompt({ pr, sha, dir: exported.dir, manifestHash, nonce, delimiter, diff });
+    return this.#launchReviewer({ reviews, lead, dir, hold, pr, sha, cwd, nonce, prompt, manifestHash, exportDir: exported.dir });
+  }
+  async#launchBlocked(dir, lead) {
+    try {
+      return await this.#exclusive(dir, async () => {
+        const current = dir.readState();
+        const running = current?.phase === "running" && current.stopRequested !== true && current.sessionID === lead && this.armed.get(lead)?.runId === dir.runId;
+        return running ? undefined : "the run stopped or moved to another session";
+      });
+    } catch (error) {
+      if (error instanceof RunLockBusy)
+        return `the run lock is busy (${error.message})`;
+      if (error instanceof RunFileError)
+        return `the run state could not be read (${error.message})`;
+      throw error;
+    }
+  }
+  async#launchReviewer(input) {
+    const { reviews, lead, dir, hold, pr, sha, cwd, nonce, prompt, manifestHash, exportDir } = input;
+    const before = await this.#launchBlocked(dir, lead);
+    if (before !== undefined)
+      return `refused: ${before} while the review was prepared; no reviewer was started`;
     const key = reviewPointerKey(lead, pr, sha);
     const child = await reviews.create({
       parentID: lead,
@@ -4690,18 +4805,40 @@ class Autopilot {
       }
       return `refused: ${reason}`;
     };
+    const interrupt = (why) => reviews.interrupt(child.id).then(() => true, (error) => {
+      this.#journalIssue(dir, `could not interrupt the reviewer ${child.id} of #${pr} at ${sha} (${why}): ${errorText(error)}`);
+      return false;
+    });
+    const created = await this.#launchBlocked(dir, lead);
+    if (created !== undefined) {
+      if (!await interrupt(created))
+        hold.keep = true;
+      return abandon(`${created} while the reviewer was created; it was interrupted and not prompted`);
+    }
     try {
       await this.host.storage.set(key, pointer);
     } catch (error) {
       return abandon(`could not record the review (${errorText(error)})`);
     }
-    const again = verifyExport(exported.dir, manifestHash);
+    const again = verifyExport(exportDir, manifestHash);
     if (!again.ok)
       return abandon(`the export changed before the prompt (${again.reason})`);
+    const recorded = await this.#launchBlocked(dir, lead);
+    if (recorded !== undefined) {
+      if (!await interrupt(recorded))
+        hold.keep = true;
+      return abandon(`${recorded} while the review was recorded; it was interrupted and not prompted`);
+    }
     try {
       await reviews.prompt({ sessionID: child.id, text: prompt, metadata: reviewMetadata(pointer) });
     } catch (error) {
       return abandon(`could not prompt the reviewer (${errorText(error)})`);
+    }
+    const prompted = await this.#launchBlocked(dir, lead);
+    if (prompted !== undefined) {
+      hold.keep = true;
+      await interrupt(prompted);
+      return `refused: ${prompted} while the reviewer was prompted; it was interrupted`;
     }
     return JSON.stringify({ started: true, session: child.id, pr, sha, manifestHash, note: "returns at once; autopilot_status reports the verdict under reviews" });
   }
@@ -4724,8 +4861,33 @@ class Autopilot {
     const resolution = resolveReview({ pointer, lead, session, messages, now: this.#now() });
     if (resolution.state !== "expired")
       return resolution;
-    await reviews.interrupt(pointer.session).catch((error) => this.#warn("could not interrupt a reviewer past its deadline", { error: errorText(error) }));
-    return { state: "void", reason: "the reviewer passed its deadline and was interrupted" };
+    const failure = await reviews.interrupt(pointer.session).then(() => {
+      return;
+    }, (error) => errorText(error));
+    if (failure !== undefined)
+      this.#warn("could not interrupt a reviewer past its deadline", { error: failure });
+    return { state: "void", reason: failure === undefined ? "the reviewer passed its deadline and was interrupted" : `the reviewer passed its deadline; interrupting it failed (${failure})` };
+  }
+  async#interruptReviews(dir, lead) {
+    const reviews = this.host.reviews;
+    if (reviews === undefined)
+      return;
+    const prefix = reviewPointerPrefix(lead);
+    const scanned = await this.#scanAll(dir, prefix);
+    if (scanned === undefined)
+      return;
+    for (const entry of scanned) {
+      const [pr, sha] = entry.key.slice(prefix.length).split("@");
+      const pointer = pr === undefined || sha === undefined ? undefined : readPointer(entry.value, pr, sha);
+      if (pointer === undefined)
+        continue;
+      const session = await reviews.info(pointer.session).catch(() => {
+        return;
+      });
+      if (!reviewerToInterrupt({ pointer, lead, session }))
+        continue;
+      await reviews.interrupt(pointer.session).catch((error) => this.#journalIssue(dir, `could not interrupt the reviewer ${pointer.session} of #${pr} at ${sha}: ${errorText(error)}`));
+    }
   }
   async#reviews(lead) {
     const dir = this.#dirOfLead(lead);

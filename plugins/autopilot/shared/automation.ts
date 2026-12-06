@@ -30,15 +30,18 @@ export type AutomationRequest = {
   name: string
   trigger: { type: "every"; every: string }
   action: { type: "code"; code: string; args: { run: string; token: string; session: string } }
-  expires?: string
 }
 
-/** The `tools.opencode.automation_create` input for a run bound to `binding`. */
-export function automationRequest(runId: string, deadline: number | undefined, binding: TickBinding): AutomationRequest {
+/**
+ * The `tools.opencode.automation_create` input for a run bound to `binding`. It has no expiry: only a tick that
+ * returns `done` ends it. A tick returns `done` once the run stopped, the tick went stale, or the stop failed
+ * `MAX_STOP_FAILURES` times in a row with the same error. A fixed expiry past the deadline would cut off the retries
+ * of a stop that has not finished, leaving the run `stopping` with its hooks armed.
+ */
+export function automationRequest(runId: string, binding: TickBinding): AutomationRequest {
   return {
     name: `autopilot ${runId}`,
     trigger: { type: "every", every: TICK_EVERY },
     action: { type: "code", code: TICK_CODE, args: { run: runId, token: binding.token, session: binding.session } },
-    ...(deadline !== undefined ? { expires: new Date(deadline + 60_000).toISOString() } : {}),
   }
 }

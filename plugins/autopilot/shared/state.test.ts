@@ -11,7 +11,7 @@ function running(scope: Scope, patch: Partial<RunState> = {}): RunState {
 }
 
 function snapshot(patch: Partial<Snapshot> = {}): Snapshot {
-  return { now: T0, beads: [], ready: [], blocked: [], beadsRead: true, commits: 10, children: [], childrenComplete: true, journal: [], leadBusy: false, ...patch }
+  return { now: T0, beads: [], ready: [], blocked: [], beadsRead: true, commits: 10, children: [], childrenComplete: true, journal: [], ...patch }
 }
 
 const bead = (id: string, status: string, extra: Partial<Bead> = {}): Bead => ({ id, status, ...extra })
@@ -69,6 +69,29 @@ describe("tick diff", () => {
     const previous = running({ kind: "queue" }, { beads: { open: ["a", "b"], ready: ["a", "b"], blocked: [], inProgress: [], closed: [] } })
     const result = tick(previous, snapshot({ beads: [bead("a", "open"), bead("b", "open")], ready: ["a", "b"], journal }))
     expect(result.actions).toContainEqual({ kind: "park", item: "a", reason: "same error twice: ENOENT x" })
+  })
+
+  test("does not park a bead whose first failure shares a signature with another bead's", () => {
+    const journal = [entry("issue", { bead: "a", error: "ENOENT x" }), entry("issue", { bead: "b", error: "ENOENT x" })]
+    const previous = running({ kind: "queue" }, { beads: { open: ["a", "b"], ready: ["a", "b"], blocked: [], inProgress: [], closed: [] } })
+    const result = tick(previous, snapshot({ beads: [bead("a", "open"), bead("b", "open")], ready: ["a", "b"], journal }))
+    expect(result.actions.filter((action) => action.kind === "park")).toEqual([])
+    expect(result.state.parked).toEqual([])
+  })
+
+  test("parks a bead when its second matching error arrives on a later tick", () => {
+    const journal = [entry("issue", { bead: "a", error: "ENOENT x" }), entry("issue", { bead: "b", error: "EACCES y" }), entry("issue", { bead: "a", error: "ENOENT x" })]
+    const previous = running({ kind: "queue" }, { journalLength: 2, beads: { open: ["a", "b"], ready: ["a", "b"], blocked: [], inProgress: [], closed: [] } })
+    const result = tick(previous, snapshot({ beads: [bead("a", "open"), bead("b", "open")], ready: ["a", "b"], journal }))
+    expect(result.actions.filter((action) => action.kind === "park")).toEqual([{ kind: "park", item: "a", reason: "same error twice: ENOENT x" }])
+  })
+
+  test("an unrelated entry after a handled error pair parks nothing new", () => {
+    const journal = [entry("issue", { bead: "a", error: "ENOENT x" }), entry("issue", { bead: "a", error: "ENOENT x" }), entry("progress")]
+    const previous = running({ kind: "queue" }, { journalLength: 2, parked: ["a"], beads: { open: ["a", "b"], ready: ["b"], blocked: [], inProgress: [], closed: [] } })
+    const result = tick(previous, snapshot({ beads: [bead("a", "open"), bead("b", "open")], ready: ["b"], journal }))
+    expect(result.actions.filter((action) => action.kind === "park")).toEqual([])
+    expect(result.state.parked).toEqual(["a"])
   })
 })
 
