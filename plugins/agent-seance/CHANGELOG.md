@@ -1,3 +1,9 @@
+## agent-seance [1.0.4](https://github.com/srobroek/harness-plugins/compare/agent-seance--v1.0.3...agent-seance--v1.0.4) (2026-12-06)
+
+### Bug Fixes
+
+* **agent-seance:** search marker-free spans instead of a NUL sentinel ([749c1de](https://github.com/srobroek/harness-plugins/commit/749c1de09c4564b99ae2f5a104d0bfcc0ed97f46))
+
 ## agent-seance [1.0.3](https://github.com/srobroek/harness-plugins/compare/agent-seance--v1.0.2...agent-seance--v1.0.3) (2026-12-06)
 
 ### Bug Fixes
