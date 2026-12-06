@@ -22,7 +22,7 @@
 | claude-compat | 0.6.2 | development | project | opencode |
 | code-challenge | 2.5.5 | development | global | opencode, omp, pi |
 | debate | 1.3.2 | productivity | global | opencode, claude, omp, pi |
-| delivery | 1.2.5 | development | global | opencode, pi |
+| delivery | 1.2.6 | development | global | opencode, pi |
 | dep-update | 1.0.1 | development | global | opencode, pi |
 | design | 0.14.5 | development | project | opencode, claude, pi |
 | docs | 0.5.3 | development | global | opencode, omp, pi |
@@ -49,7 +49,7 @@
 | session | 1.0.4 | development | global | opencode |
 | speckit-beads | 3.2.6 | development | project | opencode, claude, pi |
 | statusline | 0.4.1 | development | global | opencode |
-| subagent-worktree | 0.9.13 | development | global | opencode |
+| subagent-worktree | 0.9.14 | development | global | opencode |
 | toolchain | 0.13.2 | development | global | opencode, claude, omp, pi |
 | trunk-dev | 2.1.2 | development | global | opencode, claude, omp, pi |
 | whats-new | 1.0.1 | development | global | opencode, pi |

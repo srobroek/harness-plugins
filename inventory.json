@@ -1151,7 +1151,7 @@
     },
     {
       "name": "delivery",
-      "version": "1.2.5",
+      "version": "1.2.6",
       "description": "Pull-request landing with merge proof and receipts, receipt-driven worktree cleanup, delivery agents and fan-out instructions for OpenCode V2.",
       "category": "development",
       "harnesses": {
@@ -2797,7 +2797,7 @@
     },
     {
       "name": "subagent-worktree",
-      "version": "0.9.13",
+      "version": "0.9.14",
       "description": "Runs opted-in subagents in their own git worktree and merges their branch back with wt merge.",
       "category": "development",
       "harnesses": {
