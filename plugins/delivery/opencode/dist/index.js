@@ -178,7 +178,7 @@ function keepFallback(id, owners, owned, exists) {
 import { createHash as createHash3, randomUUID as randomUUID3 } from "crypto";
 import { mkdirSync as mkdirSync3, readdirSync as readdirSync3, realpathSync as realpathSync2, renameSync as renameSync3, rmSync as rmSync3, statSync as statSync3, writeFileSync as writeFileSync3 } from "fs";
 import { homedir, hostname as hostname2 } from "os";
-import { basename, join as join3, resolve as resolve2, sep } from "path";
+import { basename, join as join3, resolve as resolve3, sep } from "path";
 
 // lib/src/bounded-read.ts
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "fs";
@@ -629,7 +629,7 @@ async function holdLease(lockPath, options) {
 // lib/src/worktree-locks.ts
 import { createHash as createHash2, randomUUID as randomUUID2 } from "crypto";
 import { mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync2, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "fs";
-import { join as join2 } from "path";
+import { join as join2, resolve as resolve2 } from "path";
 
 // lib/src/worktree-claims.ts
 import { createHash } from "crypto";
@@ -681,12 +681,13 @@ function parseRemoval(value) {
   if (!isObject(value))
     return;
   const worktree = text(value.worktree);
+  const physicalTarget = text(value.physicalTarget);
   const roots = texts(value.roots);
   const worktrees = texts(value.worktrees);
   const removedAt = finite(value.removedAt);
-  if (!worktree || roots === undefined || worktrees === undefined || worktrees.length === 0 || removedAt === undefined)
+  if (!worktree || !physicalTarget || roots === undefined || worktrees === undefined || worktrees.length === 0 || removedAt === undefined)
     return;
-  return { worktree, roots, worktrees, removedAt };
+  return { worktree, physicalTarget, roots, worktrees, removedAt };
 }
 function canonicalDirectory(path) {
   try {
@@ -803,7 +804,9 @@ class LockTimeout extends Error {
   }
 }
 async function withDiskLock(commonDir, directory, options, work) {
-  const path = lockFile(commonDir, directory);
+  return withLockAt(lockFile(commonDir, directory), directory, options, work);
+}
+async function withLockAt(path, directory, options, work) {
   mkdirSync2(join2(path, ".."), { recursive: true });
   const result = await withLease(path, {
     owner: options.sessionID,
@@ -903,9 +906,16 @@ function holdsState(commonDir, directory, now, expiryMs = HOLD_EXPIRY_MS) {
   return;
 }
 async function lockedWorktreeRead(commonDir, directory, lock, read) {
+  return lockedAt(lockFile(commonDir, directory), directory, lock, read);
+}
+var removalLockFile = (commonDir, worktree) => join2(commonDir, "opencode", "locks", `removal-${sha1(resolve2(worktree))}.lock`);
+function lockedRemoval(commonDir, worktree, lock, work) {
+  return lockedAt(removalLockFile(commonDir, worktree), worktree, lock, work);
+}
+async function lockedAt(path, directory, lock, read) {
   let entered = false;
   try {
-    return await withDiskLock(commonDir, directory, lock, async () => {
+    return await withLockAt(path, directory, lock, async () => {
       entered = true;
       return { locked: true, value: await read() };
     });
@@ -934,7 +944,7 @@ var MAX_REPORT_BYTES = 1024 * 1024;
 function receiptsRoot(env = process.env) {
   const configured = env.DELIVERY_RECEIPTS_DIR?.trim() ?? "";
   const home = env.HOME?.trim() ?? "";
-  return configured === "" ? join3(home === "" ? homedir() : home, ".omp", "receipts") : resolve2(configured);
+  return configured === "" ? join3(home === "" ? homedir() : home, ".omp", "receipts") : resolve3(configured);
 }
 var runningDirectory = (receiptsRoot) => join3(receiptsRoot, ".running");
 var sessionKey = (sessionID) => createHash3("sha1").update(sessionID).digest("hex");
@@ -1077,7 +1087,7 @@ function mayReach(command, cwd, forms, canonical) {
     return true;
   if (UNCERTAIN_REACH.test(command))
     return true;
-  return command.split(/[\s;&|(){}<>=:,]+/).some((word) => word !== "" && !word.startsWith("-") && within(canonical(resolve2(cwd, word)), forms));
+  return command.split(/[\s;&|(){}<>=:,]+/).some((word) => word !== "" && !word.startsWith("-") && within(canonical(resolve3(cwd, word)), forms));
 }
 function neededLookups(reports, forms, clock) {
   const ids = new Set;
@@ -1152,7 +1162,7 @@ function parseRootEntry(text) {
   } catch {
     return;
   }
-  if (!isObject3(raw) || typeof raw.root !== "string" || raw.root === "" || resolve2(raw.root) !== raw.root)
+  if (!isObject3(raw) || typeof raw.root !== "string" || raw.root === "" || resolve3(raw.root) !== raw.root)
     return;
   if (typeof raw.pid !== "number" || !Number.isInteger(raw.pid) || raw.pid < 1)
     return;
@@ -1161,14 +1171,14 @@ function parseRootEntry(text) {
   return { root: raw.root, pid: raw.pid, host: raw.host, instance: raw.instance };
 }
 function physicalRoot(path) {
-  const absolute = resolve2(path);
+  const absolute = resolve3(path);
   let existing = absolute;
   const rest = [];
   for (;; ) {
     try {
       return join3(realpathSync2(existing), ...rest);
     } catch {
-      const parent = resolve2(existing, "..");
+      const parent = resolve3(existing, "..");
       if (parent === existing)
         return absolute;
       rest.unshift(basename(existing));
@@ -1285,7 +1295,7 @@ async function reportsBlockRemoval(check) {
   };
   const take = async (path) => {
     try {
-      mkdirSync3(resolve2(path, ".."), { recursive: true });
+      mkdirSync3(resolve3(path, ".."), { recursive: true });
       const taken = await holdLease(path, { owner: "running-report check", ...check.lease });
       if (taken.kind !== "held")
         return `the running-work store lease could not be taken (${taken.reason}), so running work cannot be ruled out`;
@@ -1600,7 +1610,7 @@ function textAfterCleanup(text, report) {
 
 // plugins/delivery/opencode/src/cleanup.ts
 import { existsSync as existsSync2, lstatSync as lstatSync4, realpathSync as realpathSync6 } from "fs";
-import { basename as basename4, dirname as dirname4, isAbsolute as isAbsolute2, join as join7, resolve as resolve6, sep as sep4 } from "path";
+import { basename as basename4, dirname as dirname4, isAbsolute as isAbsolute2, join as join7, resolve as resolve7, sep as sep4 } from "path";
 import { isDeepStrictEqual } from "util";
 
 // lib/src/checkout-marker.ts
@@ -1830,7 +1840,7 @@ var package_default = {
 // plugins/delivery/opencode/src/forge-adapter.ts
 import { mkdirSync as mkdirSync4, mkdtempSync, realpathSync as realpathSync3, rmSync as rmSync4, writeFileSync as writeFileSync4 } from "fs";
 import { devNull as devNull2, tmpdir } from "os";
-import { basename as basename2, dirname as dirname2, join as join5, resolve as resolve3, sep as sep2 } from "path";
+import { basename as basename2, dirname as dirname2, join as join5, resolve as resolve4, sep as sep2 } from "path";
 
 // lib/src/safe-git.ts
 import { devNull } from "os";
@@ -2448,7 +2458,7 @@ function readCheckoutObjects(stdout, cwd, commonDir) {
   let objectDirectory;
   try {
     common = realpathSync3(commonDir);
-    objectDirectory = realpathSync3(resolve3(cwd, objects));
+    objectDirectory = realpathSync3(resolve4(cwd, objects));
   } catch {
     return { reason: `${label}: observed object directory ${JSON.stringify(objects)} that does not resolve, expected one inside ${commonDir}` };
   }
@@ -2459,7 +2469,7 @@ function readCheckoutObjects(stdout, cwd, commonDir) {
   if (!refs.every((ref) => oid.test(ref)))
     return { reason: `${label}: observed a ref id that is not a whole ${format} id` };
   let shallow = [];
-  const shallowFile = resolve3(cwd, shallowPath);
+  const shallowFile = resolve4(cwd, shallowPath);
   let physicalShallow;
   try {
     physicalShallow = join5(realpathSync3(dirname2(shallowFile)), basename2(shallowFile));
@@ -2708,7 +2718,7 @@ import {
   unlinkSync as unlinkSync2,
   writeFileSync as writeFileSync5
 } from "fs";
-import { basename as basename3, dirname as dirname3, isAbsolute, join as join6, resolve as resolve4 } from "path";
+import { basename as basename3, dirname as dirname3, isAbsolute, join as join6, resolve as resolve5 } from "path";
 var RECEIPT_SCHEMA = "omp.receipt.landing";
 var RECEIPT_SCHEMAS = [RECEIPT_SCHEMA, "delivery.receipt.landing"];
 var RECEIPT_VERSION = 1;
@@ -2762,7 +2772,7 @@ function checkoutGitDirectory(checkout) {
     const target = match[1];
     if (target === undefined || target === "" || target.includes("\x00"))
       return null;
-    return physicalDirectory(isAbsolute(target) ? target : resolve4(checkout, target));
+    return physicalDirectory(isAbsolute(target) ? target : resolve5(checkout, target));
   } catch {
     return null;
   }
@@ -2829,11 +2839,11 @@ async function repoKey(cwd, run = spawnGit, timeoutMs = GIT_TIMEOUT_MS) {
   if (common === "" || common.includes(`
 `) || common.includes("\r") || common.includes("\x00"))
     return null;
-  const real = physicalDirectory(isAbsolute(common) ? common : resolve4(cwd, common));
+  const real = physicalDirectory(isAbsolute(common) ? common : resolve5(cwd, common));
   return real === null ? null : repoKeyOf(real);
 }
 function ledgerActive(dir) {
-  const beads = join6(resolve4(dir), ".beads");
+  const beads = join6(resolve5(dir), ".beads");
   let beadsStat;
   try {
     beadsStat = lstatSync3(beads);
@@ -2860,7 +2870,7 @@ function receiptDirectory(env = process.env, key) {
   return join6(receipts, key);
 }
 function provenReceiptDirectory(env, key) {
-  const composed = resolve4(receiptDirectory(env, key));
+  const composed = resolve5(receiptDirectory(env, key));
   const receiptsName = basename3(dirname3(composed));
   const parent = dirname3(dirname3(composed));
   const missing = (error) => {
@@ -3254,7 +3264,7 @@ function writeReceipt(receipt, directory, options) {
   const validation = validateReceipt(receipt);
   if (!validation.ok)
     throw new Error(`refusing to persist an invalid receipt: ${validation.reason}`);
-  const into = resolve4(directory ?? receiptDirectory(process.env, receipt.repo.key));
+  const into = resolve5(directory ?? receiptDirectory(process.env, receipt.repo.key));
   mkdirSync5(into, { recursive: true, mode: 448 });
   let directoryFd;
   try {
@@ -3321,7 +3331,7 @@ function writeReceipt(receipt, directory, options) {
   return target;
 }
 function readReceipt(path) {
-  const canonicalPath = resolve4(path);
+  const canonicalPath = resolve5(path);
   if (path !== canonicalPath) {
     return refuse("path", path, `the canonical receipt path ${canonicalPath}`);
   }
@@ -3409,7 +3419,7 @@ function listReceipts(directory, filter) {
 }
 
 // plugins/delivery/opencode/src/target-repo.ts
-import { resolve as resolve5 } from "path";
+import { resolve as resolve6 } from "path";
 function selectRemoteForRepo(remotes, repo) {
   const matching = remotes.filter((remote) => remote.path !== null && remote.path === repo);
   return matching.find((remote) => remote.name === "origin")?.name ?? matching[0]?.name ?? null;
@@ -3462,7 +3472,7 @@ async function retargetRepository(input, sessionCwd, read, gitlabHosts) {
     const names = session.flatMap((remote) => remote.path === null ? [] : [remote.path]);
     return { reason: missingCloneReason(repo, names) };
   }
-  const dir = resolve5(sessionCwd, clone.value);
+  const dir = resolve6(sessionCwd, clone.value);
   const printed = await read(dir, REPOSITORY_OBSERVATION_ARGS);
   const context = printed === null ? null : await repositoryContext(dir, (argv) => argv.length === REPOSITORY_OBSERVATION_ARGS.length && argv.every((part, index) => part === REPOSITORY_OBSERVATION_ARGS[index]) ? printed : null);
   if (context === null)
@@ -3852,8 +3862,8 @@ function selectReceipt(candidates, selector, scope = "this repository") {
   if (selector.branch !== undefined)
     pool = pool.filter((c) => c.receipt.branch.name === selector.branch);
   if (selector.worktree !== undefined) {
-    const want = resolve6(selector.worktree);
-    pool = pool.filter((c) => c.receipt.worktree.path !== null && resolve6(c.receipt.worktree.path) === want);
+    const want = resolve7(selector.worktree);
+    pool = pool.filter((c) => c.receipt.worktree.path !== null && resolve7(c.receipt.worktree.path) === want);
   }
   const head = selector.head;
   if (head !== undefined && (pool.length > 1 || !explicit)) {
@@ -4083,7 +4093,7 @@ function untrustedDirectory(proof) {
   return refuse2("receipt.directory", `${proof.at} (${proof.reason})`, "an existing non-symlink directory at and below the receipt root");
 }
 function canonicalReceiptPath(raw, cwd, directory) {
-  const supplied = resolve6(cwd, raw);
+  const supplied = resolve7(cwd, raw);
   let parent;
   try {
     parent = realpathSync6(dirname4(supplied));
@@ -4121,7 +4131,7 @@ async function resolveReceipt(params, cwd, env, refReadMs, git, head) {
   let receipt = null;
   let receiptPath = null;
   if (params.receipt !== undefined) {
-    const named = basename4(dirname4(resolve6(cwd, params.receipt)));
+    const named = basename4(dirname4(resolve7(cwd, params.receipt)));
     if (/^[0-9a-f]{16}$/.test(named) && named !== key)
       return { tag: "refused", failure: foreignRepository() };
     if (!proof.ok)
@@ -4232,7 +4242,7 @@ async function verifyCleanTarget(path, run, timeoutMs, pin, branches = []) {
   const gitDir = pin?.GIT_DIR;
   if (gitDir === undefined)
     return refuse2("worktree.operation", path, "a verified git directory to read operation markers from");
-  const operations = operationsInProgress(OPERATION_MARKERS.map((marker) => marker.name).filter((name) => existsSync2(resolve6(gitDir, name))));
+  const operations = operationsInProgress(OPERATION_MARKERS.map((marker) => marker.name).filter((name) => existsSync2(resolve7(gitDir, name))));
   if (operations.length > 0)
     return refuse2("worktree.operation", operations, "no merge, rebase, cherry-pick, revert or bisect in progress");
   if (branches.length > 0) {
@@ -4432,16 +4442,16 @@ function recordForTarget(records, expected) {
   return null;
 }
 function storedRecordForTarget(records, target) {
-  const expected = resolve6(target);
+  const expected = resolve7(target);
   for (const item of records) {
-    if (resolve6(item.path) === expected)
+    if (resolve7(item.path) === expected)
       return item;
   }
   return null;
 }
 function registeredRecord(records, target) {
   const canonical = (path) => {
-    const full = resolve6(path);
+    const full = resolve7(path);
     const real = physicalPath(full);
     if (real !== null)
       return real;
@@ -4543,10 +4553,10 @@ function pathAbsence(path) {
     return error.code === "ENOENT" ? "absent" : "unknown";
   }
 }
-async function worktreeAbsence(cwd, target, run = runCli, refReadMs = CLEANUP_BOUNDS.refReadMs) {
+async function worktreeAbsence(cwd, targets, run = runCli, refReadMs = CLEANUP_BOUNDS.refReadMs) {
   const listed = await readWorktrees(cwd, run, refReadMs);
-  const registration = !Array.isArray(listed) ? "unknown" : registeredRecord(listed, target) === null ? "absent" : "present";
-  return targetAbsence(pathAbsence(target), registration);
+  const registration = !Array.isArray(listed) ? "unknown" : targets.some((target) => registeredRecord(listed, target) !== null) ? "present" : "absent";
+  return targets.map(pathAbsence).reduce(targetAbsence, registration);
 }
 async function localRefAbsence(cwd, branch, run, refReadMs, pin) {
   const argv = ["show-ref", "--verify", "--quiet", `${LOCAL_REF_PREFIX}${branch}`];
@@ -4644,7 +4654,7 @@ async function cleanupInRepository(params, cwd, deps) {
     const listed = await readWorktrees(cwd, run, bounds.refReadMs);
     if (!Array.isArray(listed))
       return;
-    const record = storedRecordForTarget(listed, resolve6(cwd, params.worktree.trim()));
+    const record = storedRecordForTarget(listed, resolve7(cwd, params.worktree.trim()));
     if (record === null)
       return;
     const branch = record.detached || record.branch === null ? null : record.branch.slice(LOCAL_REF_PREFIX.length);
@@ -4654,7 +4664,7 @@ async function cleanupInRepository(params, cwd, deps) {
     if (params.worktree === undefined || params.worktree.trim() === "")
       return false;
     const listed = await readWorktrees(cwd, run, bounds.refReadMs);
-    return Array.isArray(listed) && await isForeignCheckout(resolve6(cwd, params.worktree.trim()), cwd, listed, run, bounds.refReadMs);
+    return Array.isArray(listed) && await isForeignCheckout(resolve7(cwd, params.worktree.trim()), cwd, listed, run, bounds.refReadMs);
   };
   const alreadyCleaned = async (receipt, receiptPath) => {
     const target = receipt.worktree.path;
@@ -4847,7 +4857,7 @@ async function cleanupInRepository(params, cwd, deps) {
     const branch = receipt.branch.name;
     if (registration !== "absent" || pathGone !== "absent") {
       unfinished.push(failure === null ? `worktree ${path} is there again after its removal (registration ${registration}, directory ${pathGone}) and was left alone; absence unverified; no continuation receipt; ${inspectAdvice(path, left)}` : `worktree ${path}: removal attempted and stopped part-way (${failure.reason}); registration ${registration}, directory ${pathGone}; absence unverified; no continuation receipt; ${inspectAdvice(path, left)}`, `local branch ${branch} kept: the worktree's absence is not proven`);
-      return { ok: true, worktreeRemoved: failure === null, registration, pathGone, localAbsence: "unknown", localRefPlan: localRef, localRefDeleted: false, executionDir, unfinished };
+      return { ok: true, worktreeRemoved: failure === null, registration, pathGone, localAbsence: "unknown", localRefPlan: localRef, localRefDeleted: false, executionDir, physicalTarget: boundary.cwd, unfinished };
     }
     if (failure !== null)
       unfinished.push(`the worktree removal reported a failure, yet the worktree is gone: ${failure.reason}`);
@@ -4880,6 +4890,7 @@ async function cleanupInRepository(params, cwd, deps) {
       localRefPlan,
       localRefDeleted: deleted && localAbsence === "absent",
       executionDir,
+      physicalTarget: boundary.cwd,
       unfinished
     };
   };
@@ -5069,7 +5080,7 @@ function deferredToolResult(deferred) {
 }
 
 // plugins/delivery/opencode/src/land.ts
-import { resolve as resolve7 } from "path";
+import { resolve as resolve8 } from "path";
 
 // lib/src/pr-approval.ts
 function own2(holder, key) {
@@ -6301,7 +6312,7 @@ async function landPullRequest(params, deps = {}) {
   const gitlabHosts = deps.gitlabHosts ?? [];
   const forgeEnv = forgeEnvironment(env);
   const gitEnv = gitObservationEnvironment(env);
-  const explicitWorktree = params.worktree === undefined || params.worktree.trim() === "" ? null : resolve7(sessionCwd, params.worktree.trim());
+  const explicitWorktree = params.worktree === undefined || params.worktree.trim() === "" ? null : resolve8(sessionCwd, params.worktree.trim());
   const readAt = (at, argv) => gitOutput(run, at, argv, gitEnv);
   const forgeRun = (argv, options) => run(argv, { ...options, env: options.env ?? forgeEnv });
   const now = deps.now?.() ?? Date.now();
@@ -7005,7 +7016,7 @@ function landOutput(outcome, cleanup) {
 import { randomUUID as randomUUID4 } from "crypto";
 import { existsSync as existsSync3, mkdirSync as mkdirSync8, readdirSync as readdirSync6 } from "fs";
 import { hostname as hostname3 } from "os";
-import { isAbsolute as isAbsolute4, join as join10, resolve as resolve8 } from "path";
+import { isAbsolute as isAbsolute4, join as join10, resolve as resolve9 } from "path";
 
 // lib/src/event-watch.ts
 function abortableSleep2(ms, signal, timers = globalThis) {
@@ -7497,7 +7508,10 @@ async function moveLaneHome(client, lane, destination) {
 function unprovenRemoval(facts, worktree, roots, worktrees, at) {
   if (!facts.ok || facts.registration === "absent" && facts.pathGone === "absent")
     return;
-  return { worktree, roots: [...roots], worktrees: worktrees.length === 0 ? [worktree] : [...worktrees], removedAt: at };
+  return { worktree, physicalTarget: facts.physicalTarget, roots: [...roots], worktrees: worktrees.length === 0 ? [worktree] : [...worktrees], removedAt: at };
+}
+function removalTargets(worktree, record) {
+  return [...new Set([worktree, record.physicalTarget, ...record.worktrees])];
 }
 function goneLaneMove(worktree, recorded, absence) {
   if (recorded.kind === "missing") {
@@ -7562,7 +7576,7 @@ function selectWindow(candidates, options) {
 }
 function receiptSettled(directory, receiptId, onListError) {
   try {
-    const own = readReceipt(resolve8(directory, `${receiptId}.json`));
+    const own = readReceipt(resolve9(directory, `${receiptId}.json`));
     if (!own.ok)
       return false;
     if (own.receipt.outcome === "cleaned" || own.receipt.worktree.removed)
@@ -7779,7 +7793,7 @@ function createPendingCleanup(deps) {
       placeShell(waiting, info.cwd);
       return;
     }
-    createdDirectories.set(info.id, resolve8(info.cwd));
+    createdDirectories.set(info.id, resolve9(info.cwd));
     if (createdDirectories.size > CREATED_LIMIT)
       createdDirectories.delete(createdDirectories.keys().next().value);
   };
@@ -7909,7 +7923,7 @@ function createPendingCleanup(deps) {
     return context !== null && context.key === receipt.repo.key ? repositoryAt({ common: context.commonDir, root }) : null;
   };
   const mayHavePending = (key) => {
-    const directory = resolve8(receiptDirectory(env, key));
+    const directory = resolve9(receiptDirectory(env, key));
     let names;
     try {
       names = readdirSync6(directory);
@@ -8062,7 +8076,7 @@ function createPendingCleanup(deps) {
     const key = await repo.key();
     if (key === null)
       return false;
-    return receiptSettled(resolve8(receiptDirectory(env, key)), receiptId, (error) => warnListFailed(key, error));
+    return receiptSettled(resolve9(receiptDirectory(env, key)), receiptId, (error) => warnListFailed(key, error));
   };
   const dropLanding = async (repo, common, record, needsEvidence = true) => locked(repo, record.worktree, async () => {
     const current = readLanding(common, record.receiptId);
@@ -8112,7 +8126,7 @@ function createPendingCleanup(deps) {
     if (key === null)
       return [];
     const want = canonicalDirectory(path);
-    return pendingReceipts(listReceipts(resolve8(receiptDirectory(env, key)))).filter((receipt) => receipt.worktree.path !== null && canonicalDirectory(receipt.worktree.path) === want);
+    return pendingReceipts(listReceipts(resolve9(receiptDirectory(env, key)))).filter((receipt) => receipt.worktree.path !== null && canonicalDirectory(receipt.worktree.path) === want);
   };
   const denyIn = (repo) => async (worktree, sessionID) => {
     deniedWorktrees.add(canonicalDirectory(worktree));
@@ -8235,22 +8249,27 @@ function createPendingCleanup(deps) {
     let checkedWorktree;
     return {
       proofSection: proofIn(repo),
-      removalSection: (worktree, run) => sectionIn(repo, hold)(worktree, async () => {
-        const facts = await run();
-        const record = unprovenRemoval(facts, worktree, roots, forms, now());
-        if (record === undefined || !facts.ok)
-          return facts;
-        try {
-          const common = checkedCommon ?? await commonOf(repo);
-          if (common === null)
-            throw new Error("the git common directory could not be resolved");
-          await lockedAt(common, worktree, () => writeRemoval(common, record));
-          return facts;
-        } catch (error) {
-          const reason = error instanceof Error ? error.message : String(error);
-          return { ...facts, unfinished: [...facts.unfinished, `the removal of ${worktree} could not be recorded, so its lane's sessions will not be moved home later: ${reason}`] };
-        }
-      }),
+      removalSection: async (worktree, run) => {
+        const common = await commonOf(repo);
+        if (common === null)
+          return { ok: false, reason: UNRESOLVED_COMMON };
+        const outcome = await lockedRemoval(common, worktree, { sessionID: "delivery", now, ...deps.lock }, () => sectionIn(repo, hold)(worktree, async () => {
+          const facts = await run();
+          const record = unprovenRemoval(facts, worktree, roots, forms, now());
+          if (record === undefined || !facts.ok)
+            return facts;
+          try {
+            writeRemoval(common, record);
+            return facts;
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            return { ...facts, unfinished: [...facts.unfinished, `the removal of ${worktree} could not be recorded, so its lane's sessions will not be moved home later: ${reason}`] };
+          }
+        }));
+        if (outcome.locked)
+          return outcome.value;
+        return { ok: false, reason: `worktree.held: observed ${outcome.reason}, expected no competing remover; nothing was removed` };
+      },
       finalCheck: async (worktree, spellings = []) => {
         const common = await commonOf(repo);
         checkedCommon = common;
@@ -8314,7 +8333,7 @@ function createPendingCleanup(deps) {
   const settleClone = async (sessionKey, entry, finished = new Set, scan) => {
     if (entry.receiptIds === undefined)
       return;
-    const directory = resolve8(receiptDirectory(env, entry.key));
+    const directory = resolve9(receiptDirectory(env, entry.key));
     const settled = new Set(entry.receiptIds.filter((id) => finished.has(id) || receiptSettled(directory, id, (error) => warnListFailed(entry.key, error))));
     if (settled.size === 0)
       return;
@@ -8392,22 +8411,28 @@ function createPendingCleanup(deps) {
       return "none";
     const fields = { receiptId: receipt.receiptId, repo: receipt.key, worktree };
     try {
-      const recorded = readRemoval(common, worktree);
-      const absence = recorded.kind === "present" ? await worktreeAbsence(repo.cwd, worktree, deps.cleanup?.run, observationMs) : "unknown";
-      const decision = goneLaneMove(worktree, recorded, absence);
-      if (decision.action !== "move") {
-        if (decision.action === "keep" || landed) {
-          warnOnce(`gone-lane:${receipt.key}/${receipt.receiptId}:${decision.reason}`, "the lane's sessions of a gone worktree were not moved home", { ...fields, reason: decision.reason });
+      const outcome = await lockedRemoval(common, worktree, { sessionID: "delivery", now, ...deps.lock, waitMs: 0 }, async () => {
+        const recorded = readRemoval(common, worktree);
+        const absence = recorded.kind === "present" ? await worktreeAbsence(repo.cwd, removalTargets(worktree, recorded.value), deps.cleanup?.run, observationMs) : "unknown";
+        const decision = goneLaneMove(worktree, recorded, absence);
+        if (decision.action !== "move") {
+          if (decision.action === "keep" || landed) {
+            warnOnce(`gone-lane:${receipt.key}/${receipt.receiptId}:${decision.reason}`, "the lane's sessions of a gone worktree were not moved home", { ...fields, reason: decision.reason });
+          }
+          return decision.action;
         }
-        return decision.action;
-      }
-      const client = ctx.session;
-      const lane = await laneSessionsIn(client, decision.roots, decision.worktrees);
-      const notes = await moveLaneHome(client, lane, canonicalCheckout(common, repo.cwd));
-      await lockedAt(common, worktree, () => removeRemoval(common, worktree));
-      if (notes.length > 0)
-        warnOnce(`gone-lane:${receipt.key}/${receipt.receiptId}:moved`, "the lane's sessions of a gone worktree were not all moved home", { ...fields, reason: notes.join("; ") });
-      return "move";
+        const client = ctx.session;
+        const lane = await laneSessionsIn(client, decision.roots, decision.worktrees);
+        const notes = await moveLaneHome(client, lane, canonicalCheckout(common, repo.cwd));
+        removeRemoval(common, worktree);
+        if (notes.length > 0)
+          warnOnce(`gone-lane:${receipt.key}/${receipt.receiptId}:moved`, "the lane's sessions of a gone worktree were not all moved home", { ...fields, reason: notes.join("; ") });
+        return "move";
+      });
+      if (outcome.locked)
+        return outcome.value;
+      warnOnce(`gone-lane:${receipt.key}/${receipt.receiptId}:locked`, "the lane's sessions of a gone worktree were not moved home yet: its removal is in progress", { ...fields, reason: outcome.reason });
+      return "keep";
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       warnOnce(`gone-lane:${receipt.key}/${receipt.receiptId}:${reason}`, "the lane's sessions of a gone worktree were not moved home", { ...fields, reason });
@@ -8419,7 +8444,7 @@ function createPendingCleanup(deps) {
     const key = await repo.key();
     if (key === null)
       return finished;
-    const directory = resolve8(receiptDirectory(env, key));
+    const directory = resolve9(receiptDirectory(env, key));
     let pending;
     try {
       pending = pendingReceipts(scan === undefined ? (deps.listReceipts ?? listReceipts)(directory) : scan.read(directory, true));
@@ -8436,13 +8461,14 @@ function createPendingCleanup(deps) {
       if (receipt.worktree.path !== null && !existsSync3(receipt.worktree.path)) {
         doneIds.add(idOf(receipt));
         const landing = recorded.byReceipt.get(receipt.receiptId);
-        const gone = resolve8(receipt.worktree.path);
+        const gone = resolve9(receipt.worktree.path);
         const landed = landing !== undefined && landing.denied === undefined && !movedLanes.has(gone);
         const lane = await moveGoneLane(repo, receipt.worktree.path, { key, receiptId: receipt.receiptId }, landed);
         if (lane === "move")
           movedLanes.add(gone);
-        if (lane !== "keep")
-          finished.add(receipt.receiptId);
+        if (lane === "keep")
+          continue;
+        finished.add(receipt.receiptId);
         if (recorded.common !== null && landing?.denied === undefined) {
           await dropLanding(repo, recorded.common, { receiptId: receipt.receiptId, worktree: receipt.worktree.path }, false);
         }
@@ -8472,7 +8498,7 @@ function createPendingCleanup(deps) {
       if (disposed)
         return finished;
       attemptedAt.set(idOf(receipt), now());
-      const path = resolve8(directory, `${receipt.receiptId}.json`);
+      const path = resolve9(directory, `${receipt.receiptId}.json`);
       const meta = recorded.byReceipt.get(receipt.receiptId);
       const recentlyTried = now() - (retriedAt.get(idOf(receipt)) ?? Number.NEGATIVE_INFINITY) < RETRY_WINDOW_MS;
       const worktree = receipt.worktree.path;

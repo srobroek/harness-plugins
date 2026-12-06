@@ -12,12 +12,14 @@ import {
   holdBlock,
   holdsState,
   LockTimeout,
+  lockedRemoval,
   lockedWorktreeRemoval,
   lockedWrite,
   lockFile,
   parseHold,
   readHolds,
   recordHold,
+  removalLockFile,
   setHold,
   withDiskLock,
 } from "./worktree-locks.ts"
@@ -133,6 +135,58 @@ describe("withDiskLock", () => {
       }),
     ).rejects.toBeInstanceOf(LockTimeout)
     expect(ran).toBe(false)
+  })
+})
+
+describe("lockedRemoval", () => {
+  test("keeps its key once the directory is gone, so a pass that finds it gone meets the remover still holding it", async () => {
+    const dir = common()
+    const worktree = join(dir, "wt")
+    mkdirSync(worktree)
+    const before = removalLockFile(dir, worktree)
+    let removedIt: () => void = () => {}
+    const gone = new Promise<void>((done) => {
+      removedIt = done
+    })
+    let finish: () => void = () => {}
+    const finished = new Promise<void>((done) => {
+      finish = done
+    })
+    const remover = lockedRemoval(dir, worktree, { sessionID: "remover" }, async () => {
+      rmSync(worktree, { recursive: true })
+      removedIt()
+      await finished
+      return "removed"
+    })
+    await gone
+    // Another call chain, after the directory went: the key it computes is the remover's, so it is refused.
+    expect(removalLockFile(dir, worktree)).toBe(before)
+    let ran = false
+    const pass = await lockedRemoval(dir, `${worktree}/.`, { sessionID: "pass", waitMs: 0 }, async () => {
+      ran = true
+    })
+    expect(pass).toMatchObject({ locked: false })
+    expect(ran).toBe(false)
+    finish()
+    expect(await remover).toEqual({ locked: true, value: "removed" })
+    expect(await lockedRemoval(dir, worktree, { sessionID: "pass", waitMs: 0 }, async () => "ran")).toEqual({ locked: true, value: "ran" })
+  })
+
+  test("a lock held elsewhere is a refusal and the work does not run; a failure inside the work is not masked", async () => {
+    const dir = common()
+    mkdirSync(join(dir, "opencode", "locks"), { recursive: true })
+    writeFileSync(removalLockFile(dir, "/wt/a"), JSON.stringify(heldByOther()))
+    let ran = false
+    const outcome = await lockedRemoval(dir, "/wt/./a", { sessionID: "pass", waitMs: 0 }, async () => {
+      ran = true
+    })
+    expect(outcome).toMatchObject({ locked: false, reason: expect.stringContaining("locked by another remover") })
+    expect(ran).toBe(false)
+    await expect(
+      lockedRemoval(dir, "/wt/b", { sessionID: "pass" }, async () => {
+        throw new Error("boom")
+      }),
+    ).rejects.toThrow("boom")
   })
 })
 

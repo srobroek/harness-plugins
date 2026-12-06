@@ -60,11 +60,15 @@ export type LandingRecord = {
 /**
  * A delivery removal of a worktree whose absence it could not prove, so it moved none of the lane's
  * sessions. A later pass that proves the worktree gone moves them from this record: the lane roots and
- * the worktree's spellings, both taken by the removal's final check while the path still resolved.
+ * the worktree's spellings, both taken by the removal's final check while the path still resolved, and
+ * the physical worktree the removal verified, which must be gone too (a symlinked parent of the receipt's
+ * path can vanish while the worktree behind it stays).
  */
 export type RemovalRecord = {
   /** The worktree the receipt names, resolved (not canonical: the path may be gone when it is read). */
   worktree: string
+  /** The physical worktree the removal was bound to, verified before it ran. */
+  physicalTarget: string
   /** The lane's root sessions. */
   roots: string[]
   /** Every spelling of the worktree a lane session may be recorded in. */
@@ -119,11 +123,12 @@ const texts = (value: unknown): string[] | undefined =>
 export function parseRemoval(value: unknown): RemovalRecord | undefined {
   if (!isObject(value)) return undefined
   const worktree = text(value.worktree)
+  const physicalTarget = text(value.physicalTarget)
   const roots = texts(value.roots)
   const worktrees = texts(value.worktrees)
   const removedAt = finite(value.removedAt)
-  if (!worktree || roots === undefined || worktrees === undefined || worktrees.length === 0 || removedAt === undefined) return undefined
-  return { worktree, roots, worktrees, removedAt }
+  if (!worktree || !physicalTarget || roots === undefined || worktrees === undefined || worktrees.length === 0 || removedAt === undefined) return undefined
+  return { worktree, physicalTarget, roots, worktrees, removedAt }
 }
 
 /** The real path when it exists, else the resolved one: claims and landings compare by this. */
@@ -255,12 +260,12 @@ export function readRemoval(commonDir: string, worktree: string): Read<RemovalRe
   return read
 }
 
-/** The caller holds the worktree's lock. */
+/** The caller holds the removal's lock (`lockedRemoval` in `worktree-locks.ts`). */
 export function writeRemoval(commonDir: string, record: RemovalRecord) {
   writeAtomic(removalFile(commonDir, record.worktree), { ...record, worktree: resolve(record.worktree) })
 }
 
-/** The caller holds the worktree's lock. */
+/** The caller holds the removal's lock (`lockedRemoval` in `worktree-locks.ts`). */
 export function removeRemoval(commonDir: string, worktree: string) {
   rmSync(removalFile(commonDir, worktree), { force: true })
 }

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { RemovalRecord } from "@srobroek/opencode-lib/worktree-claims"
 import type { Absence, RemovalFacts } from "./cleanup.ts"
-import { goneLaneMove, laneSessionsIn, moveLaneHome, unprovenRemoval } from "./lane-move.ts"
+import { goneLaneMove, laneSessionsIn, moveLaneHome, removalTargets, unprovenRemoval } from "./lane-move.ts"
 
 type Row = { id: string; parentID?: string; directory: string }
 
@@ -131,12 +131,14 @@ describe("unprovenRemoval", () => {
     localRefPlan: "absent",
     localRefDeleted: false,
     executionDir: "/repo",
+    physicalTarget: "/real/w/lane",
     unfinished: [],
   })
 
-  test("records the lane roots and spellings of a removal whose absence went unproven", () => {
+  test("records the lane roots and spellings of a removal whose absence went unproven, with the physical worktree it verified", () => {
     expect(unprovenRemoval(facts("unknown", "absent"), "/w/lane", ["root"], ["/w/lane", "/real/w/lane"], 7)).toEqual({
       worktree: "/w/lane",
+      physicalTarget: "/real/w/lane",
       roots: ["root"],
       worktrees: ["/w/lane", "/real/w/lane"],
       removedAt: 7,
@@ -150,8 +152,15 @@ describe("unprovenRemoval", () => {
   })
 })
 
+describe("removalTargets", () => {
+  test("the receipt's path, the verified physical worktree and every recorded spelling, once each", () => {
+    const value: RemovalRecord = { worktree: "/alias/lane", physicalTarget: "/real/lane", roots: ["root"], worktrees: ["/alias/lane", "/real/lane", "/other/lane"], removedAt: 7 }
+    expect(removalTargets("/alias/lane", value)).toEqual(["/alias/lane", "/real/lane", "/other/lane"])
+  })
+})
+
 describe("goneLaneMove", () => {
-  const value: RemovalRecord = { worktree: "/w/lane", roots: ["root"], worktrees: ["/w/lane"], removedAt: 7 }
+  const value: RemovalRecord = { worktree: "/w/lane", physicalTarget: "/w/lane", roots: ["root"], worktrees: ["/w/lane"], removedAt: 7 }
   const record = { kind: "present" as const, value }
 
   test("moves the recorded lane once the worktree is proven gone", () => {

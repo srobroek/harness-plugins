@@ -83,7 +83,8 @@ export async function moveLaneHome(client: LaneClient, lane: LaneFound, destinat
 /**
  * What a removal leaves for a later pass. A removal that ran without proving the worktree absent
  * moves no session, so its lane roots and the worktree's spellings (both from the final check) are
- * recorded. Undefined when nothing ran, or when the absence is proven and the move follows. Pure.
+ * recorded, with the physical worktree it verified. Undefined when nothing ran, or when the absence is
+ * proven and the move follows. Pure.
  */
 export function unprovenRemoval(
   facts: CleanupFailure | RemovalFacts,
@@ -93,7 +94,15 @@ export function unprovenRemoval(
   at: number,
 ): RemovalRecord | undefined {
   if (!facts.ok || (facts.registration === "absent" && facts.pathGone === "absent")) return undefined
-  return { worktree, roots: [...roots], worktrees: worktrees.length === 0 ? [worktree] : [...worktrees], removedAt: at }
+  return { worktree, physicalTarget: facts.physicalTarget, roots: [...roots], worktrees: worktrees.length === 0 ? [worktree] : [...worktrees], removedAt: at }
+}
+
+/**
+ * Every path a recorded removal's worktree must be gone at before its lane moves: the receipt's path, the physical
+ * worktree the removal verified (a vanished symlinked parent hides it from the receipt's path), and each spelling. Pure.
+ */
+export function removalTargets(worktree: string, record: RemovalRecord): string[] {
+  return [...new Set([worktree, record.physicalTarget, ...record.worktrees])]
 }
 
 /** What a later pass that finds a worktree gone does about its lane's sessions. */
@@ -103,7 +112,8 @@ export type GoneLaneMove =
   | { action: "none"; reason: string }
 
 /**
- * `worktree` is gone from disk. With its recorded removal and a proven absence, move the sessions the
+ * `worktree` is gone from disk. With its recorded removal and a proven absence (at every path of
+ * {@link removalTargets}), move the sessions the
  * record proves are the lane's (`move`). While the absence is unproven, or the record cannot be read,
  * keep the record for a later pass (`keep`). With no record nothing proves a lane, so nothing moves
  * (`none`). Pure.

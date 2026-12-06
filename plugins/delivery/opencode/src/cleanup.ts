@@ -219,6 +219,8 @@ export type RemovalFacts = {
   /** True only when this call deleted the receipt branch's ref and it is absent afterwards. */
   localRefDeleted: boolean
   executionDir: string
+  /** The physical worktree the removal was bound to, verified before it ran. */
+  physicalTarget: string
   /** What the removal left unfinished or unproven, in words for the caller; empty when nothing was. */
   unfinished: readonly string[]
 }
@@ -1480,13 +1482,13 @@ function pathAbsence(path: string): Absence {
 }
 
 /**
- * Whether the worktree at `target` is provably gone, read as an already-cleaned receipt's is:
- * unregistered in `cwd`'s worktree list and absent on disk, the disk read after the list.
+ * Whether the worktree named by every path in `targets` is provably gone, read as an already-cleaned receipt's is:
+ * none of them registered in `cwd`'s worktree list and each absent on disk, the disk read after the list.
  */
-export async function worktreeAbsence(cwd: string, target: string, run: CliRunner = runCli, refReadMs = CLEANUP_BOUNDS.refReadMs): Promise<Absence> {
+export async function worktreeAbsence(cwd: string, targets: readonly string[], run: CliRunner = runCli, refReadMs = CLEANUP_BOUNDS.refReadMs): Promise<Absence> {
   const listed = await readWorktrees(cwd, run, refReadMs)
-  const registration: Absence = !Array.isArray(listed) ? "unknown" : registeredRecord(listed, target) === null ? "absent" : "present"
-  return targetAbsence(pathAbsence(target), registration)
+  const registration: Absence = !Array.isArray(listed) ? "unknown" : targets.some((target) => registeredRecord(listed, target) !== null) ? "present" : "absent"
+  return targets.map(pathAbsence).reduce(targetAbsence, registration)
 }
 
 async function localRefAbsence(
@@ -1915,7 +1917,7 @@ async function cleanupInRepository(
           : `worktree ${path}: removal attempted and stopped part-way (${failure.reason}); registration ${registration}, directory ${pathGone}; absence unverified; no continuation receipt; ${inspectAdvice(path, left)}`,
         `local branch ${branch} kept: the worktree's absence is not proven`,
       )
-      return { ok: true, worktreeRemoved: failure === null, registration, pathGone, localAbsence: "unknown", localRefPlan: localRef, localRefDeleted: false, executionDir, unfinished }
+      return { ok: true, worktreeRemoved: failure === null, registration, pathGone, localAbsence: "unknown", localRefPlan: localRef, localRefDeleted: false, executionDir, physicalTarget: boundary.cwd, unfinished }
     }
     if (failure !== null) unfinished.push(`the worktree removal reported a failure, yet the worktree is gone: ${failure.reason}`)
     // From here the worktree is gone and proven so; whatever fails later, work that follows the removal still runs.
@@ -1950,6 +1952,7 @@ async function cleanupInRepository(
       localRefPlan,
       localRefDeleted: deleted && localAbsence === "absent",
       executionDir,
+      physicalTarget: boundary.cwd,
       unfinished,
     }
   }

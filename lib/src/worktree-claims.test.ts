@@ -149,7 +149,7 @@ describe("landing records on disk", () => {
 })
 
 describe("removal records on disk", () => {
-  const removal: RemovalRecord = { worktree: "/wt/a", roots: ["ses_p"], worktrees: ["/wt/a", "/real/wt/a"], removedAt: 9 }
+  const removal: RemovalRecord = { worktree: "/wt/a", physicalTarget: "/real/wt/a", roots: ["ses_p"], worktrees: ["/wt/a", "/real/wt/a"], removedAt: 9 }
 
   test("write, read by the resolved path, remove", () => {
     const common = scratch()
@@ -161,12 +161,15 @@ describe("removal records on disk", () => {
     expect(readRemoval(common, "/wt/a")).toEqual({ kind: "missing" })
   })
 
-  test("a corrupt record, one without spellings, or one naming another path is unreadable, not missing", () => {
+  test("a corrupt record, one without spellings or its physical worktree, or one naming another path is unreadable, not missing", () => {
     const common = scratch()
     mkdirSync(join(common, "opencode", "removals"), { recursive: true })
     writeFileSync(removalFile(common, "/wt/a"), "{not json")
     expect(readRemoval(common, "/wt/a").kind).toBe("unreadable")
     writeFileSync(removalFile(common, "/wt/a"), JSON.stringify({ ...removal, worktrees: [] }))
+    expect(readRemoval(common, "/wt/a").kind).toBe("unreadable")
+    const { physicalTarget: _physicalTarget, ...unbound } = removal
+    writeFileSync(removalFile(common, "/wt/a"), JSON.stringify(unbound))
     expect(readRemoval(common, "/wt/a").kind).toBe("unreadable")
     writeFileSync(removalFile(common, "/wt/a"), JSON.stringify({ ...removal, worktree: "/wt/b" }))
     expect(readRemoval(common, "/wt/a").kind).toBe("unreadable")

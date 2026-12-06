@@ -8,6 +8,7 @@ import {
   landingFile,
   listLandings,
   readLanding,
+  readRemoval,
   removeClaim,
   writeClaim,
   writeLanding,
@@ -185,6 +186,8 @@ type RunnerOptions = {
   registeredTargetAfterRemove?: boolean
   before?: (argv: string[], calls: string[][]) => void
   after?: (argv: string[], result: CliResult, calls: string[][]) => void
+  /** Awaited after `after`, before the result is returned: a promise holds the caller at that command until it settles. */
+  pause?: (argv: string[], calls: string[][]) => Promise<void> | undefined
 }
 
 function scratch(name: string): string {
@@ -682,6 +685,7 @@ function runner(
       )
     }
     options.after?.(argv, result, calls)
+    await options.pause?.(argv, calls)
     return result
   }
   return { run, calls, details }
@@ -4442,6 +4446,36 @@ describe("pending cleanup: one remover per worktree", () => {
         expect(listLandings(h.common).records).toEqual([])
         await h.finish()
       })
+
+      test("a later pass moves nothing while the physical worktree a recorded removal verified is still listed, though the receipt's symlinked parent is gone", async () => {
+        const h = await harness("move-after-unproven-alias", { after: unprovenOnce() })
+        inLane(h)
+        const alias = join(scratch("alias"), "parent")
+        symlinkSync(h.f.root, alias, "dir")
+        const viaAlias = join(alias, basename(h.f.linked))
+        const receipt = buildReceipt({
+          ...h.f.receipt,
+          now: NOW + 1,
+          worktree: { path: viaAlias, removed: false, localRefDeleted: false, absenceVerifiedAt: null },
+          continues: h.f.receipt,
+        })
+        writeReceipt(receipt, receiptDirectory(h.f.env, receipt.repo.key))
+        await h.pending.record(receipt, "ses_lead")
+        await h.pending.start()
+        await h.idle()
+        // Removed through the alias, with its absence unproven: the removal is recorded for a later pass.
+        expect(removed(h)).toBe(true)
+        expect(moves(h)).toEqual([])
+        expect(readRemoval(h.common, viaAlias).kind).toBe("present")
+        // The physical worktree is registered and on disk again, and the receipt's parent alias has vanished.
+        git(h.f.main, ["worktree", "add", "-q", "--detach", h.f.linked])
+        rmSync(alias)
+        h.advance(60_000)
+        await h.idle()
+        expect(moves(h)).toEqual([])
+        expect(readRemoval(h.common, viaAlias)).toMatchObject({ kind: "present", value: { physicalTarget: h.f.linked } })
+        await h.finish()
+      })
     })
 
     test("the removal runs while the shared disk lock is held", async () => {
@@ -7029,11 +7063,13 @@ describe("cleanup of another repository's landing runs against that repository",
       observe?: GitRunner
       lock?: Record<string, unknown>
       layout?: FixtureLayout
+      after?: RunnerOptions["after"]
+      pause?: RunnerOptions["pause"]
     } = {},
   ) {
     const f = await fixture(name, `feat/${name}`, "active", over.layout)
     const s = await fixture(`${name}-session`)
-    const options: RunnerOptions = { beadStatus: over.beadStatus ?? "closed" }
+    const options: RunnerOptions = { beadStatus: over.beadStatus ?? "closed", ...(over.after ? { after: over.after } : {}), ...(over.pause ? { pause: over.pause } : {}) }
     const scripted = runner(f, options)
     const run: CliRunner = (argv, commandOptions) =>
       argv[0] === "git" && argv.slice(-3, -1).join(" ") === "remote get-url" && commandOptions.cwd === s.main
@@ -7044,8 +7080,9 @@ describe("cleanup of another repository's landing runs against that repository",
     const hostRemoved: Array<{ projectID: string; directory: string }> = []
     let clock = NOW + 10
     let mono = 0
-    const make = () => createPendingCleanup({
-      ctx: fake.context,
+    /** One activation over these fixtures; `again` gives another its own host context or locks, as another Location's instance has. */
+    const make = (again: { lock?: Record<string, unknown>; ctx?: typeof fake.context } = {}) => createPendingCleanup({
+      ctx: again.ctx ?? fake.context,
       cwd: s.main,
       env: f.env,
       host: () => undefined,
@@ -7065,7 +7102,7 @@ describe("cleanup of another repository's landing runs against that repository",
       now: () => clock,
       monotonic: () => mono,
       ...(over.observe === undefined ? {} : { observe: over.observe }),
-      ...(over.lock === undefined ? {} : { lock: over.lock }),
+      ...((again.lock ?? over.lock) === undefined ? {} : { lock: again.lock ?? over.lock }),
     })
     const advance = (ms: number) => {
       clock += ms
@@ -7254,6 +7291,78 @@ describe("cleanup of another repository's landing runs against that repository",
     await fresh.settle()
     expect(existsSync(h.f.linked)).toBe(false)
     await fresh.dispose()
+    await h.finish()
+  })
+
+  test("a pass that finds the worktree gone while its remover has not yet recorded the unproven removal defers: nothing settles, and a later pass moves the lane once", async () => {
+    const sessions = (f: Fixture) => [
+      { id: "ses_lead", projectID: "prj_session", location: { directory: f.main }, time: { updated: 1, busy: 1, idle: 2 } },
+      { id: "ses_lane", parentID: "ses_lead", projectID: "prj_target", location: { directory: f.linked }, time: { updated: 1, busy: 1, idle: 2 } },
+    ]
+    let reachedIt: () => void = () => {}
+    const reached = new Promise<void>((done) => {
+      reachedIt = done
+    })
+    let release: () => void = () => {}
+    const released = new Promise<void>((done) => {
+      release = done
+    })
+    let held = false
+    const listingAfterRemove = (argv: string[], calls: string[][]) =>
+      !held && argv[0] === "git" && argv[1] === "worktree" && argv[2] === "list" && calls.some((call) => isWorktreeRemove(call))
+    const h = await foreignHarness("foreign-unproven-race", {
+      sessions,
+      // The remover's first listing after the removal times out, so its absence goes unproven, and it is held right
+      // there: the worktree is gone and the removal's lock is held, but its record is not written yet.
+      after: (argv, result, calls) => {
+        if (listingAfterRemove(argv, calls)) Object.assign(result, { ok: false, exitCode: null, stdout: "", stderr: "", error: "timeout" })
+      },
+      pause: (argv, calls) => {
+        if (!listingAfterRemove(argv, calls)) return undefined
+        held = true
+        reachedIt()
+        return released
+      },
+    })
+    const other = createFakeContext({ directory: h.s.main, projectID: "prj_session", sessions: sessions(h.f) })
+    hostHasReporters(other, h.s.main)
+    const moves = () =>
+      [...h.fake.calls, ...other.calls].filter((entry) => entry.method === "session.move").map((entry) => entry.input as { sessionID: string; directory: string })
+    const registered = () => readClones(h.f.env, h.sessionKey).find((entry) => entry.key === h.f.receipt.repo.key)?.receiptIds ?? []
+    await h.pending.record(h.f.receipt, "ses_lead")
+    expect(registered()).toContain(h.f.receipt.receiptId)
+    await h.pending.start()
+    h.fake.emit({ type: "session.idle", data: { sessionID: "ses_lead" } })
+    const first = h.pending.settle()
+    await reached
+    expect(existsSync(h.f.linked)).toBe(false)
+    // Another instance's pass, willing to wait on any lock as long as it takes; a wait is seen through its `sleep`.
+    let waitedOnLock: () => void = () => {}
+    const waited = new Promise<"waited">((done) => {
+      waitedOnLock = () => done("waited")
+    })
+    const second = h.another({ ctx: other.context, lock: { waitMs: 60_000, sleep: (ms: number) => (waitedOnLock(), Bun.sleep(Math.min(ms, 20))) } })
+    await second.prime()
+    await second.start()
+    other.emit({ type: "session.idle", data: { sessionID: "ses_lead" } })
+    // It defers at once: it neither reads "no removal recorded" nor waits for the remover.
+    const outcome = await Promise.race([second.settle().then(() => "settled" as const), waited])
+    release()
+    await first
+    await second.settle()
+    expect(outcome).toBe("settled")
+    // Neither pass settled the receipt, so the clone stays registered for the pass that moves the lane.
+    expect(moves()).toEqual([])
+    expect(registered()).toContain(h.f.receipt.receiptId)
+    expect(readRemoval(h.targetCommon, h.f.linked).kind).toBe("present")
+    // Once the remover is done, a later pass moves the lane home, once.
+    h.advance(60_000)
+    await h.idle()
+    other.emit({ type: "session.idle", data: { sessionID: "ses_lead" } })
+    await second.settle()
+    expect(moves()).toEqual([{ sessionID: "ses_lane", directory: realpathSync(h.f.main) }])
+    expect(readRemoval(h.targetCommon, h.f.linked).kind).toBe("missing")
+    await second.dispose()
     await h.finish()
   })
 
