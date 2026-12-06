@@ -177,6 +177,31 @@ describe("provision script", () => {
   })
 })
 
+describe("beads bootstrap", () => {
+  test("skips bootstrap when the ledger already answers, and runs it when it does not", async () => {
+    const log = join(root, "bd.log")
+    const ready = join(root, "bd-ready")
+    writeExecutable(
+      join(bin, "bd"),
+      `printf '%s\\n' "$1" >> '${log}'\ncase "$1" in count) test -e '${ready}' ;; bootstrap) exit 1 ;; dolt) echo "origin  git+https://example.com/r.git" ;; esac\n`,
+    )
+    try {
+      writeFileSync(ready, "")
+      const served = await provision({ machine: "m", repoUrl: origin("served", { ".beads/config.yaml": "x: 1\n" }), path: join(home, "served") }, transport)
+      expect(served).toMatchObject({ ok: true, beads: true })
+      expect(readFileSync(log, "utf8")).not.toContain("bootstrap")
+
+      rmSync(ready)
+      const fresh = await provision({ machine: "m", repoUrl: origin("fresh", { ".beads/config.yaml": "x: 1\n" }), path: join(home, "fresh") }, transport)
+      expect(fresh.ok === false && fresh.error).toStartWith("beads.bootstrap:")
+    } finally {
+      rmSync(join(bin, "bd"))
+      rmSync(join(bin, "bd.body"))
+      rmSync(log, { force: true })
+    }
+  })
+})
+
 describe("git transport allowlist", () => {
   test("a url.insteadOf rewrite to ext:: never runs, even with protocol.ext.allow=always", async () => {
     const config = join(root, "evil.gitconfig")

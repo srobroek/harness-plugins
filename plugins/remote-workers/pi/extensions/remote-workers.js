@@ -408,7 +408,11 @@ fi
 
 if [ -d .beads ]; then
   command -v bd >/dev/null 2>&1 || fail "beads.missing: the repository has a beads ledger and bd is not on PATH"
-  bd bootstrap --yes >&2 || fail "beads.bootstrap: bd bootstrap failed"
+  # A ledger that already answers needs no bootstrap. In server mode bootstrap would clone the
+  # remote again and fail with "database exists" once another host has created the database.
+  if ! bd count >/dev/null 2>&1; then
+    bd bootstrap --yes >&2 || fail "beads.bootstrap: bd bootstrap failed"
+  fi
   remotes=$(bd dolt remote list 2>/dev/null) || remotes=""
   case $remotes in
     *git+ssh* | *ssh://* | *git@*) fail "beads.remote: the Dolt remote uses ssh; rewrite it to https as the beads-guide skill's references/setup.md says" ;;
