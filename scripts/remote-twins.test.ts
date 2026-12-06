@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { REMOTE_TWINS } from "../lib/src/remote-twins.ts"
+// pi-subagents' own frontmatter reader; the package does not export it, so it is read by path.
+import { parseFrontmatter } from "../node_modules/pi-subagents/src/agents/frontmatter.js"
 import { remoteTwinOutputs, staleTwins, twinComment, twinText } from "./remote-twins.ts"
 
 const PLUGINS = path.join(import.meta.dir, "..", "plugins")
@@ -30,6 +32,17 @@ describe("twinText", () => {
       expect(data.description).toBe(`c for a launch with machine set; the machine supplies its extensions. ${(Bun.YAML.parse(`d: ${description}`) as { d: string }).d}`)
       expect(twin.endsWith("---\nBody\n")).toBe(true)
     }
+  })
+
+  test("pi-subagents reads the new name and description; a block or colon description it reads is kept", () => {
+    const prefix = "c for a launch with machine set; the machine supplies its extensions. "
+    const read = (source: string) => parseFrontmatter(twinText(source, "c")).frontmatter
+    expect(read('---\nname: c\ndescription: "Quoted."\n---\nB\n')).toMatchObject({ name: "c-remote", description: `${prefix}Quoted.` })
+    const block = "---\nname: c\ndescription: >-\n  Folded\n  text.\nskills: a\n---\nB\n"
+    expect(read(block).description).toBe(parseFrontmatter(block).frontmatter.description)
+    expect(read(block).name).toBe("c-remote")
+    const colon = "---\nname: c\ndescription: Review modes: fast or deep\n---\nB\n"
+    expect(read(colon).description).toBe(parseFrontmatter(colon).frontmatter.description)
   })
 
   test("drops a one-line subagentOnlyExtensions and refuses a file without the agent's name", () => {

@@ -1,7 +1,8 @@
 // Steers `subagent` launches between an agent and its remote twin (lib/src/remote-twins.ts):
 // a launch with a `machine` names the twin, and a launch without one names the agent.
-// It reads the launch shapes pi-subagents 0.90 accepts. A management call (`action`) passes, and so
-// does an inline or file workflow script: its `runs.run` calls are opaque here (accepted gap).
+// It reads the launch shapes pi-subagents 0.90 accepts: a single launch, `tasks`, `chain`, and the
+// built-in `parallel` workflow's `args.tasks`. A management call (`action`), another named workflow and
+// a workflow script pass: their launches are opaque here (accepted gap).
 
 import { twinFor, twinOf } from "@srobroek/opencode-lib/remote-twins"
 
@@ -41,9 +42,10 @@ export function launchesOf(input: unknown): Launch[] {
   let agents: string[]
   if (workflow === undefined || workflow === false || workflow === "false") {
     agents = [...(text(params.agent) ? [text(params.agent) as string] : []), ...stepAgents(params)]
-  } else if (typeof workflow === "string" && workflow !== "true" && !workflow.includes("/")) {
-    // A named workflow such as "parallel" or "chain" takes its steps in args.
-    agents = stepAgents(record(present(params.args)) ?? {})
+  } else if (workflow === "parallel") {
+    // The built-in parallel resource launches args.tasks; every other resource's args are its own data.
+    const args = record(present(params.args)) ?? {}
+    agents = stepAgents({ tasks: args.tasks })
   } else {
     agents = []
   }

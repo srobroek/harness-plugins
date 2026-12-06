@@ -28,6 +28,8 @@ describe("launchesOf", () => {
     expect(launchesOf({ action: "get", agent: "coder-remote" })).toEqual([])
     expect(launchesOf({ workflow: true, args: { tasks: [{ agent: "coder-remote" }] } })).toEqual([])
     expect(launchesOf({ workflow: "scripts/run.js", args: { agent: "coder-remote" } })).toEqual([])
+    expect(launchesOf({ workflow: "scripts\\run.js", args: { tasks: [{ agent: "coder-remote" }] } })).toEqual([])
+    expect(launchesOf({ workflow: "my-resource", args: { tasks: [{ agent: "coder-remote" }], chain: [{ agent: "coder-remote" }] } })).toEqual([])
     expect(launchesOf({ options: { script: "await runs.run({})" }, args: { agent: "coder-remote" } })).toEqual([])
   })
 })
