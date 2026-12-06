@@ -334,7 +334,7 @@
     },
     {
       "name": "agent-seance",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "description": "seance subagent and read-only seance_read tool: answer a question from a past session and its subagent transcripts.",
       "category": "development",
       "harnesses": {

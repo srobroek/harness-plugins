@@ -1,3 +1,9 @@
+## agent-seance [1.0.3](https://github.com/srobroek/harness-plugins/compare/agent-seance--v1.0.2...agent-seance--v1.0.3) (2026-12-06)
+
+### Bug Fixes
+
+* **agent-seance:** match searches full turn content and max_chars bounds the whole output ([fa101ae](https://github.com/srobroek/harness-plugins/commit/fa101ae16a83c2119740baef13a03fce4eeec692))
+
 ## agent-seance [1.0.2](https://github.com/srobroek/harness-plugins/compare/agent-seance--v1.0.1...agent-seance--v1.0.2) (2026-12-06)
 
 ### Bug Fixes
