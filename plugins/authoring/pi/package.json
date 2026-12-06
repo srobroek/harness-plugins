@@ -1,6 +1,6 @@
 {
   "name": "@srobroek/pi-authoring",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "description": "Write and audit agentic tooling: skills, agents, steering, plugins, tools, gates, commands and formulas, with a lint tool and auto-lint.",
   "keywords": [
     "pi-package"
@@ -12,6 +12,7 @@
     "directory": "plugins/authoring/pi"
   },
   "files": [
+    "CHANGELOG.md",
     "LICENSE",
     "README.md",
     "extensions",
