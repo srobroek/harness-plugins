@@ -813,7 +813,7 @@ function selectTurns(transcript, from, match) {
     const turn = transcript.turns[index];
     if (!turn)
       continue;
-    if (needle && !redactSecrets(renderTurn(turn, index)).split("[redacted]").join("\x00").toLowerCase().includes(needle))
+    if (needle && !redactSecrets(renderTurn(turn, index)).split("[redacted]").some((span) => span.toLowerCase().includes(needle)))
       continue;
     out.push(index);
   }
