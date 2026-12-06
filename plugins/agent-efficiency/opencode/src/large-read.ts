@@ -147,17 +147,16 @@ export function wholeFileReads(command: string, cwd: string, depth = 0): string[
   const scopes: Scope[] = []
   const scan = scanShell(command, { executableSubstitutionsOnly: true })
   const { items } = scan
-  // A substitution runs in the directory in effect at its containing command. Ones outside any
-  // word (an unquoted here-document body) are not attached to a command and keep the start directory.
-  const unattached = [...scan.substitutions]
+  // Every substitution is checked at the start directory, as before; one whose containing command runs after a
+  // `cd` is also checked at that tracked directory. Both, because a `cd` in the background, in a pipeline, on a
+  // failing branch or in a group whose redirect expands first leaves the substitution in the start directory.
+  for (const source of scan.substitutions) substituted.push(...wholeFileReads(source, cwd, depth + 1))
   const attach = (item: SimpleCommand): void => {
+    if (dir === null || dir === cwd) return
     for (const word of [...item.words, ...item.redirects]) {
       if (!word.expands) continue
-      for (const source of scanShell(command.slice(word.start, word.end), { executableSubstitutionsOnly: true }).substitutions) {
-        const at = unattached.indexOf(source)
-        if (at >= 0) unattached.splice(at, 1)
-        substituted.push(...wholeFileReads(source, dir ?? cwd, depth + 1))
-      }
+      for (const source of scanShell(command.slice(word.start, word.end), { executableSubstitutionsOnly: true }).substitutions)
+        substituted.push(...wholeFileReads(source, dir, depth + 1))
     }
   }
   const silenced = (item: SimpleCommand | undefined, next: SimpleCommand | ShellOperator | undefined): boolean =>
@@ -221,8 +220,7 @@ export function wholeFileReads(command: string, cwd: string, depth = 0): string[
       }
     }
   }
-  for (const source of unattached) substituted.push(...wholeFileReads(source, cwd, depth + 1))
-  return [...substituted, ...found]
+  return [...new Set([...substituted, ...found])]
 }
 
 type SessionState = { seen: Set<string> }

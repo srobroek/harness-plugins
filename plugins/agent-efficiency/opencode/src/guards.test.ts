@@ -283,7 +283,11 @@ describe("large-read guard", () => {
     expect(wholeFileReads("cd sub && cat big.md", dir)).toEqual([big])
   })
   test("resolves a substitution against the directory of its own command", () => {
-    expect(wholeFileReads("cd sub && echo $(cat big.md)", dir)).toEqual([big])
+    expect(wholeFileReads("cd sub && echo $(cat big.md)", dir)).toContain(big)
+    // A cd that may not apply to the substitution (background, pipeline, failing branch, a group redirect that
+    // expands first) keeps the start-directory candidate too, as before this change.
+    for (const command of ["cd sub & echo $(cat big.md)", "cd sub | echo $(cat big.md)", "cd missing || echo $(cat big.md)", '{ cd sub; } < "$(cat big.md)"'])
+      expect(wholeFileReads(command, dir)).toContain(join(dir, "big.md"))
     expect(wholeFileReads("echo $(cat big.md); cd sub", join(dir, "sub"))).toEqual([join(dir, "sub", "big.md")])
     expect(wholeFileReads("echo $(cd sub && cat big.md)", dir)).toEqual([big])
     expect(wholeFileReads("(echo $(cat big.md)) | grep x", join(dir, "sub"))).toEqual([join(dir, "sub", "big.md")])

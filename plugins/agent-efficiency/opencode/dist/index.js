@@ -1597,17 +1597,16 @@ function wholeFileReads(command, cwd, depth = 0) {
   const scopes = [];
   const scan = scanShell(command, { executableSubstitutionsOnly: true });
   const { items } = scan;
-  const unattached = [...scan.substitutions];
+  for (const source of scan.substitutions)
+    substituted.push(...wholeFileReads(source, cwd, depth + 1));
   const attach = (item) => {
+    if (dir === null || dir === cwd)
+      return;
     for (const word of [...item.words, ...item.redirects]) {
       if (!word.expands)
         continue;
-      for (const source of scanShell(command.slice(word.start, word.end), { executableSubstitutionsOnly: true }).substitutions) {
-        const at = unattached.indexOf(source);
-        if (at >= 0)
-          unattached.splice(at, 1);
-        substituted.push(...wholeFileReads(source, dir ?? cwd, depth + 1));
-      }
+      for (const source of scanShell(command.slice(word.start, word.end), { executableSubstitutionsOnly: true }).substitutions)
+        substituted.push(...wholeFileReads(source, dir, depth + 1));
     }
   };
   const silenced = (item, next) => next?.kind === "operator" && PIPES.has(next.operator) || (item?.redirects.some((redirect) => writesStdout(command, redirect.start)) ?? false);
@@ -1686,9 +1685,7 @@ function wholeFileReads(command, cwd, depth = 0) {
       }
     }
   }
-  for (const source of unattached)
-    substituted.push(...wholeFileReads(source, cwd, depth + 1));
-  return [...substituted, ...found];
+  return [...new Set([...substituted, ...found])];
 }
 async function setupLargeRead(ctx, options) {
   const sessions = new Map;
