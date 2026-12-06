@@ -25,11 +25,13 @@ beforeAll(() => {
   bin = join(root, "bin")
   cacheDir = join(root, "verdicts")
   mkdirSync(join(repo, ".beads"), { recursive: true })
+  // The fake bd answers `bd where` with this repo's store, as the real one does.
+  const repoStore = realpathSync(join(repo, ".beads"))
   mkdirSync(bin)
   // A bd that answers `prime` and takes FAKE_BD_DELAY seconds to list gates.
   writeExecutable(
     join(bin, "bd"),
-    '#!/bin/sh\ncase "$1" in\n  prime) printf "PRIME CONTEXT" ;;\n  gate) sleep "${FAKE_BD_DELAY:-0}"; printf \'{"data":[],"schema_version":1}\' ;;\n  *) printf "{}" ;;\nesac\n',
+    `#!/bin/sh\ncase "$1" in\n  prime) printf "PRIME CONTEXT" ;;\n  where) printf '{"path":"${JSON.stringify(repoStore).slice(1, -1)}"}' ;;\n  gate) sleep "\${FAKE_BD_DELAY:-0}"; printf '{"data":[],"schema_version":1}' ;;\n  *) printf "{}" ;;\nesac\n`,
   )
 })
 afterAll(() => rmSync(root, { recursive: true, force: true }))

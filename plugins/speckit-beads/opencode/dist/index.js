@@ -2896,8 +2896,15 @@ function canonicalPath(path) {
 
 // lib/src/beads-store.ts
 import { spawnSync } from "child_process";
-import { lstatSync as lstatSync5, realpathSync as realpathSync4, statSync as statSync4 } from "fs";
+import { lstatSync as lstatSync5, readdirSync as readdirSync3, realpathSync as realpathSync4, statSync as statSync4 } from "fs";
 import { basename as basename5, dirname as dirname4, isAbsolute as isAbsolute7, resolve as resolve7 } from "path";
+
+class StoreUnresolvedError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "StoreUnresolvedError";
+  }
+}
 function repoIdentity(cwd) {
   if (cwd.includes("\x00"))
     return;
@@ -2942,34 +2949,101 @@ function repositoryState(cwd) {
     current = parent;
   }
 }
-function sessionPinCandidates(cwd) {
+function hasProjectFiles(store) {
+  if (isFile(resolve7(store, "metadata.json")) || isFile(resolve7(store, "config.yaml")))
+    return true;
+  if (isDir(resolve7(store, "dolt")) || isDir(resolve7(store, "embeddeddolt")))
+    return true;
+  try {
+    return readdirSync3(store).some((name) => name.endsWith(".db") && !name.includes(".backup") && name !== "vc.db");
+  } catch {
+    return false;
+  }
+}
+function isFile(path) {
+  try {
+    return statSync4(path).isFile();
+  } catch {
+    return false;
+  }
+}
+var BD_WHERE_TIMEOUT_MS = 5000;
+var bdWhere = (cwd, env, selectors = []) => {
+  const clean = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined && key !== "BEADS_DIR" && key !== "BEADS_DB")
+      clean[key] = value;
+  }
+  if (clean.PATH === undefined && process.env.PATH !== undefined)
+    clean.PATH = process.env.PATH;
+  const result = spawnSync("bd", [...selectors, "where", "--json"], {
+    cwd,
+    env: clean,
+    encoding: "utf8",
+    timeout: BD_WHERE_TIMEOUT_MS,
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  if (result.error)
+    throw new StoreUnresolvedError(`bd where could not run in ${cwd}: ${result.error.message}`);
+  if (result.signal !== null)
+    throw new StoreUnresolvedError(`bd where failed in ${cwd} (${result.signal})`);
+  let parsed;
+  try {
+    parsed = JSON.parse(String(result.stdout ?? ""));
+  } catch {
+    throw new StoreUnresolvedError(`bd where ${result.status === 0 ? "printed output that is not JSON" : `exited ${result.status}`} in ${cwd}`);
+  }
+  if (typeof parsed !== "object" || parsed === null)
+    throw new StoreUnresolvedError(`bd where printed unexpected JSON in ${cwd}`);
+  if (parsed.error === "no_beads_directory")
+    return;
+  if (result.status !== 0)
+    throw new StoreUnresolvedError(`bd where failed in ${cwd} (exit ${result.status})`);
+  const answer = parsed;
+  if (typeof answer.path !== "string" || answer.path === "") {
+    throw new StoreUnresolvedError(`bd where gave no store path in ${cwd}`);
+  }
+  return answer.path;
+};
+var storeResolver = bdWhere;
+function sessionPinFor(cwd, env = process.env) {
+  try {
+    return strictSessionPinFor(cwd, env);
+  } catch (error) {
+    if (error instanceof StoreUnresolvedError)
+      return;
+    throw error;
+  }
+}
+function strictSessionPinFor(cwd, env = process.env, resolver = storeResolver, selectors = []) {
   const local = resolve7(cwd, ".beads");
   const common = repoIdentity(cwd);
   if (common === undefined)
-    return [];
+    return;
+  const found = selectors.length === 0 ? resolver(cwd, env) : resolver(cwd, env, selectors);
+  if (found !== undefined)
+    return found;
   if (common !== cwd && common.endsWith("/.git")) {
     const primaryRoot = resolve7(common, "..");
     try {
-      if (realpathSync4(cwd) === primaryRoot)
-        return [local];
+      if (realpathSync4(cwd) === primaryRoot && isDir(local))
+        return local;
     } catch {
-      return [];
+      return;
     }
-    return [resolve7(primaryRoot, ".beads"), local];
+    const primary = resolve7(primaryRoot, ".beads");
+    if (isDir(primary))
+      return primary;
   }
-  return [local];
-}
-function existingStore(candidates) {
-  return candidates.find(isDirectory2);
-}
-function sessionPinFor(cwd) {
-  return existingStore(sessionPinCandidates(cwd));
+  if (isDir(local))
+    return local;
+  return;
 }
 function storeFromBeadsDb(value, cwd) {
   const path = resolve7(cwd, value);
   return basename5(path) === ".beads" ? path : dirname4(path);
 }
-function ambientStore(cwd, env, walkUp = sessionPinFor) {
+function ambientStore(cwd, env, walkUp = (dir) => sessionPinFor(dir, env)) {
   const dir = env.BEADS_DIR;
   if (dir !== undefined && dir !== "")
     return resolve7(cwd, dir);
@@ -2978,6 +3052,13 @@ function ambientStore(cwd, env, walkUp = sessionPinFor) {
     return found;
   const db = env.BEADS_DB;
   return db !== undefined && db !== "" ? storeFromBeadsDb(db, cwd) : undefined;
+}
+function isDir(path) {
+  try {
+    return statSync4(path).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 // lib/src/bd-embedded-write-lock.ts
@@ -3073,9 +3154,40 @@ function selectedStoreFor(globals, cwd, env) {
       return;
     return isDirectory2(target) ? target : join9(target, "..");
   }
-  if (directory !== undefined)
-    return sessionPinFor(base);
-  return ambientStore(cwd, env);
+  if ((env.BD_DB ?? "") !== "" && (directory !== undefined || (env.BEADS_DIR ?? "") === "")) {
+    throw new StoreUnresolvedError("the environment sets `BD_DB`, and bd where follows it while a write may use the ambient store; name the store as `BEADS_DIR=<store> bd ...` (or `bd --db <store> ...`), and do not work around this refusal with a wrapper, `eval` or another tool");
+  }
+  if (directory !== undefined) {
+    const store = strictSessionPinFor(base, env, undefined, ["-C", base]);
+    refuseDotenvDb(store, base);
+    return store;
+  }
+  const store = ambientStore(cwd, env, (dir) => strictSessionPinFor(dir, env));
+  refuseDotenvDb(store, cwd);
+  return store;
+}
+function refuseDotenvDb(store, base) {
+  const files = new Set;
+  if (store !== undefined)
+    files.add(join9(store, ".env"));
+  for (let dir = resolve8(base);; dir = dirname5(dir)) {
+    files.add(join9(dir, ".beads", ".env"));
+    if (dirname5(dir) === dir)
+      break;
+  }
+  for (const file of files) {
+    if (!existsSync6(file))
+      continue;
+    let text;
+    try {
+      text = Buffer.from(readFileSync6(file).filter((byte) => byte !== 0)).toString("latin1");
+    } catch {
+      text = "BD_DB";
+    }
+    if (/BD_DB|BEADS_DB/.test(text)) {
+      throw new StoreUnresolvedError(`${file} mentions BD_DB or BEADS_DB (or cannot be read), so the store of this write is not certain; name the store as \`BEADS_DIR=<store> bd ...\`, and do not work around this refusal with a wrapper, \`eval\` or another tool`);
+    }
+  }
 }
 function absolute(path, cwd) {
   return isAbsolute8(path) ? path : resolve8(cwd, path);
@@ -3084,12 +3196,15 @@ function canonicalStore(store) {
   return store === undefined ? undefined : canonicalPath(store);
 }
 function embedded(store) {
+  let unknown = false;
   for (const file of ["metadata.json", "config.yaml"]) {
     const read = readBounded(join9(store, file));
     if (read.kind === "unreadable" || read.kind === "text" && read.text !== "")
       return true;
+    if (read.kind === "text")
+      unknown = true;
   }
-  return isDirectory2(join9(store, "embeddeddolt"));
+  return unknown || isDirectory2(join9(store, "embeddeddolt")) || hasProjectFiles(store);
 }
 function embeddedStoreFor(cwd, env = process.env) {
   const store = storeFor([], cwd, env);
@@ -3429,7 +3544,14 @@ function renewLease(lock, owner, token) {
   } catch {}
 }
 async function withEmbeddedWriteLock(cwd, owner, write, env = process.env, deadline, signal) {
-  const store = embeddedStoreFor(cwd, env);
+  let store;
+  try {
+    store = embeddedStoreFor(cwd, env);
+  } catch (error) {
+    if (error instanceof StoreUnresolvedError)
+      return { kind: "failed", reason: `the Beads write lock cannot establish the store: ${error.message}` };
+    throw error;
+  }
   if (store === undefined)
     return { kind: "done", value: await write() };
   const waitMs = deadline === undefined ? WAIT_MS : Math.max(0, deadline - Date.now());

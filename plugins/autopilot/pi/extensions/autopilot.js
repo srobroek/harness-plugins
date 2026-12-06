@@ -458,8 +458,15 @@ function ledgerEnv(ledger) {
 
 // lib/src/beads-store.ts
 import { spawnSync } from "child_process";
-import { lstatSync as lstatSync3, realpathSync as realpathSync2, statSync as statSync2 } from "fs";
+import { lstatSync as lstatSync3, readdirSync, realpathSync as realpathSync2, statSync as statSync2 } from "fs";
 import { basename, dirname, isAbsolute as isAbsolute2, resolve as resolve2 } from "path";
+
+class StoreUnresolvedError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "StoreUnresolvedError";
+  }
+}
 function repoIdentity(cwd) {
   if (cwd.includes("\x00"))
     return;
@@ -504,34 +511,101 @@ function repositoryState(cwd) {
     current = parent;
   }
 }
-function sessionPinCandidates(cwd) {
+function hasProjectFiles(store) {
+  if (isFile(resolve2(store, "metadata.json")) || isFile(resolve2(store, "config.yaml")))
+    return true;
+  if (isDir(resolve2(store, "dolt")) || isDir(resolve2(store, "embeddeddolt")))
+    return true;
+  try {
+    return readdirSync(store).some((name) => name.endsWith(".db") && !name.includes(".backup") && name !== "vc.db");
+  } catch {
+    return false;
+  }
+}
+function isFile(path) {
+  try {
+    return statSync2(path).isFile();
+  } catch {
+    return false;
+  }
+}
+var BD_WHERE_TIMEOUT_MS = 5000;
+var bdWhere = (cwd, env, selectors = []) => {
+  const clean = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined && key !== "BEADS_DIR" && key !== "BEADS_DB")
+      clean[key] = value;
+  }
+  if (clean.PATH === undefined && process.env.PATH !== undefined)
+    clean.PATH = process.env.PATH;
+  const result = spawnSync("bd", [...selectors, "where", "--json"], {
+    cwd,
+    env: clean,
+    encoding: "utf8",
+    timeout: BD_WHERE_TIMEOUT_MS,
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  if (result.error)
+    throw new StoreUnresolvedError(`bd where could not run in ${cwd}: ${result.error.message}`);
+  if (result.signal !== null)
+    throw new StoreUnresolvedError(`bd where failed in ${cwd} (${result.signal})`);
+  let parsed;
+  try {
+    parsed = JSON.parse(String(result.stdout ?? ""));
+  } catch {
+    throw new StoreUnresolvedError(`bd where ${result.status === 0 ? "printed output that is not JSON" : `exited ${result.status}`} in ${cwd}`);
+  }
+  if (typeof parsed !== "object" || parsed === null)
+    throw new StoreUnresolvedError(`bd where printed unexpected JSON in ${cwd}`);
+  if (parsed.error === "no_beads_directory")
+    return;
+  if (result.status !== 0)
+    throw new StoreUnresolvedError(`bd where failed in ${cwd} (exit ${result.status})`);
+  const answer = parsed;
+  if (typeof answer.path !== "string" || answer.path === "") {
+    throw new StoreUnresolvedError(`bd where gave no store path in ${cwd}`);
+  }
+  return answer.path;
+};
+var storeResolver = bdWhere;
+function sessionPinFor(cwd, env = process.env) {
+  try {
+    return strictSessionPinFor(cwd, env);
+  } catch (error) {
+    if (error instanceof StoreUnresolvedError)
+      return;
+    throw error;
+  }
+}
+function strictSessionPinFor(cwd, env = process.env, resolver = storeResolver, selectors = []) {
   const local = resolve2(cwd, ".beads");
   const common = repoIdentity(cwd);
   if (common === undefined)
-    return [];
+    return;
+  const found = selectors.length === 0 ? resolver(cwd, env) : resolver(cwd, env, selectors);
+  if (found !== undefined)
+    return found;
   if (common !== cwd && common.endsWith("/.git")) {
     const primaryRoot = resolve2(common, "..");
     try {
-      if (realpathSync2(cwd) === primaryRoot)
-        return [local];
+      if (realpathSync2(cwd) === primaryRoot && isDir(local))
+        return local;
     } catch {
-      return [];
+      return;
     }
-    return [resolve2(primaryRoot, ".beads"), local];
+    const primary = resolve2(primaryRoot, ".beads");
+    if (isDir(primary))
+      return primary;
   }
-  return [local];
-}
-function existingStore(candidates) {
-  return candidates.find(isDirectory);
-}
-function sessionPinFor(cwd) {
-  return existingStore(sessionPinCandidates(cwd));
+  if (isDir(local))
+    return local;
+  return;
 }
 function storeFromBeadsDb(value, cwd) {
   const path = resolve2(cwd, value);
   return basename(path) === ".beads" ? path : dirname(path);
 }
-function ambientStore(cwd, env, walkUp = sessionPinFor) {
+function ambientStore(cwd, env, walkUp = (dir) => sessionPinFor(dir, env)) {
   const dir = env.BEADS_DIR;
   if (dir !== undefined && dir !== "")
     return resolve2(cwd, dir);
@@ -540,6 +614,13 @@ function ambientStore(cwd, env, walkUp = sessionPinFor) {
     return found;
   const db = env.BEADS_DB;
   return db !== undefined && db !== "" ? storeFromBeadsDb(db, cwd) : undefined;
+}
+function isDir(path) {
+  try {
+    return statSync2(path).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 // lib/src/bd-embedded-write-lock.ts
@@ -635,9 +716,40 @@ function selectedStoreFor(globals, cwd, env) {
       return;
     return isDirectory(target) ? target : join2(target, "..");
   }
-  if (directory !== undefined)
-    return sessionPinFor(base);
-  return ambientStore(cwd, env);
+  if ((env.BD_DB ?? "") !== "" && (directory !== undefined || (env.BEADS_DIR ?? "") === "")) {
+    throw new StoreUnresolvedError("the environment sets `BD_DB`, and bd where follows it while a write may use the ambient store; name the store as `BEADS_DIR=<store> bd ...` (or `bd --db <store> ...`), and do not work around this refusal with a wrapper, `eval` or another tool");
+  }
+  if (directory !== undefined) {
+    const store = strictSessionPinFor(base, env, undefined, ["-C", base]);
+    refuseDotenvDb(store, base);
+    return store;
+  }
+  const store = ambientStore(cwd, env, (dir) => strictSessionPinFor(dir, env));
+  refuseDotenvDb(store, cwd);
+  return store;
+}
+function refuseDotenvDb(store, base) {
+  const files = new Set;
+  if (store !== undefined)
+    files.add(join2(store, ".env"));
+  for (let dir = resolve3(base);; dir = dirname2(dir)) {
+    files.add(join2(dir, ".beads", ".env"));
+    if (dirname2(dir) === dir)
+      break;
+  }
+  for (const file of files) {
+    if (!existsSync(file))
+      continue;
+    let text;
+    try {
+      text = Buffer.from(readFileSync(file).filter((byte) => byte !== 0)).toString("latin1");
+    } catch {
+      text = "BD_DB";
+    }
+    if (/BD_DB|BEADS_DB/.test(text)) {
+      throw new StoreUnresolvedError(`${file} mentions BD_DB or BEADS_DB (or cannot be read), so the store of this write is not certain; name the store as \`BEADS_DIR=<store> bd ...\`, and do not work around this refusal with a wrapper, \`eval\` or another tool`);
+    }
+  }
 }
 function absolute(path, cwd) {
   return isAbsolute3(path) ? path : resolve3(cwd, path);
@@ -646,12 +758,15 @@ function canonicalStore(store) {
   return store === undefined ? undefined : canonicalPath(store);
 }
 function embedded(store) {
+  let unknown = false;
   for (const file of ["metadata.json", "config.yaml"]) {
     const read = readBounded(join2(store, file));
     if (read.kind === "unreadable" || read.kind === "text" && read.text !== "")
       return true;
+    if (read.kind === "text")
+      unknown = true;
   }
-  return isDirectory(join2(store, "embeddeddolt"));
+  return unknown || isDirectory(join2(store, "embeddeddolt")) || hasProjectFiles(store);
 }
 function embeddedStoreFor(cwd, env = process.env) {
   const store = storeFor([], cwd, env);
@@ -991,7 +1106,14 @@ function renewLease(lock, owner, token) {
   } catch {}
 }
 async function withEmbeddedWriteLock(cwd, owner, write, env = process.env, deadline, signal) {
-  const store = embeddedStoreFor(cwd, env);
+  let store;
+  try {
+    store = embeddedStoreFor(cwd, env);
+  } catch (error) {
+    if (error instanceof StoreUnresolvedError)
+      return { kind: "failed", reason: `the Beads write lock cannot establish the store: ${error.message}` };
+    throw error;
+  }
   if (store === undefined)
     return { kind: "done", value: await write() };
   const waitMs = deadline === undefined ? WAIT_MS : Math.max(0, deadline - Date.now());
@@ -2409,7 +2531,7 @@ function releaseClaims(root, names) {
 
 // plugins/autopilot/shared/review-export.ts
 import { createHash, randomUUID as randomUUID3 } from "crypto";
-import { lstatSync as lstatSync4, mkdirSync as mkdirSync2, readdirSync, renameSync, rmSync as rmSync2, writeFileSync } from "fs";
+import { lstatSync as lstatSync4, mkdirSync as mkdirSync2, readdirSync as readdirSync2, renameSync, rmSync as rmSync2, writeFileSync } from "fs";
 import { basename as basename3, dirname as dirname4, join as join5, sep } from "path";
 var REVIEW_DIR = "review";
 var MANIFEST = "manifest.json";
@@ -2681,7 +2803,7 @@ function verifyExport(dir, recordedHash) {
   }
   const listed = new Map(manifest.files.map((file) => [file.path, file]));
   const top = new Set([MANIFEST, "round.diff", "diffstat.txt", "files"]);
-  for (const name of readdirSync(dir))
+  for (const name of readdirSync2(dir))
     if (!top.has(name))
       return refuse(`unexpected entry ${name}`);
   for (const name of top)
@@ -2700,7 +2822,7 @@ function verifyExport(dir, recordedHash) {
     return refuse("files is not a plain directory");
   const found = new Set;
   const walk = (absolute, relative) => {
-    for (const name of readdirSync(absolute)) {
+    for (const name of readdirSync2(absolute)) {
       const path = relative === "" ? name : `${relative}/${name}`;
       const stat = lstatSync4(join5(absolute, name));
       if (stat.isSymbolicLink())
@@ -2931,7 +3053,7 @@ import {
   linkSync as linkSync2,
   mkdirSync as mkdirSync3,
   openSync as openSync6,
-  readdirSync as readdirSync2,
+  readdirSync as readdirSync3,
   readFileSync as readFileSync2,
   readlinkSync,
   readSync as readSync3,
@@ -3146,7 +3268,7 @@ class RunDir {
   generations() {
     let names;
     try {
-      names = readdirSync2(this.path);
+      names = readdirSync3(this.path);
     } catch (error) {
       if (missing(error))
         return [];
@@ -5027,7 +5149,7 @@ var EXPORT_REVIEW_INPUT = {
 
 // plugins/autopilot/pi-src/storage.ts
 import { randomUUID as randomUUID6 } from "crypto";
-import { mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync3, renameSync as renameSync3, rmSync as rmSync4, writeFileSync as writeFileSync3 } from "fs";
+import { mkdirSync as mkdirSync4, readdirSync as readdirSync4, readFileSync as readFileSync3, renameSync as renameSync3, rmSync as rmSync4, writeFileSync as writeFileSync3 } from "fs";
 import { homedir } from "os";
 import { join as join8 } from "path";
 var SUFFIX = ".json";
@@ -5087,7 +5209,7 @@ function fileStorage(dir) {
     scan: async ({ prefix, limit, after }) => {
       let names;
       try {
-        names = readdirSync3(dir);
+        names = readdirSync4(dir);
       } catch (error) {
         if (missing2(error))
           return { entries: [] };
