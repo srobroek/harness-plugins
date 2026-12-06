@@ -1,3 +1,9 @@
+## worktrunk [1.0.4](https://github.com/srobroek/harness-plugins/compare/worktrunk--v1.0.3...worktrunk--v1.0.4) (2026-12-06)
+
+### Bug Fixes
+
+* **worktrunk:** preflight parity for U+0085 and reversed bracket ranges ([43b6dc7](https://github.com/srobroek/harness-plugins/commit/43b6dc723e27a9deaf0da73dea3c4268b28c0ac6))
+
 ## worktrunk [1.0.3](https://github.com/srobroek/harness-plugins/compare/worktrunk--v1.0.2...worktrunk--v1.0.3) (2026-12-06)
 
 ### Bug Fixes
