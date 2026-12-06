@@ -26,7 +26,8 @@
 import * as fs from "node:fs"
 import { devNull, tmpdir } from "node:os"
 import { join } from "node:path"
-import { isBeadsEnvKey } from "@srobroek/opencode-lib/testing"
+import { setDefaultStoreResolverForTests } from "@srobroek/opencode-lib/beads-store"
+import { isBeadsEnvKey, nearestBeadsStore } from "@srobroek/opencode-lib/testing"
 import { type OnLoadArgs, type OnLoadResult, plugin } from "bun"
 
 // Delivery: the receipts root holds the running reports of every OpenCode server on the machine. A test
@@ -42,6 +43,9 @@ process.env.GIT_CONFIG_NOSYSTEM = "1"
 for (const key of Object.keys(process.env)) if (isBeadsEnvKey(key)) delete process.env[key]
 // Beads actors name the machine (`actorHost`): a fixed label keeps expected actors the same on every machine.
 process.env.BEADS_NODE_ID = "testhost"
+// Beads store lookup: production asks `bd where`. CI has no bd and a test must not run the developer's,
+// so every test resolves stores with the same stand-in; a test that needs another sets its own.
+setDefaultStoreResolverForTests(nearestBeadsStore)
 
 // Ratchet: no test may reach the person's live Plannotator Inbox. The plugin's default Inbox runner refuses to spawn
 // `plannotator` while this is set (plugins/ratchet/pi-src/approvals-inbox.ts); a test that wants an Inbox injects a fake.

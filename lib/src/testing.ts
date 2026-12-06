@@ -15,10 +15,28 @@
  * ```
  */
 
-import { mkdtempSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { existsSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
 import type { Context } from "@opencode/plugin/promise/plugin"
+import type { StoreResolver } from "./beads-store.ts"
 import { insideDirectory } from "./session-lanes.ts"
+
+/**
+ * A stand-in for `bd where`: the nearest `.beads` walking up from the cwd, or from the write's `-C`
+ * directory, as bd does. The test preload makes it every test's default store resolver, so no test
+ * runs the real `bd`.
+ */
+export const nearestBeadsStore: StoreResolver = (cwd, _env, selectors = []) => {
+  const c = selectors.indexOf("-C")
+  let dir = resolve(cwd, c >= 0 ? (selectors[c + 1] ?? ".") : ".")
+  for (;;) {
+    const candidate = join(dir, ".beads")
+    if (existsSync(candidate)) return realpathSync(candidate)
+    const parent = dirname(dir)
+    if (parent === dir) return undefined
+    dir = parent
+  }
+}
 
 type Callback = (input: never) => Promise<void> | void
 type Registration = { dispose: () => Promise<void> }
