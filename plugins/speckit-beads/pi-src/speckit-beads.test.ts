@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent"
+import { MODE_REGISTER_EVENT } from "@srobroek/opencode-lib/pi-mode-registry"
 import { piAgentDir, withPiAgentDir } from "@srobroek/opencode-lib/testing"
 import { setSpawnForTests } from "../opencode/src/setup.ts"
 import { ANALYZE_NOTE, IMPLEMENT_REDIRECT, IMPLEMENT_ROUTE } from "../opencode/src/skills.ts"
@@ -26,11 +27,13 @@ function load(options: Record<string, unknown> = {}, deps: Partial<SpeckitPiDeps
   const tools = new Map<string, ToolDefinition>()
   const probes: string[] = []
   const messages: unknown[] = []
+  const emitted: { event: string; data: unknown }[] = []
   const pi = {
     on: (name: string, handler: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
     registerTool: (tool: ToolDefinition) => tools.set(tool.name, tool),
     registerCommand: () => undefined,
     sendMessage: (message: unknown, options: unknown) => messages.push({ message, options }),
+    events: { on: () => undefined, emit: (event: string, data: unknown) => emitted.push({ event, data }) },
   } as unknown as ExtensionAPI
   setupSpeckitPi(pi, {
     settingsPath,
@@ -65,7 +68,7 @@ function load(options: Record<string, unknown> = {}, deps: Partial<SpeckitPiDeps
       content: { text: string }[]
       details: Record<string, unknown>
     }>
-  return { handlers, tools, probes, notices, messages, emit, execute, settingsPath, ui, confirms }
+  return { handlers, tools, probes, notices, messages, emitted, emit, execute, settingsPath, ui, confirms }
 }
 
 const agentStart = () => ({ type: "before_agent_start", messageType: "user", prompt: "x", systemPromptOptions: { sections: {} as Record<string, string> } })
@@ -344,6 +347,13 @@ describe("registration", () => {
     expect([...tools.keys()].sort()).toEqual(["speckit_commit", "speckit_setup", "speckit_start", "speckit_watch"])
     expect([...handlers.keys()].sort()).toEqual(["agent_settled", "before_agent_start", "input", "message_start", "session_shutdown", "session_start", "tool_call", "tool_result"])
     expect(tools.get("speckit_setup")?.promptSnippet).toStartWith("Resumable SpecKit bootstrap")
+  })
+
+  test("offers the spec mode to the modes extension", () => {
+    const { emitted } = load()
+    const offer = emitted.find((entry) => entry.event === MODE_REGISTER_EVENT)?.data as { id: string; role: string } | undefined
+    expect(offer?.id).toBe("spec")
+    expect(offer?.role).toContain("ask the user directly")
   })
 
   test("tasksGuard false drops the guard, and a speckit-beads key that is not an object warns", async () => {

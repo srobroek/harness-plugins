@@ -265,8 +265,26 @@ guard and the workflow section even where the parent session does not load the p
 - Questions go to the user through `contact_supervisor`. It ends with a report for its
   supervisor.
 
-pi has no per-path edit or shell rules, so the boundary above is an instruction there.
-Only the tasks.md guard enforces part of it.
+pi has no per-path edit or shell rules, so for this subagent the boundary above is an
+instruction. Only the tasks.md guard enforces part of it.
+
+#### Spec mode on pi
+
+With `@srobroek/pi-agent-modes` installed, this package also offers `spec` as a main-session
+mode: `/mode spec`, or `Ctrl+Alt+M` (Ctrl+Option+M), where it comes after `concept` in the
+cycle. The mode appears only in sessions that load this package. The modes extension
+enforces its rules on every tool call:
+
+- Edits under `specs/` and `.specify/` run. Any other edit asks you first.
+- The shell allowlist and the branch and switch denials above apply. Any other command asks
+  you first. The guard refuses `git push` and `rm -rf`.
+- The tools are pi's file tools, bash, `subagent` and the three `speckit_*` tools.
+- The helpers are the subagent's.
+- The role is this agent's prompt. A note tells it to ask you directly instead of through
+  `contact_supervisor`.
+
+`/mode off` restores your tools. The mode guards only the main session. A `spec` subagent
+keeps the instruction-only boundary.
 
 ### Subagents
 

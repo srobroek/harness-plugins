@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent"
 import { repositoryRoot } from "@srobroek/opencode-lib/external-directories"
+import { offerPiMode } from "@srobroek/opencode-lib/pi-mode-registry"
 import { loadPiPluginSettings, PI_SETTINGS_FILE } from "@srobroek/opencode-lib/pi-settings"
 import { type TSchema, Type } from "typebox"
 import WORKFLOW from "../opencode/instructions/speckit-workflow.md" with { type: "text" }
@@ -50,6 +51,7 @@ import {
   toolPath,
   WORKFLOW_SECTION,
 } from "./routes.ts"
+import { specMode } from "./spec-mode.ts"
 
 const READY_TYPE = "speckit-ready"
 /** How long an undelivered wake stalls ready alerts before the user is told. */
@@ -85,6 +87,8 @@ function notify(ctx: ExtensionContext, message: string): void {
 }
 
 export function setupSpeckitPi(pi: ExtensionAPI, deps: SpeckitPiDeps = {}): void {
+  // `/mode spec` and the modes cycle shortcut, enforced by the modes extension when it is installed.
+  offerPiMode(pi.events, specMode())
   const settingsPath = deps.settingsPath ?? join(getAgentDir(), PI_SETTINGS_FILE)
   const loaded = loadPiPluginSettings(settingsPath, "speckit-beads", "the defaults apply")
   const options = parseOptions(loaded.options, PI_INTEGRATION)
