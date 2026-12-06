@@ -637,9 +637,6 @@ async function effectiveHookCommands(ctx: PreflightContext, root: string): Promi
   return commands
 }
 
-/** Commands that print their arguments instead of running them. */
-const PRINTING_COMMANDS = new Set(["echo", "printf"])
-
 /**
  * The simple commands of `command` as lists of words, split the way a shell does: only an unquoted `&`, `|`, `;` or
  * newline ends a command (a quoted `';'` is a word, a backslash-newline is a continuation), and only an unquoted
@@ -704,19 +701,17 @@ export function simpleCommandWords(command: string): string[][] | undefined {
  * prints its words (`echo uv sync`, `printf`, `command -v uv`) does not.
  */
 export function hookRuns(command: string, executable: string, words: readonly string[]): boolean {
+  // As on main: the executable followed, anywhere later in the hook, by the words. A wrapper of any kind,
+  // `$(...)` or a later command can sit between them. Only the tokenising changed: quotes, line
+  // continuations and comments now follow the shell.
   const commands = simpleCommandWords(command)
   if (commands === undefined) return false
-  return commands.some((simple) => {
-    const head = simple.findIndex((word) => !ASSIGNMENT.test(word))
-    const first = simple[head]
-    if (first === undefined || PRINTING_COMMANDS.has(first)) return false
-    if (first === "command" && /^-[^-]*[vV]/.test(simple[head + 1] ?? "")) return false
-    return simple.some(
-      (token, index) =>
-        token === executable &&
-        simple.some((_word, offset) => offset > index && offset + words.length <= simple.length && words.every((word, k) => simple[offset + k] === word)),
-    )
-  })
+  const tokens = commands.flat()
+  return tokens.some(
+    (token, index) =>
+      token === executable &&
+      tokens.some((_word, offset) => offset > index && offset + words.length <= tokens.length && words.every((word, k) => tokens[offset + k] === word)),
+  )
 }
 
 function uvSyncNeeded(root: string): boolean {

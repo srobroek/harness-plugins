@@ -2521,7 +2521,6 @@ async function effectiveHookCommands(ctx, root) {
   }
   return commands;
 }
-var PRINTING_COMMANDS = new Set(["echo", "printf"]);
 function simpleCommandWords(command) {
   const commands = [[]];
   let word = "";
@@ -2592,15 +2591,8 @@ function hookRuns(command, executable, words) {
   const commands = simpleCommandWords(command);
   if (commands === undefined)
     return false;
-  return commands.some((simple) => {
-    const head = simple.findIndex((word) => !ASSIGNMENT2.test(word));
-    const first = simple[head];
-    if (first === undefined || PRINTING_COMMANDS.has(first))
-      return false;
-    if (first === "command" && /^-[^-]*[vV]/.test(simple[head + 1] ?? ""))
-      return false;
-    return simple.some((token, index) => token === executable && simple.some((_word, offset) => offset > index && offset + words.length <= simple.length && words.every((word, k) => simple[offset + k] === word)));
-  });
+  const tokens = commands.flat();
+  return tokens.some((token, index) => token === executable && tokens.some((_word, offset) => offset > index && offset + words.length <= tokens.length && words.every((word, k) => tokens[offset + k] === word)));
 }
 function uvSyncNeeded(root) {
   if (!isFile(join(root, "pyproject.toml")))

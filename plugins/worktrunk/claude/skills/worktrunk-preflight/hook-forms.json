@@ -126,7 +126,7 @@
   "words": [
    "sync"
   ],
-  "expected": false
+  "expected": true
  },
  {
   "command": "printf '%s' uv sync",
@@ -134,7 +134,7 @@
   "words": [
    "sync"
   ],
-  "expected": false
+  "expected": true
  },
  {
   "command": "command -v uv && echo sync",
@@ -142,7 +142,7 @@
   "words": [
    "sync"
   ],
-  "expected": false
+  "expected": true
  },
  {
   "command": "echo uv; true sync",
@@ -150,7 +150,7 @@
   "words": [
    "sync"
   ],
-  "expected": false
+  "expected": true
  },
  {
   "command": "echo 'a;b' uv sync",
@@ -158,7 +158,7 @@
   "words": [
    "sync"
   ],
-  "expected": false
+  "expected": true
  },
  {
   "command": "# uv sync",

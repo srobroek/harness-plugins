@@ -583,8 +583,6 @@ def effective_hook_commands(ctx: Context, root: Path) -> dict[str, list[str]]:
     return commands
 
 
-# Commands that print their arguments instead of running them.
-PRINTING_COMMANDS = {"echo", "printf"}
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
@@ -661,23 +659,19 @@ def simple_commands(command: str) -> list[list[str]] | None:
 
 
 def hook_runs(command: str, executable: str, words: tuple[str, ...]) -> bool:
+    # As on main: the executable followed, anywhere later in the hook, by the words. A wrapper of any kind,
+    # `$(...)` or a later command can sit between them. Only the tokenising changed: quotes, line
+    # continuations and comments now follow the shell.
     simple = simple_commands(command)
     if simple is None:
         return False
-    for command_words in simple:
-        # Any wrapper counts (`env -u X`, `command`, `mise exec --`, the copy wrapper), as before; a command
-        # that only prints its words (`echo uv sync`, `printf`, `command -v uv`) does not.
-        head = next((i for i, word in enumerate(command_words) if not ASSIGNMENT.match(word)), None)
-        if head is None or command_words[head] in PRINTING_COMMANDS:
+    tokens = [word for command_words in simple for word in command_words]
+    for index, token in enumerate(tokens):
+        if token != executable:
             continue
-        if command_words[head] == "command" and re.match(r"^-[^-]*[vV]", command_words[head + 1] if head + 1 < len(command_words) else ""):
-            continue
-        for index, token in enumerate(command_words):
-            if token != executable:
-                continue
-            for offset in range(index + 1, len(command_words) - len(words) + 1):
-                if tuple(command_words[offset : offset + len(words)]) == words:
-                    return True
+        for offset in range(index + 1, len(tokens) - len(words) + 1):
+            if tuple(tokens[offset : offset + len(words)]) == words:
+                return True
     return False
 
 
