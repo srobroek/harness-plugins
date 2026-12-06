@@ -789,7 +789,9 @@ def _next_section_offset(text: str) -> int | None:
     """Offset of the first table header line in `text` outside any multiline string."""
     offset = 0
     delimiter = ""
-    for line in text.splitlines(keepends=True):
+    # TOML breaks lines only at LF (a CR must be part of CRLF); `splitlines` also splits on U+0085 and others.
+    for line in text.split("\n"):
+        line = line + "\n" if offset + len(line) < len(text) else line
         if not delimiter and SECTION_HEADER.match(line.rstrip("\r\n")):
             return offset
         delimiter = _scan_line(line, delimiter)

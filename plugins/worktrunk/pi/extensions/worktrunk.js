@@ -2359,6 +2359,45 @@ function projectMergeValues(path, projectId) {
   }
   return out;
 }
+function translateBracketSet(body) {
+  let stuff;
+  if (!body.includes("-"))
+    stuff = body.replaceAll("\\", "\\\\");
+  else {
+    const chunks = [];
+    let start = 0;
+    let k = body.startsWith("!") ? 2 : 1;
+    while (true) {
+      k = body.indexOf("-", k);
+      if (k < 0)
+        break;
+      chunks.push(body.slice(start, k));
+      start = k + 1;
+      k += 3;
+    }
+    const last = body.slice(start);
+    if (last)
+      chunks.push(last);
+    else
+      chunks[chunks.length - 1] += "-";
+    for (let n = chunks.length - 1;n > 0; n--) {
+      const previous = chunks[n - 1];
+      const current = chunks[n];
+      if (previous.slice(-1) > current.slice(0, 1)) {
+        chunks[n - 1] = previous.slice(0, -1) + current.slice(1);
+        chunks.splice(n, 1);
+      }
+    }
+    stuff = chunks.map((chunk) => chunk.replaceAll("\\", "\\\\").replaceAll("-", "\\-")).join("-");
+  }
+  if (stuff === "")
+    return "(?!)";
+  const negated = stuff.startsWith("!");
+  let set = (negated ? stuff.slice(1) : stuff).replaceAll("]", "\\]");
+  if (!negated && (set.startsWith("^") || set.startsWith("[")))
+    set = `\\${set}`;
+  return negated ? `[^${set}]` : `[${set}]`;
+}
 function fnmatchCase(name, pattern) {
   let source = "";
   for (let i = 0;i < pattern.length; i++) {
@@ -2378,12 +2417,7 @@ function fnmatchCase(name, pattern) {
       if (j >= pattern.length)
         source += "\\[";
       else {
-        let set = pattern.slice(i + 1, j).replaceAll("\\", "\\\\");
-        if (set.startsWith("!"))
-          set = `^${set.slice(1)}`;
-        else if (set.startsWith("^"))
-          set = `\\${set}`;
-        source += `[${set}]`;
+        source += translateBracketSet(pattern.slice(i + 1, j));
         i = j;
       }
     } else

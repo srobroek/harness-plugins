@@ -1,0 +1,19 @@
+{
+  "includeCovers": [
+    {"pattern": "[z-an]ode_modules/", "dependency": "node_modules", "expected": true},
+    {"pattern": "[z-a]ode_modules/", "dependency": "node_modules", "expected": false},
+    {"pattern": "[a-z]ode_modules", "dependency": "node_modules", "expected": true},
+    {"pattern": "[!z-a]ode_modules", "dependency": "node_modules", "expected": true},
+    {"pattern": "[b-a]", "dependency": "node_modules", "expected": false},
+    {"pattern": "[a-]ode_modules", "dependency": ".venv", "expected": false},
+    {"pattern": "[]x|z-a|]ode_modules", "dependency": "node_modules", "expected": false},
+    {"pattern": "[]n]ode_modules", "dependency": "node_modules", "expected": true},
+    {"pattern": "[!]x]ode_modules", "dependency": "node_modules", "expected": true},
+    {"pattern": "[]]ode_modules", "dependency": "node_modules", "expected": false},
+    {"pattern": "[^n]ode_modules", "dependency": "node_modules", "expected": true}
+  ],
+  "applyOriginals": [
+    "[post-start]\nlint = \"make lint\" # note \u0085\n[other]\nx = 1\n",
+    "[post-start]\nlint = \"make lint\" # note \u2028 [not a header]\n\n[other]\nx = 1\n"
+  ]
+}

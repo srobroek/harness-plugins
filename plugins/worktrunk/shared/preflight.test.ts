@@ -309,6 +309,29 @@ describe("worktrunk preflight", () => {
     for (const form of forms) expect([form.command, hookRuns(form.command, form.executable, form.words)]).toEqual([form.command, form.expected])
   })
 
+  test("include and apply parity cases agree with the shared parity-cases.json", async () => {
+    const cases = JSON.parse(
+      readFileSync(join(import.meta.dir, "../common/skills/worktrunk-preflight/parity-cases.json"), "utf8"),
+    ) as {
+      includeCovers: { pattern: string; dependency: string; expected: boolean }[]
+      applyOriginals: string[]
+    }
+    for (const c of cases.includeCovers)
+      expect([c.pattern, includeCoversDependency(c.pattern, c.dependency)]).toEqual([c.pattern, c.expected])
+    for (const original of cases.applyOriginals) {
+      const root = scratch()
+      writeFileSync(join(root, "pyproject.toml"), "[tool.uv]\n")
+      mkdirSync(join(root, ".config"))
+      const config = join(root, ".config", "wt.toml")
+      writeFileSync(config, original)
+      const report = await runPreflight({ only: ["provisioning-hook"], apply: true }, new FakeContext(root, { ignored: [] }))
+      expect(report.checks[0]?.status).toBe("pass")
+      const text = readFileSync(config, "utf8")
+      expect(text.indexOf("deps")).toBeGreaterThan(text.indexOf("[post-start]"))
+      expect(text.indexOf("deps")).toBeLessThan(text.indexOf("[other]") === -1 ? Infinity : text.indexOf("[other]"))
+    }
+  })
+
   test("apply leaves a config with an env-prefixed uv sync hook unchanged", async () => {
     const root = scratch()
     writeFileSync(join(root, "pyproject.toml"), '[project]\nname = "example"\n')

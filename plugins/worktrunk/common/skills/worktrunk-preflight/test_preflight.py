@@ -372,6 +372,21 @@ class PreflightRegressionTests(unittest.TestCase):
                     preflight.hook_runs(form["command"], form["executable"], tuple(form["words"])), form["expected"]
                 )
 
+    def test_parity_cases_include_covers(self) -> None:
+        cases = json.loads(Path(__file__).with_name("parity-cases.json").read_text(encoding="utf-8"))
+        for case in cases["includeCovers"]:
+            with self.subTest(pattern=case["pattern"]):
+                self.assertIs(preflight.include_covers_dependency(case["pattern"], case["dependency"]), case["expected"])
+
+    def test_parity_cases_apply_scans_only_lf_boundaries(self) -> None:
+        cases = json.loads(Path(__file__).with_name("parity-cases.json").read_text(encoding="utf-8"))
+        for original in cases["applyOriginals"]:
+            with self.subTest(original=original):
+                status, text = self._apply(original, pyproject=True)
+                self.assertEqual(status, "pass")
+                parsed = tomllib.loads(text)
+                self.assertIn("deps", parsed["post-start"])
+
     def test_apply_leaves_env_prefixed_uv_sync_hook_unchanged(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
