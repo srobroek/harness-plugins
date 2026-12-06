@@ -141,11 +141,29 @@ const firstWord = (item: SimpleCommand): string | undefined => item.words[0] && 
 export function wholeFileReads(command: string, cwd: string, depth = 0): string[] {
   if (depth > 32) return []
   const found: string[] = []
+  // Reads inside substitutions: a pipe or redirect on a group does not hide them.
+  const substituted: string[] = []
   let dir: string | null = cwd
   const scopes: Scope[] = []
   const scan = scanShell(command, { executableSubstitutionsOnly: true })
-  for (const source of scan.substitutions) found.push(...wholeFileReads(source, dir ?? cwd, depth + 1))
   const { items } = scan
+  // Every substitution is checked at the start directory, as before; one whose containing command runs after a
+  // `cd` is also checked at that tracked directory. Both, because a `cd` in the background, in a pipeline, on a
+  // failing branch or in a group whose redirect expands first leaves the substitution in the start directory.
+  const add = (paths: readonly string[]): void => {
+    for (const path of paths) substituted.push(path)
+  }
+  for (const source of scan.substitutions) add(wholeFileReads(source, cwd, depth + 1))
+  const attach = (item: SimpleCommand): void => {
+    // The tracked-directory check doubles the work per nesting level, so it is bounded; the start-directory
+    // check above keeps the existing depth limit.
+    if (dir === null || dir === cwd || depth >= 3) return
+    for (const word of [...item.words, ...item.redirects]) {
+      if (!word.expands) continue
+      for (const source of scanShell(command.slice(word.start, word.end), { executableSubstitutionsOnly: true }).substitutions)
+        add(wholeFileReads(source, dir, depth + 1))
+    }
+  }
   const silenced = (item: SimpleCommand | undefined, next: SimpleCommand | ShellOperator | undefined): boolean =>
     (next?.kind === "operator" && PIPES.has(next.operator)) || (item?.redirects.some((redirect) => writesStdout(command, redirect.start)) ?? false)
   for (let index = 0; index < items.length; index++) {
@@ -171,6 +189,7 @@ export function wholeFileReads(command: string, cwd: string, depth = 0): string[
       if (silenced(item, next)) found.length = scope.start
       continue
     }
+    attach(item)
     const words = [...item.words]
     while (words[0] && !words[0].quoted && CONTROL_PREFIXES.has(words[0].value)) words.shift()
     const { argv, directories } = commandWords(words.map((word) => word.value))
@@ -186,7 +205,7 @@ export function wholeFileReads(command: string, cwd: string, depth = 0): string[
     let commandDir = dir
     for (const wrapper of directories) commandDir = literalDirectory(commandDir, wrapper, false)
     const quiet = silenced(item, next)
-    if (!quiet) for (const source of commandScripts(argv, item.hereDocuments)) found.push(...wholeFileReads(source, commandDir ?? cwd, depth + 1))
+    if (!quiet) for (const source of commandScripts(argv, item.hereDocuments)) for (const path of wholeFileReads(source, commandDir ?? cwd, depth + 1)) found.push(path)
     if (!WHOLE_FILE_READERS.has(name) || quiet) continue
     const operands: string[] = []
     for (let at = 1; at < argv.length; at++) {
@@ -206,7 +225,8 @@ export function wholeFileReads(command: string, cwd: string, depth = 0): string[
       }
     }
   }
-  return found
+  for (const path of found) substituted.push(path)
+  return [...new Set(substituted)]
 }
 
 type SessionState = { seen: Set<string> }
