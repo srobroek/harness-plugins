@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { UpdateRequest, UpdateResult } from "./commands.ts"
-import { cloneCheck, decodePlanHex, doctor, gateStep, machineSettingsCheck, type Probe, packagesCheck, parseProbe, readProbe } from "./doctor.ts"
+import { cloneCheck, decodePlanHex, doctor, gateStep, machineSettingsCheck, type Probe, packageDrift, packagesCheck, parseProbe, readProbe } from "./doctor.ts"
 import { pickMachine } from "./pick.ts"
 import { compareVersions, diffPlans, type GatePlan, parseGatePlan } from "./plan.ts"
 import { remoteLeafPreamble } from "./preamble.ts"
@@ -238,20 +238,20 @@ describe("pi list failure", () => {
     run: async () => ok(failedList(probeText()).replace("builder", "home").replace("id-builder", "id-home")),
   })
 
-  test("a failed home pi list fails the parity check but does not run the updater when versions and plans match", async () => {
+  test("a failed home pi list warns on the parity check but does not run the updater when versions and plans match", async () => {
     const updates = recorder()
     const remote: Transport = { machine: "builder", run: async () => ok(probeText()) }
     const report = await doctor({ machine: "builder", fix: true }, remote, homeWithFailedList(), { update: updates.update })
     expect(updates.calls).toEqual([])
-    expect(report.checks.find((entry) => entry.name === "packages")?.status).toBe("fail")
+    expect(report.checks.find((entry) => entry.name === "packages")?.status).toBe("warn")
   })
 
-  test("a failed remote pi list with no valid gate plans is not drift: the updater makes zero calls and the check stays failed", async () => {
+  test("a failed remote pi list with no valid gate plans is not drift: the updater makes zero calls and the check warns", async () => {
     const updates = recorder()
     const remote: Transport = { machine: "builder", run: async () => ok(failedList(probeText({ planState: "unavailable" }))) }
     const report = await doctor({ machine: "builder", fix: true }, remote, homeFake({ planState: "unavailable" }), { update: updates.update })
     expect(updates.calls).toEqual([])
-    expect(report.checks.find((entry) => entry.name === "packages")?.status).toBe("fail")
+    expect(report.checks.find((entry) => entry.name === "packages")?.status).toBe("warn")
   })
 
   test("a failed pi list still lets the updater run on real version drift", async () => {
@@ -507,6 +507,16 @@ describe("pickMachine", () => {
     expect(pickMachine(hosts).ranked).toHaveLength(5)
   })
 
+  test("a blank or whitespace-only arch is rejected, not treated as unfiltered", () => {
+    const hosts = [{ machine: "intel", probe: parsed({ arch: "x86_64" }) }]
+    for (const arch of ["", "   ", "\t"]) {
+      const pick = pickMachine(hosts, { arch })
+      expect(pick.ranked).toEqual([])
+      expect(pick.rejected).toEqual([{ machine: "intel", reason: expect.stringContaining("arch must not be blank") }])
+    }
+    expect(pickMachine(hosts, {}).ranked).toHaveLength(1)
+  })
+
   test("equal headroom prefers the host with fewer placed lanes, then the name", () => {
     const tied = pickMachine(
       [
@@ -582,15 +592,22 @@ describe("probe evidence (audit)", () => {
     expect(check.detail).toContain("git status")
   })
 
-  test("a failed pi list is a failed package check, not a skipped one", () => {
+  test("a failed pi list is a warned package check, not a skipped one", () => {
     const failed = parseProbe(withLines("pi_list\tfailed").replace(/pkg\t.*\n/, ""))
     const home = parsed()
     if (failed === undefined) throw new Error("fixture does not parse")
     const check = packagesCheck(home, failed)
-    expect(check.status).toBe("fail")
-    expect(check.detail).toContain("pi list")
+    expect(check.status).toBe("warn")
+    expect(check.detail).toContain("pi list failed")
     const homeFailed = packagesCheck({ ...failed, packages: new Map() }, parsed())
-    expect(homeFailed.status).toBe("fail")
+    expect(homeFailed.status).toBe("warn")
+  })
+
+  test("packageDrift reports nothing when either side's listing failed", () => {
+    const failed = { ...parsed({ version: "9.9.9" }), piListFailed: true, packages: new Map<string, string>() }
+    expect(packageDrift(parsed(), failed)).toEqual([])
+    expect(packageDrift(failed, parsed())).toEqual([])
+    expect(packageDrift(parsed({ version: "1.0.0" }), parsed({ version: "2.0.0" })).length).toBe(1)
   })
 
   test("a successful empty home list stays a skip", () => {
