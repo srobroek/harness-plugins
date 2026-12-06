@@ -468,6 +468,40 @@ function projectMergeValues(path: string, projectId: string | undefined): Record
   return out
 }
 
+/** Mirrors CPython's `fnmatch.translate` for one bracket body: reversed ranges are dropped (`[z-an]` keeps `n`). */
+function translateBracketSet(body: string): string {
+  let stuff: string
+  if (!body.includes("-")) stuff = body.replaceAll("\\", "\\\\")
+  else {
+    const chunks: string[] = []
+    let start = 0
+    let k = body.startsWith("!") ? 2 : 1
+    while (true) {
+      k = body.indexOf("-", k)
+      if (k < 0) break
+      chunks.push(body.slice(start, k))
+      start = k + 1
+      k += 3
+    }
+    const last = body.slice(start)
+    if (last) chunks.push(last)
+    else chunks[chunks.length - 1] += "-"
+    for (let n = chunks.length - 1; n > 0; n--) {
+      const previous = chunks[n - 1] as string
+      const current = chunks[n] as string
+      if (previous.slice(-1) > current.slice(0, 1)) {
+        chunks[n - 1] = previous.slice(0, -1) + current.slice(1)
+        chunks.splice(n, 1)
+      }
+    }
+    stuff = chunks.map((chunk) => chunk.replaceAll("\\", "\\\\").replaceAll("-", "\\-")).join("-")
+  }
+  if (stuff === "") return "(?!)"
+  if (stuff.startsWith("!")) return `[^${stuff.slice(1)}]`
+  if (stuff.startsWith("^") || stuff.startsWith("[")) return `[\\${stuff}]`
+  return `[${stuff}]`
+}
+
 /** Python's `fnmatch.fnmatchcase`: `*` and `?` also match `/`. */
 export function fnmatchCase(name: string, pattern: string): boolean {
   let source = ""
@@ -482,10 +516,7 @@ export function fnmatchCase(name: string, pattern: string): boolean {
       while (j < pattern.length && pattern[j] !== "]") j++
       if (j >= pattern.length) source += "\\["
       else {
-        let set = pattern.slice(i + 1, j).replaceAll("\\", "\\\\")
-        if (set.startsWith("!")) set = `^${set.slice(1)}`
-        else if (set.startsWith("^")) set = `\\${set}`
-        source += `[${set}]`
+        source += translateBracketSet(pattern.slice(i + 1, j))
         i = j
       }
     } else source += char.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")
