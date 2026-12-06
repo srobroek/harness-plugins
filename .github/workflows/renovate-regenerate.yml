@@ -55,6 +55,8 @@ jobs:
       # approving the sha256 of this job's own download; the reviewer reads the vendored diff.
       - name: Re-vendor an impeccable bump
         if: steps.head.outputs.regenerate == 'true'
+        # Explicit bash adds pipefail, so a failed download stops here instead of hashing nothing.
+        shell: bash
         run: |
           version=$(sed -n 's/^export const IMPECCABLE_VERSION = "\([0-9.]*\)"$/\1/p' scripts/vendor-impeccable.ts)
           if [ -z "$version" ]; then echo 'no IMPECCABLE_VERSION in scripts/vendor-impeccable.ts' >&2; exit 1; fi
