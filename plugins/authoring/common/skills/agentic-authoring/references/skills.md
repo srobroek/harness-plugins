@@ -84,5 +84,5 @@ description: <what it does. Use when <the narrowest right trigger>.>
 
 Run `scripts/<x>` to <deterministic job>; it prints <shape>. <What to do with the result.>
 
-For <named condition>, read [references/<topic>.md](references/<topic>.md).
+For <named condition>, read `references/<topic>.md` (as a Markdown link in the real skill).
 ```
