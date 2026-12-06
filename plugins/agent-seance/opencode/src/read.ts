@@ -203,26 +203,16 @@ export function renderTurn(turn: Turn, index: number): string {
   return lines.join("\n")
 }
 
-/** Every searchable field of a turn; a tool result is already clipped to 240 characters. */
-function turnText(turn: Turn): string {
-  const fields = [turn.user, ...turn.attachments, ...turn.notes]
-  for (const part of turn.parts) {
-    if (part.type === "text" || part.type === "reasoning") fields.push(part.text)
-    else fields.push(part.trace.name, part.trace.brief ?? "", part.trace.result ?? "", part.trace.child ?? "")
-  }
-  return fields.join("\n")
-}
-
 const EXCERPT_CHARS = 160
 const escapedLength = (text: string): number => neutralize(text).length
 
 /**
- * A bounded excerpt around the first hit of `needle` (lower case) in the unclipped turn, or undefined without a hit.
+ * A bounded excerpt around the first hit of `needle` (lower case) in the redacted, display-clipped rendering of the turn, or undefined without a hit.
  * The window shrinks until the ESCAPED excerpt fits `maxEscaped`, so markup escaping never pushes it past a later cap.
  */
-function excerptAround(turn: Turn, needle: string, maxEscaped: number): string | undefined {
+function excerptAround(turn: Turn, index: number, needle: string, maxEscaped: number): string | undefined {
   // Redact the whole field first: a slice can drop a `Bearer` label and keep the credential.
-  const full = redactSecrets(turnText(turn))
+  const full = redactSecrets(renderTurn(turn, index))
   const at = full.toLowerCase().indexOf(needle)
   if (at < 0) return undefined
   for (let window = EXCERPT_CHARS; ; window = Math.floor(window / 2)) {
@@ -238,14 +228,12 @@ function needleOf(match: string | undefined): string | undefined {
   return needle === "" ? undefined : needle
 }
 
-/** Whether the redacted full content or the redacted rendering of `turn` contains `needle` (lower case). */
+/** Whether the redacted, display-clipped rendering of `turn` contains `needle` (lower case). */
 function turnMatches(turn: Turn, index: number, needle: string): boolean {
-  return (
-    redactSecrets(turnText(turn)).toLowerCase().includes(needle) || redactSecrets(renderTurn(turn, index)).toLowerCase().includes(needle)
-  )
+  return redactSecrets(renderTurn(turn, index)).toLowerCase().includes(needle)
 }
 
-/** Turn indexes to show: from `from` on, only those whose full content contains `match` when given. */
+/** Turn indexes to show: from `from` on, only those whose rendered content contains `match` when given. */
 export function selectTurns(transcript: Transcript, from: number, match: string | undefined): number[] {
   const needle = needleOf(match)
   const out: number[] = []
@@ -334,7 +322,7 @@ export async function readSession(env: SeanceEnv, input: ReadInput & { session: 
     const hit = needleOf(input.match)
     let tail = ""
     const excerptFor = () => {
-      const excerpt = hit ? excerptAround(turn, hit, Math.max(40, Math.floor(budget / 3))) : undefined
+      const excerpt = hit ? excerptAround(turn, index, hit, Math.max(40, Math.floor(budget / 3))) : undefined
       return excerpt ? `\n  match: ${excerpt}` : ""
     }
     if (hit && !redactSecrets(block).toLowerCase().includes(hit)) tail = excerptFor()

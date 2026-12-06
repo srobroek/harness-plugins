@@ -808,21 +808,10 @@ function renderTurn(turn, index) {
   return lines.join(`
 `);
 }
-function turnText(turn) {
-  const fields = [turn.user, ...turn.attachments, ...turn.notes];
-  for (const part of turn.parts) {
-    if (part.type === "text" || part.type === "reasoning")
-      fields.push(part.text);
-    else
-      fields.push(part.trace.name, part.trace.brief ?? "", part.trace.result ?? "", part.trace.child ?? "");
-  }
-  return fields.join(`
-`);
-}
 var EXCERPT_CHARS = 160;
 var escapedLength = (text) => neutralize(text).length;
-function excerptAround(turn, needle, maxEscaped) {
-  const full = redactSecrets(turnText(turn));
+function excerptAround(turn, index, needle, maxEscaped) {
+  const full = redactSecrets(renderTurn(turn, index));
   const at = full.toLowerCase().indexOf(needle);
   if (at < 0)
     return;
@@ -839,7 +828,7 @@ function needleOf(match) {
   return needle === "" ? undefined : needle;
 }
 function turnMatches(turn, index, needle) {
-  return redactSecrets(turnText(turn)).toLowerCase().includes(needle) || redactSecrets(renderTurn(turn, index)).toLowerCase().includes(needle);
+  return redactSecrets(renderTurn(turn, index)).toLowerCase().includes(needle);
 }
 function selectTurns(transcript, from, match) {
   const needle = needleOf(match);
@@ -919,7 +908,7 @@ async function readSession(env, input) {
     const hit = needleOf(input.match);
     let tail = "";
     const excerptFor = () => {
-      const excerpt = hit ? excerptAround(turn, hit, Math.max(40, Math.floor(budget / 3))) : undefined;
+      const excerpt = hit ? excerptAround(turn, index, hit, Math.max(40, Math.floor(budget / 3))) : undefined;
       return excerpt ? `
   match: ${excerpt}` : "";
     };

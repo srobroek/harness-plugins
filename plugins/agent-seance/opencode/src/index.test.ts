@@ -140,7 +140,7 @@ describe("seance_read", () => {
     await cleanup()
   })
 
-  test("match finds text past the display clip and shows an excerpt of the hit", async () => {
+  test("match does not find text past the display clip", async () => {
     const base = fixture()
     const { execute, cleanup } = await setup({
       ...base,
@@ -148,8 +148,8 @@ describe("seance_read", () => {
       messages: { ...base.messages, ses_long: [user("go"), assistant(text(`${"filler ".repeat(900)} UNIQUENEEDLE tail`)), idle()] },
     })
     const result = await execute({ session: "ses_long", match: "uniqueneedle" }, context)
-    expect(result.metadata.shown).toBe(1)
-    expect(result.content).toContain("UNIQUENEEDLE")
+    expect(result.metadata.shown).toBe(0)
+    expect(result.content).not.toContain("UNIQUENEEDLE")
     await cleanup()
   })
 
@@ -206,7 +206,7 @@ describe("seance_read", () => {
       sessions: [...(base.sessions ?? []), session("ses_fit", { title: "Fit" })],
       messages: {
         ...base.messages,
-        ses_fit: [user("go"), assistant(text(`${"filler ".repeat(900)} UNIQUENEEDLE tail`)), idle(), user(`go again UNIQUENEEDLE ${"z".repeat(900)}`), assistant(text("x")), idle()],
+        ses_fit: [user("go"), assistant(text(`${"filler ".repeat(400)} UNIQUENEEDLE tail`)), idle(), user(`go again UNIQUENEEDLE ${"z".repeat(900)}`), assistant(text("x")), idle()],
       },
     })
     const result = await execute({ session: "ses_fit", match: "uniqueneedle", max_chars: 1000 }, context)
