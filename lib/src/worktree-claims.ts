@@ -10,6 +10,7 @@
  *   <git-common-dir>/opencode/lane-claims/<sha1(canonical dir)>.json   one per lane
  *   <git-common-dir>/opencode/landings/<receiptId>.json                one per landing delivery has not finished
  *   <git-common-dir>/opencode/lane-notices/<sha1(canonical dir)>.json  the notices already sent about a lane
+ *   <git-common-dir>/opencode/removals/<sha1(resolved dir)>.json       a delivery removal whose absence went unproven
  *
  * A claim means "subagent-worktree owns this worktree; delivery never removes it". A landing
  * record carries delivery's facts for the owner to read: the landed head and any denial.
@@ -56,6 +57,21 @@ export type LandingRecord = {
   nudged?: boolean
 }
 
+/**
+ * A delivery removal of a worktree whose absence it could not prove, so it moved none of the lane's
+ * sessions. A later pass that proves the worktree gone moves them from this record: the lane roots and
+ * the worktree's spellings, both taken by the removal's final check while the path still resolved.
+ */
+export type RemovalRecord = {
+  /** The worktree the receipt names, resolved (not canonical: the path may be gone when it is read). */
+  worktree: string
+  /** The lane's root sessions. */
+  roots: string[]
+  /** Every spelling of the worktree a lane session may be recorded in. */
+  worktrees: string[]
+  removedAt: number
+}
+
 export type Read<T> = { kind: "missing" } | { kind: "unreadable"; reason: string } | { kind: "present"; value: T }
 
 const text = (value: unknown): string | undefined => (typeof value === "string" && value !== "" ? value : undefined)
@@ -95,6 +111,19 @@ export function parseLanding(value: unknown): LandingRecord | undefined {
     ...(deniedAt !== undefined && deniedBy ? { denied: { at: deniedAt, sessionID: deniedBy } } : {}),
     ...(value.nudged === true ? { nudged: true } : {}),
   }
+}
+
+const texts = (value: unknown): string[] | undefined =>
+  Array.isArray(value) && value.every((entry) => text(entry) !== undefined) ? [...(value as string[])] : undefined
+
+export function parseRemoval(value: unknown): RemovalRecord | undefined {
+  if (!isObject(value)) return undefined
+  const worktree = text(value.worktree)
+  const roots = texts(value.roots)
+  const worktrees = texts(value.worktrees)
+  const removedAt = finite(value.removedAt)
+  if (!worktree || roots === undefined || worktrees === undefined || worktrees.length === 0 || removedAt === undefined) return undefined
+  return { worktree, roots, worktrees, removedAt }
 }
 
 /** The real path when it exists, else the resolved one: claims and landings compare by this. */
@@ -213,6 +242,27 @@ export function writeLanding(commonDir: string, record: LandingRecord) {
 
 export function removeLanding(commonDir: string, receiptId: string) {
   rmSync(landingFile(commonDir, receiptId), { force: true })
+}
+
+/** Keyed by the resolved path, which the receipt gives the same before and after the directory goes. */
+export const removalFile = (commonDir: string, worktree: string) =>
+  join(commonDir, "opencode", "removals", `${createHash("sha1").update(resolve(worktree)).digest("hex")}.json`)
+
+/** The removal recorded for `worktree`; a record naming another path (a key collision) is unreadable. */
+export function readRemoval(commonDir: string, worktree: string): Read<RemovalRecord> {
+  const read = readJson(removalFile(commonDir, worktree), parseRemoval)
+  if (read.kind === "present" && read.value.worktree !== resolve(worktree)) return { kind: "unreadable", reason: `it names ${read.value.worktree}` }
+  return read
+}
+
+/** The caller holds the worktree's lock. */
+export function writeRemoval(commonDir: string, record: RemovalRecord) {
+  writeAtomic(removalFile(commonDir, record.worktree), { ...record, worktree: resolve(record.worktree) })
+}
+
+/** The caller holds the worktree's lock. */
+export function removeRemoval(commonDir: string, worktree: string) {
+  rmSync(removalFile(commonDir, worktree), { force: true })
 }
 
 /**

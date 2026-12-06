@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { laneSessionsIn, moveLaneHome } from "./lane-move.ts"
+import type { RemovalRecord } from "@srobroek/opencode-lib/worktree-claims"
+import type { Absence, RemovalFacts } from "./cleanup.ts"
+import { goneLaneMove, laneSessionsIn, moveLaneHome, unprovenRemoval } from "./lane-move.ts"
 
 type Row = { id: string; parentID?: string; directory: string }
 
@@ -116,5 +118,53 @@ describe("moveLaneHome", () => {
     const notes = await moveLaneHome(s.client, { ids: [], complete: false, problems: [] }, "/repo")
     expect(notes).toHaveLength(1)
     expect(notes[0]).toContain("incompletely")
+  })
+})
+
+describe("unprovenRemoval", () => {
+  const facts = (registration: Absence, pathGone: Absence): RemovalFacts => ({
+    ok: true,
+    worktreeRemoved: true,
+    registration,
+    pathGone,
+    localAbsence: "unknown",
+    localRefPlan: "absent",
+    localRefDeleted: false,
+    executionDir: "/repo",
+    unfinished: [],
+  })
+
+  test("records the lane roots and spellings of a removal whose absence went unproven", () => {
+    expect(unprovenRemoval(facts("unknown", "absent"), "/w/lane", ["root"], ["/w/lane", "/real/w/lane"], 7)).toEqual({
+      worktree: "/w/lane",
+      roots: ["root"],
+      worktrees: ["/w/lane", "/real/w/lane"],
+      removedAt: 7,
+    })
+    expect(unprovenRemoval(facts("absent", "present"), "/w/lane", ["root"], [], 7)?.worktrees).toEqual(["/w/lane"])
+  })
+
+  test("records nothing for a proven absence, whose move follows the removal, or for a removal that never ran", () => {
+    expect(unprovenRemoval(facts("absent", "absent"), "/w/lane", ["root"], ["/w/lane"], 7)).toBeUndefined()
+    expect(unprovenRemoval({ ok: false, reason: "held" }, "/w/lane", ["root"], ["/w/lane"], 7)).toBeUndefined()
+  })
+})
+
+describe("goneLaneMove", () => {
+  const value: RemovalRecord = { worktree: "/w/lane", roots: ["root"], worktrees: ["/w/lane"], removedAt: 7 }
+  const record = { kind: "present" as const, value }
+
+  test("moves the recorded lane once the worktree is proven gone", () => {
+    expect(goneLaneMove("/w/lane", record, "absent")).toEqual({ action: "move", roots: ["root"], worktrees: ["/w/lane"] })
+  })
+
+  test("keeps the record while the absence is unproven or the record cannot be read", () => {
+    expect(goneLaneMove("/w/lane", record, "present")).toMatchObject({ action: "keep", reason: expect.stringContaining("not proven gone") })
+    expect(goneLaneMove("/w/lane", record, "unknown").action).toBe("keep")
+    expect(goneLaneMove("/w/lane", { kind: "unreadable", reason: "bad json" }, "absent")).toMatchObject({ action: "keep", reason: expect.stringContaining("bad json") })
+  })
+
+  test("without a recorded removal nothing moves, and the reason says so", () => {
+    expect(goneLaneMove("/w/lane", { kind: "missing" }, "absent")).toMatchObject({ action: "none", reason: expect.stringContaining("no removal of /w/lane") })
   })
 })

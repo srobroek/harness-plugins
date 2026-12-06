@@ -676,6 +676,18 @@ function parseLanding(value) {
     ...value.nudged === true ? { nudged: true } : {}
   };
 }
+var texts = (value) => Array.isArray(value) && value.every((entry) => text(entry) !== undefined) ? [...value] : undefined;
+function parseRemoval(value) {
+  if (!isObject(value))
+    return;
+  const worktree = text(value.worktree);
+  const roots = texts(value.roots);
+  const worktrees = texts(value.worktrees);
+  const removedAt = finite(value.removedAt);
+  if (!worktree || roots === undefined || worktrees === undefined || worktrees.length === 0 || removedAt === undefined)
+    return;
+  return { worktree, roots, worktrees, removedAt };
+}
 function canonicalDirectory(path) {
   try {
     return realpathSync(path);
@@ -723,6 +735,19 @@ function writeLanding(commonDir, record) {
 }
 function removeLanding(commonDir, receiptId) {
   rmSync(landingFile(commonDir, receiptId), { force: true });
+}
+var removalFile = (commonDir, worktree) => join(commonDir, "opencode", "removals", `${createHash("sha1").update(resolve(worktree)).digest("hex")}.json`);
+function readRemoval(commonDir, worktree) {
+  const read = readJson(removalFile(commonDir, worktree), parseRemoval);
+  if (read.kind === "present" && read.value.worktree !== resolve(worktree))
+    return { kind: "unreadable", reason: `it names ${read.value.worktree}` };
+  return read;
+}
+function writeRemoval(commonDir, record) {
+  writeAtomic(removalFile(commonDir, record.worktree), { ...record, worktree: resolve(record.worktree) });
+}
+function removeRemoval(commonDir, worktree) {
+  rmSync(removalFile(commonDir, worktree), { force: true });
 }
 function listLandings(commonDir) {
   const directory = join(commonDir, "opencode", "landings");
@@ -4518,6 +4543,11 @@ function pathAbsence(path) {
     return error.code === "ENOENT" ? "absent" : "unknown";
   }
 }
+async function worktreeAbsence(cwd, target, run = runCli, refReadMs = CLEANUP_BOUNDS.refReadMs) {
+  const listed = await readWorktrees(cwd, run, refReadMs);
+  const registration = !Array.isArray(listed) ? "unknown" : registeredRecord(listed, target) === null ? "absent" : "present";
+  return targetAbsence(pathAbsence(target), registration);
+}
 async function localRefAbsence(cwd, branch, run, refReadMs, pin) {
   const argv = ["show-ref", "--verify", "--quiet", `${LOCAL_REF_PREFIX}${branch}`];
   const result = await runGit(run, cwd, argv, refReadMs, pin);
@@ -7464,6 +7494,24 @@ async function moveLaneHome(client, lane, destination) {
     notes.push("the lane's sessions were listed incompletely; some may still point at the removed worktree");
   return notes;
 }
+function unprovenRemoval(facts, worktree, roots, worktrees, at) {
+  if (!facts.ok || facts.registration === "absent" && facts.pathGone === "absent")
+    return;
+  return { worktree, roots: [...roots], worktrees: worktrees.length === 0 ? [worktree] : [...worktrees], removedAt: at };
+}
+function goneLaneMove(worktree, recorded, absence) {
+  if (recorded.kind === "missing") {
+    return {
+      action: "none",
+      reason: `no removal of ${worktree} with its lane's sessions is recorded (it was removed outside delivery, or before delivery recorded them), so no session can be proven to belong to it`
+    };
+  }
+  if (recorded.kind === "unreadable")
+    return { action: "keep", reason: `the recorded removal of ${worktree} cannot be read (${recorded.reason})` };
+  if (absence !== "absent")
+    return { action: "keep", reason: `${worktree} is not proven gone (observed ${absence})` };
+  return { action: "move", roots: recorded.value.roots, worktrees: recorded.value.worktrees };
+}
 
 // plugins/delivery/opencode/src/pending-cleanup.ts
 var RECEIPT_FILE2 = /^\d+-(?:[0-9a-f]{12}|nomerge)\.json$/;
@@ -8187,7 +8235,22 @@ function createPendingCleanup(deps) {
     let checkedWorktree;
     return {
       proofSection: proofIn(repo),
-      removalSection: sectionIn(repo, hold),
+      removalSection: (worktree, run) => sectionIn(repo, hold)(worktree, async () => {
+        const facts = await run();
+        const record = unprovenRemoval(facts, worktree, roots, forms, now());
+        if (record === undefined || !facts.ok)
+          return facts;
+        try {
+          const common = checkedCommon ?? await commonOf(repo);
+          if (common === null)
+            throw new Error("the git common directory could not be resolved");
+          await lockedAt(common, worktree, () => writeRemoval(common, record));
+          return facts;
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          return { ...facts, unfinished: [...facts.unfinished, `the removal of ${worktree} could not be recorded, so its lane's sessions will not be moved home later: ${reason}`] };
+        }
+      }),
       finalCheck: async (worktree, spellings = []) => {
         const common = await commonOf(repo);
         checkedCommon = common;
@@ -8323,6 +8386,34 @@ function createPendingCleanup(deps) {
       await gcIn(repo);
     await gcClones();
   };
+  const moveGoneLane = async (repo, worktree, receipt, landed) => {
+    const common = await commonOf(repo);
+    if (common === null)
+      return "none";
+    const fields = { receiptId: receipt.receiptId, repo: receipt.key, worktree };
+    try {
+      const recorded = readRemoval(common, worktree);
+      const absence = recorded.kind === "present" ? await worktreeAbsence(repo.cwd, worktree, deps.cleanup?.run, observationMs) : "unknown";
+      const decision = goneLaneMove(worktree, recorded, absence);
+      if (decision.action !== "move") {
+        if (decision.action === "keep" || landed) {
+          warnOnce(`gone-lane:${receipt.key}/${receipt.receiptId}:${decision.reason}`, "the lane's sessions of a gone worktree were not moved home", { ...fields, reason: decision.reason });
+        }
+        return decision.action;
+      }
+      const client = ctx.session;
+      const lane = await laneSessionsIn(client, decision.roots, decision.worktrees);
+      const notes = await moveLaneHome(client, lane, canonicalCheckout(common, repo.cwd));
+      await lockedAt(common, worktree, () => removeRemoval(common, worktree));
+      if (notes.length > 0)
+        warnOnce(`gone-lane:${receipt.key}/${receipt.receiptId}:moved`, "the lane's sessions of a gone worktree were not all moved home", { ...fields, reason: notes.join("; ") });
+      return "move";
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      warnOnce(`gone-lane:${receipt.key}/${receipt.receiptId}:${reason}`, "the lane's sessions of a gone worktree were not moved home", { ...fields, reason });
+      return "keep";
+    }
+  };
   const runIn = async (repo, sessionID, idle, scan) => {
     const finished = new Set;
     const key = await repo.key();
@@ -8340,11 +8431,19 @@ function createPendingCleanup(deps) {
     const recorded = await landings(repo);
     await gcIn(repo);
     const present = [];
+    const movedLanes = new Set;
     for (const receipt of pending) {
       if (receipt.worktree.path !== null && !existsSync3(receipt.worktree.path)) {
         doneIds.add(idOf(receipt));
-        finished.add(receipt.receiptId);
-        if (recorded.common !== null && recorded.byReceipt.get(receipt.receiptId)?.denied === undefined) {
+        const landing = recorded.byReceipt.get(receipt.receiptId);
+        const gone = resolve8(receipt.worktree.path);
+        const landed = landing !== undefined && landing.denied === undefined && !movedLanes.has(gone);
+        const lane = await moveGoneLane(repo, receipt.worktree.path, { key, receiptId: receipt.receiptId }, landed);
+        if (lane === "move")
+          movedLanes.add(gone);
+        if (lane !== "keep")
+          finished.add(receipt.receiptId);
+        if (recorded.common !== null && landing?.denied === undefined) {
           await dropLanding(repo, recorded.common, { receiptId: receipt.receiptId, worktree: receipt.worktree.path }, false);
         }
       } else if (!doneIds.has(idOf(receipt)))
@@ -8433,7 +8532,9 @@ function createPendingCleanup(deps) {
           await ctx.session.synthetic({ sessionID, text: partlyRemovedText(receipt, result.report.skipped) }).catch(() => {});
         } else if (result.ok) {
           doneIds.add(idOf(receipt));
-          finished.add(receipt.receiptId);
+          const unproven = recorded.common !== null && readRemoval(recorded.common, worktree).kind !== "missing";
+          if (!unproven)
+            finished.add(receipt.receiptId);
           if (recorded.common !== null && recorded.byReceipt.get(receipt.receiptId)?.denied === undefined) {
             await dropLanding(repo, recorded.common, { receiptId: receipt.receiptId, worktree }, false);
           }

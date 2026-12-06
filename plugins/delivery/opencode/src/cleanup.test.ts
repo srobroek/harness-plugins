@@ -6,6 +6,7 @@ import { createFakeContext } from "@srobroek/opencode-lib/testing"
 import {
   claimFile,
   landingFile,
+  listLandings,
   readLanding,
   removeClaim,
   writeClaim,
@@ -4380,6 +4381,65 @@ describe("pending cleanup: one remover per worktree", () => {
         await h.idle()
         expect(moves(h).map((move) => move.sessionID)).toEqual(["ses_lane"])
         expect(removed(h)).toBe(true)
+        await h.finish()
+      })
+
+      /** The first worktree listing after the removal times out, so the retry's absence proof fails once; later listings are real. */
+      const unprovenOnce = () => {
+        let pending = true
+        return (argv: string[], result: CliResult, calls: string[][]) => {
+          if (!pending || argv[0] !== "git" || argv[1] !== "worktree" || argv[2] !== "list") return
+          if (!calls.some((call) => isWorktreeRemove(call))) return
+          pending = false
+          Object.assign(result, { ok: false, exitCode: null, stdout: "", stderr: "", error: "timeout" })
+        }
+      }
+
+      test("a removal whose absence went unproven moves the lane home once a later pass finds the worktree gone", async () => {
+        const h = await harness("move-after-unproven", { after: unprovenOnce() })
+        inLane(h)
+        await h.pending.record(h.f.receipt, "ses_lead")
+        await h.pending.start()
+        await h.idle()
+        expect(removed(h)).toBe(true)
+        // The proof failed, so the removal itself moved nothing.
+        expect(moves(h)).toEqual([])
+        h.advance(60_000)
+        await h.idle()
+        expect(moves(h)).toEqual([{ sessionID: "ses_lane", directory: realpathSync(h.f.main) }])
+        await h.finish()
+      })
+
+      test("the later pass moves only the sessions the recorded removal proves are the lane's", async () => {
+        const h = await harness("move-after-unproven-stranger", { after: unprovenOnce() })
+        inLane(h)
+        h.fake.sessions.set("ses_stranger", { id: "ses_stranger", location: { directory: h.f.linked }, time: { busy: 1, idle: 2 } })
+        h.fake.sessions.set("ses_stranger_kid", { id: "ses_stranger_kid", parentID: "ses_stranger", location: { directory: h.f.linked }, time: { busy: 1, idle: 2 } })
+        h.fake.sessions.set("ses_lead_elsewhere", { id: "ses_lead_elsewhere", parentID: "ses_lead", location: { directory: h.f.root }, time: { busy: 1, idle: 2 } })
+        await h.pending.record(h.f.receipt, "ses_lead")
+        await h.pending.start()
+        await h.idle()
+        expect(removed(h)).toBe(true)
+        h.advance(60_000)
+        await h.idle()
+        expect(moves(h).map((move) => move.sessionID)).toEqual(["ses_lane"])
+        await h.finish()
+      })
+
+      test("a landing whose worktree is gone with no recorded removal moves nothing and says why", async () => {
+        const warnings: Array<{ message: string; fields: Record<string, unknown> }> = []
+        const h = await harness("move-gone-unrecorded", { warn: (message, fields) => warnings.push({ message, fields }) })
+        inLane(h)
+        await h.pending.record(h.f.receipt, "ses_lead")
+        // Removed outside delivery, or by a delivery that recorded no lane roots: there is nothing to prove the lane by.
+        git(h.f.main, ["worktree", "remove", "--force", h.f.linked])
+        await h.pending.start()
+        await h.idle()
+        expect(moves(h)).toEqual([])
+        const note = warnings.find((entry) => entry.message.includes("not moved"))
+        expect(String(note?.fields.reason)).toContain("no removal of")
+        // Today's behaviour otherwise: the gone worktree's landing record is dropped.
+        expect(listLandings(h.common).records).toEqual([])
         await h.finish()
       })
     })

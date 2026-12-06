@@ -276,7 +276,7 @@ type ReceiptResolution =
   | { tag: "resolved"; receipt: LandingReceipt; path: string }
   | { tag: "refused"; failure: CleanupFailure }
 
-type Absence = "absent" | "present" | "unknown"
+export type Absence = "absent" | "present" | "unknown"
 
 /**
  * Whether a vanished worktree is provably gone: absent on disk and unregistered. Anything
@@ -1477,6 +1477,16 @@ function pathAbsence(path: string): Absence {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : "unknown"
   }
+}
+
+/**
+ * Whether the worktree at `target` is provably gone, read as an already-cleaned receipt's is:
+ * unregistered in `cwd`'s worktree list and absent on disk, the disk read after the list.
+ */
+export async function worktreeAbsence(cwd: string, target: string, run: CliRunner = runCli, refReadMs = CLEANUP_BOUNDS.refReadMs): Promise<Absence> {
+  const listed = await readWorktrees(cwd, run, refReadMs)
+  const registration: Absence = !Array.isArray(listed) ? "unknown" : registeredRecord(listed, target) === null ? "absent" : "present"
+  return targetAbsence(pathAbsence(target), registration)
 }
 
 async function localRefAbsence(
