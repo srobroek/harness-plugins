@@ -15,8 +15,6 @@ export interface Trace {
   name: string
   brief: string
   result: string
-  /** The unclipped one-line result, set only when `result` was clipped; for search, never for display. */
-  fullResult?: string
   error: boolean
   /** Child session of a `subagent` call. */
   child?: string
@@ -202,9 +200,7 @@ export function applyToolPart(turn: Turn, part: Loose): void {
     error = true
     result = isRecord(state.error) ? str(state.error.message) : contentText(state.content)
   } else if (status) result = `(${status})`
-  const oneLineResult = oneLine(result)
-  const trace: Trace = { name, brief: briefArgs(input), result: clip(oneLineResult, 240), error }
-  if (trace.result !== oneLineResult) trace.fullResult = oneLineResult
+  const trace: Trace = { name, brief: briefArgs(input), result: clip(oneLine(result), 240), error }
   const metadata = state.metadata
   if (name === "subagent" && isRecord(metadata) && typeof metadata.sessionID === "string") trace.child = metadata.sessionID
   addTrace(turn, trace)

@@ -472,10 +472,7 @@ function applyToolPart(turn, part) {
     result = isRecord(state.error) ? str(state.error.message) : contentText(state.content);
   } else if (status)
     result = `(${status})`;
-  const oneLineResult = oneLine(result);
-  const trace = { name, brief: briefArgs(input), result: clip(oneLineResult, 240), error };
-  if (trace.result !== oneLineResult)
-    trace.fullResult = oneLineResult;
+  const trace = { name, brief: briefArgs(input), result: clip(oneLine(result), 240), error };
   const metadata = state.metadata;
   if (name === "subagent" && isRecord(metadata) && typeof metadata.sessionID === "string")
     trace.child = metadata.sessionID;
@@ -817,7 +814,7 @@ function turnText(turn) {
     if (part.type === "text" || part.type === "reasoning")
       fields.push(part.text);
     else
-      fields.push(part.trace.name, part.trace.brief ?? "", part.trace.fullResult ?? part.trace.result ?? "", part.trace.child ?? "");
+      fields.push(part.trace.name, part.trace.brief ?? "", part.trace.result ?? "", part.trace.child ?? "");
   }
   return fields.join(`
 `);

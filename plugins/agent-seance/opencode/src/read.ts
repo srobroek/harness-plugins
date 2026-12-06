@@ -203,12 +203,12 @@ export function renderTurn(turn: Turn, index: number): string {
   return lines.join("\n")
 }
 
-/** Every searchable field of a turn, unclipped. */
+/** Every searchable field of a turn; a tool result is already clipped to 240 characters. */
 function turnText(turn: Turn): string {
   const fields = [turn.user, ...turn.attachments, ...turn.notes]
   for (const part of turn.parts) {
     if (part.type === "text" || part.type === "reasoning") fields.push(part.text)
-    else fields.push(part.trace.name, part.trace.brief ?? "", part.trace.fullResult ?? part.trace.result ?? "", part.trace.child ?? "")
+    else fields.push(part.trace.name, part.trace.brief ?? "", part.trace.result ?? "", part.trace.child ?? "")
   }
   return fields.join("\n")
 }

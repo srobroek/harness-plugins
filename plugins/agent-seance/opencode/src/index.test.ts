@@ -216,7 +216,7 @@ describe("seance_read", () => {
     await cleanup()
   })
 
-  test("match finds a marker past char 240 of tool output, without changing the displayed result", async () => {
+  test("a match term only beyond the 240-character clip of tool output does not match", async () => {
     const base = fixture()
     const { execute, cleanup } = await setup({
       ...base,
@@ -227,8 +227,8 @@ describe("seance_read", () => {
       },
     })
     const result = await execute({ session: "ses_sh", match: "deepmarker" }, context)
-    expect(result.metadata.shown).toBe(1)
-    expect(result.content).toContain("DEEPMARKER")
+    expect(result.metadata.shown).toBe(0)
+    expect(result.content).toContain("No turn matches.")
     await cleanup()
   })
 
