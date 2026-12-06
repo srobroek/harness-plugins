@@ -502,6 +502,14 @@ describe("execute.after on shell", () => {
    * Its ledger follows bd 1.3.1's store-command order: `BEADS_DIR`, then `./.beads`, then `BEADS_DB`.
    */
   const FAKE_BD = `#!/bin/sh
+if [ "\${1:-}" = where ]; then
+  d=$PWD
+  while [ -n "$d" ]; do
+    [ -d "$d/.beads" ] && { printf '{"path":"%s"}' "$d/.beads"; exit 0; }
+    d=\${d%/*}
+  done
+  printf '{"error":"no_beads_directory"}'; exit 1
+fi
 ledger=\${BEADS_DIR:-}
 [ -z "$ledger" ] && [ -d .beads ] && ledger=$PWD/.beads
 if [ -z "$ledger" ] && [ -n "\${BEADS_DB:-}" ]; then

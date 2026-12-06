@@ -25,7 +25,9 @@ test("the packaged hook rewrites an embedded-store write to the runner shipped i
   const bin = join(root, "bin")
   mkdirSync(join(repo, ".beads", "embeddeddolt"), { recursive: true })
   mkdirSync(bin)
-  writeExecutable(join(bin, "bd"), '#!/bin/sh\ncase "$1" in\n  gate) printf \'{"data":[],"schema_version":1}\' ;;\n  *) printf "{}" ;;\nesac\n')
+  // `bd where --json` is how the lock learns which store applies: the repo's own.
+  const where = `{"path":"${join(repo, ".beads")}"}`
+  writeExecutable(join(bin, "bd"), `#!/bin/sh\ncase "$1" in\n  where) printf '${where}' ;;\n  gate) printf '{"data":[],"schema_version":1}' ;;\n  *) printf "{}" ;;\nesac\n`)
 
   const proc = Bun.spawn(["bun", join(installed, "dist", "claude-hook.js"), "pre-tool-use"], {
     cwd: repo,

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { spawnSync } from "node:child_process"
 import {
   existsSync,
@@ -18,6 +18,7 @@ import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import {
   backoffDelayMs,
   decideEmbeddedWrite,
+  embeddedStores,
   embeddedWriteRunner,
   embeddedWriteTargets,
   hold,
@@ -35,10 +36,15 @@ import {
 } from "./bd-embedded-write-lock.ts"
 import { main as runEmbeddedWriter, setCommandTimeoutForTests } from "./bd-embedded-write-runner.ts"
 import { parse } from "./beads-shell.ts"
+import { type StoreResolver, StoreUnresolvedError, setStoreResolverForTests } from "./beads-store.ts"
 import { scrubbedBeadsEnv } from "./testing.ts"
 
 // Real runner and lock processes: 1.5 to 8.4 s at load average 49; 30 s leaves headroom for a loaded machine (AGENTS.md, Testing).
 setDefaultTimeout(30_000)
+
+// bd's answer to "which store applies here" is stubbed: bd owns discovery, these tests own the lock target.
+const stubBd = (resolver: StoreResolver) => setStoreResolverForTests(resolver)
+afterEach(() => setStoreResolverForTests())
 
 const host = hostname().split(".")[0] ?? "localhost"
 /** The scratch-store proof drives the real bd CLI; CI images without bd skip it. */
@@ -405,6 +411,94 @@ test("accepts a literal cd prefix while refusing dynamic cwd", async () => {
       () => ({ interpreter: process.execPath, script: join(import.meta.dir, "bd-embedded-write-runner.ts") }),
     )
     expect(refused).toEqual({ kind: "block", reason: expect.stringContaining("pass the shell tool's `workdir` parameter") })
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+test("locks an unpinned write from a nested directory of a store found in an ancestor", async () => {
+  const root = realpathSync(mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-lock-ancestor-")))
+  const elsewhere = realpathSync(mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-lock-elsewhere-")))
+  try {
+    const store = join(root, "rig", ".beads")
+    const nested = join(root, "rig", "src")
+    mkdirSync(store, { recursive: true })
+    mkdirSync(nested, { recursive: true })
+    writeFileSync(join(store, "metadata.json"), "{}")
+    const command = `cd ${nested} && bd create x`
+    stubBd(() => store)
+    const decision = await decideEmbeddedWrite(
+      parse(command) as unknown as Parameters<typeof decideEmbeddedWrite>[0],
+      elsewhere,
+      scrubbedBeadsEnv({}),
+      command,
+      Date.now() + 2000,
+      () => ({ interpreter: process.execPath, script: join(import.meta.dir, "bd-embedded-write-runner.ts") }),
+    )
+    expect(decision?.kind).toBe("rewrite")
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+    rmSync(elsewhere, { recursive: true, force: true })
+  }
+})
+test.each(['bd config set actor worker', 'bd import issues.jsonl'])(
+  "locks a nested rig whose .beads holds only an empty config.yaml for %s",
+  (command) => {
+    const root = realpathSync(mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-lock-emptyrig-")))
+    try {
+      const rootStore = join(root, ".beads")
+      const rigStore = join(root, "rig", ".beads")
+      mkdirSync(rootStore, { recursive: true })
+      mkdirSync(rigStore, { recursive: true })
+      writeFileSync(join(rootStore, "metadata.json"), "{}")
+      writeFileSync(join(rigStore, "config.yaml"), "")
+      stubBd(() => rigStore)
+      expect(embeddedStores(command, join(root, "rig"), scrubbedBeadsEnv({}))).toEqual([rigStore])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+)
+test("locks a nested rig left with only dolt/ and .local_version after losing its metadata (recovery shape)", () => {
+  const root = realpathSync(mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-lock-recovery-")))
+  try {
+    const rootStore = join(root, ".beads")
+    const rigStore = join(root, "rig", ".beads")
+    mkdirSync(rootStore, { recursive: true })
+    mkdirSync(join(rigStore, "dolt"), { recursive: true })
+    writeFileSync(join(rootStore, "metadata.json"), "{}")
+    writeFileSync(join(rigStore, ".local_version"), "1.3.1\n")
+    stubBd(() => rigStore)
+    expect(embeddedStores("bd import issues.jsonl", join(root, "rig"), scrubbedBeadsEnv({}))).toEqual([rigStore])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+test("a redirect locks its destination, and an unresolvable one refuses the write", async () => {
+  const root = realpathSync(mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-lock-redirect-")))
+  try {
+    const store = join(root, "rig", ".beads")
+    const inner = join(root, "rig", "src", ".beads")
+    mkdirSync(store, { recursive: true })
+    mkdirSync(inner, { recursive: true })
+    writeFileSync(join(store, "metadata.json"), "{}")
+    writeFileSync(join(inner, "redirect"), "../.beads\n")
+    const cwd = join(root, "rig", "src")
+    // bd follows the redirect and reports its destination.
+    stubBd(() => store)
+    expect(embeddedStores("bd create x", cwd, scrubbedBeadsEnv({}))).toEqual([store])
+    // bd cannot settle the store (timeout, failure, no binary): the write is refused.
+    stubBd(() => {
+      throw new StoreUnresolvedError("bd where timed out")
+    })
+    const decision = await decideEmbeddedWrite(
+      parse("bd create x") as unknown as Parameters<typeof decideEmbeddedWrite>[0],
+      cwd,
+      scrubbedBeadsEnv({}),
+      "bd create x",
+      Date.now() + 2000,
+      () => ({ interpreter: process.execPath, script: join(import.meta.dir, "bd-embedded-write-runner.ts") }),
+    )
+    expect(decision).toEqual({ kind: "block", reason: expect.stringContaining("cannot establish") })
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -1228,6 +1322,50 @@ describe("registry left by another plugin version", () => {
     writeFileSync(join(store, "metadata.json"), "{}")
     return { root, store }
   }
+
+  test("a store bd cannot resolve refuses an internal write instead of running it unlocked", async () => {
+    const { root } = embeddedFixture("beads-lock-unresolved-")
+    try {
+      stubBd(() => {
+        throw new StoreUnresolvedError("bd where timed out")
+      })
+      let ran = false
+      const result = await withEmbeddedWriteLock(root, "writer", () => {
+        ran = true
+      }, scrubbedBeadsEnv({}))
+      expect(result.kind).toBe("failed")
+      expect(ran).toBe(false)
+      // A definite no-store answer still runs unlocked.
+      stubBd(() => undefined)
+      expect((await withEmbeddedWriteLock(root, "writer", () => {
+        ran = true
+      }, scrubbedBeadsEnv({}))).kind).toBe("done")
+      expect(ran).toBe(true)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test("BD_DB without an explicit BEADS_DIR refuses with the safe form", async () => {
+    const { root, store } = embeddedFixture("beads-lock-bd-db-")
+    try {
+      stubBd(() => store)
+      const env = scrubbedBeadsEnv({ BD_DB: join(root, "second", ".beads") })
+      let ran = false
+      const result = await withEmbeddedWriteLock(root, "writer", () => {
+        ran = true
+      }, env)
+      expect(result.kind).toBe("failed")
+      if (result.kind === "failed") expect(result.reason).toMatch(/BEADS_DIR=<store> bd.*do not work around/)
+      expect(ran).toBe(false)
+      // An explicit BEADS_DIR is the unambiguous form and still locks.
+      expect((await withEmbeddedWriteLock(root, "writer", () => {
+        ran = true
+      }, { ...env, BEADS_DIR: store })).kind).toBe("done")
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 
   test("an object without `queues` is backfilled in place and two writes do not overlap", async () => {
     const { root, store } = embeddedFixture("beads-lock-old-shape-")

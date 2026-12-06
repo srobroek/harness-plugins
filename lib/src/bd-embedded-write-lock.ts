@@ -65,7 +65,7 @@ import {
   scanShell,
   tokenize,
 } from "./beads-shell.ts"
-import { ambientStore, sessionPinFor } from "./beads-store.ts"
+import { ambientStore, hasProjectFiles, StoreUnresolvedError, strictSessionPinFor } from "./beads-store.ts"
 import { readBounded } from "./bounded-read.ts"
 
 /** The hold itself. */
@@ -461,7 +461,19 @@ export function writesStore(invocation: BdInvocation | undefined): boolean {
  * Every path is canonicalised, so two spellings of one store are one lock domain.
  */
 function storeFor(globals: string[], cwd: string, env: NodeJS.ProcessEnv): string | undefined {
+  // `undefined` is a definite "no store" (`no_beads_directory`, `--global`, ...). A store bd cannot
+  // settle throws StoreUnresolvedError, which must reach the caller: running unlocked would be a guess.
   return canonicalStore(selectedStoreFor(globals, cwd, env))
+}
+
+/** {@link storeFor} for a best-effort scan that only adds refusals: an unresolved store reads as none. */
+function storeOrUndefined(globals: string[], cwd: string, env: NodeJS.ProcessEnv): string | undefined {
+  try {
+    return storeFor(globals, cwd, env)
+  } catch (error) {
+    if (error instanceof StoreUnresolvedError) return undefined
+    throw error
+  }
 }
 
 /** {@link storeFor} as the command names it, before symlinks are resolved. */
@@ -479,10 +491,18 @@ function selectedStoreFor(globals: string[], cwd: string, env: NodeJS.ProcessEnv
     // The value may be the store directory, or a database file inside it.
     return isDirectory(target) ? target : join(target, "..")
   }
-  if (directory !== undefined) return sessionPinFor(base)
+  // `bd where` follows BD_DB, but a store-initialising write may use the ambient store instead, so
+  // the probe cannot show both land in one store. Only an explicit BEADS_DIR (which the runner pins
+  // and which clears BD_DB) is unambiguous.
+  if ((env.BD_DB ?? "") !== "" && (directory !== undefined || (env.BEADS_DIR ?? "") === "")) {
+    throw new StoreUnresolvedError(
+      "the environment sets `BD_DB`, and bd where follows it while a write may use the ambient store; name the store as `BEADS_DIR=<store> bd ...` (or `bd --db <store> ...`), and do not work around this refusal with a wrapper, `eval` or another tool",
+    )
+  }
+  if (directory !== undefined) return strictSessionPinFor(base, env)
   // The sibling lifecycle extension pins BEADS_DIR onto every bash call and onto the process, so it is
   // the usual answer. Without it, bd 1.3.1 takes the `.beads` found from the directory, then BEADS_DB.
-  return ambientStore(cwd, env)
+  return ambientStore(cwd, env, (dir) => strictSessionPinFor(dir, env))
 }
 
 function absolute(path: string, cwd: string): string {
@@ -498,13 +518,20 @@ function canonicalStore(store: string | undefined): string | undefined {
 }
 
 function embedded(store: string): boolean {
+  let unknown = false
   for (const file of ["metadata.json", "config.yaml"]) {
     const read = readBounded(join(store, file))
     // A carrier that is there but cannot be read safely (a symlink, a FIFO, an oversized
     // file) still marks an embedded store: when in doubt the write is locked, never skipped.
     if (read.kind === "unreadable" || (read.kind === "text" && read.text !== "")) return true
+    // A zero-byte carrier says nothing about the mode: bd 1.3.1 can write the YAML without a database
+    // (`bd config set`) or init one during `bd import`, so the mode is unknown and unknown is locked.
+    // Locking a store that turns out to be a server store is harmless.
+    if (read.kind === "text") unknown = true
   }
-  return isDirectory(join(store, "embeddeddolt"))
+  // Any other store bd would open (its project-file rule, the one bd selects a store by: a `dolt/`
+  // left after recovery, a `*.db`) has an unknown mode, and unknown is locked, never skipped.
+  return unknown || isDirectory(join(store, "embeddeddolt")) || hasProjectFiles(store)
 }
 
 /**
@@ -1014,7 +1041,13 @@ export function planEmbeddedWrites(
   if (problem === undefined || !classify) return { kind: "writes", writes }
   // An embedded store in reach is what gives this gate jurisdiction: the session's own,
   // one the command writes, or one it names with `-C` / `--db` / `BEADS_DIR=`.
-  const at = writes[0]?.store ?? problemStore ?? embeddedStoreFor(cwd, env) ?? namedStore(command, cwd, env)
+  let ambient: string | undefined
+  try {
+    ambient = embeddedStoreFor(cwd, env)
+  } catch (error) {
+    if (!(error instanceof StoreUnresolvedError)) throw error
+  }
+  const at = writes[0]?.store ?? problemStore ?? ambient ?? namedStore(command, cwd, env)
   // A write whose store the shell settles only at run time may land in any store, so it is
   // refused even when no embedded store is in reach: there is none to exclude it from.
   if (at === undefined && unresolvedWrite) return { kind: "refused", reason: unsettledRefusal(problem) }
@@ -1693,7 +1726,18 @@ function resolveWrite(
     }
   }
   const value = beadsDir.kind === "known" ? beadsDir.value : undefined
-  const selected = selectedStoreFor(invocation.globals, state.cwd.cwd, { ...env, BEADS_DIR: value })
+  let selected: string | undefined
+  try {
+    selected = selectedStoreFor(invocation.globals, state.cwd.cwd, { ...env, BEADS_DIR: value })
+  } catch (error) {
+    if (!(error instanceof StoreUnresolvedError)) throw error
+    return {
+      problem: {
+        part: `${write} would land in a store the lock cannot establish: ${error.message}`,
+        fix: "Fix or remove the redirect, or name the store with `bd --db /path/.beads ...` or `BEADS_DIR=/path/.beads`.",
+      },
+    }
+  }
   return {
     store: canonicalStore(selected),
     selected,
@@ -1721,14 +1765,14 @@ function namedStore(command: string, cwd: string, env: NodeJS.ProcessEnv): strin
   for (const [index, word] of words.entries()) {
     const assigned = BEADS_DIR_ASSIGNMENT.test(word) ? word.slice(word.indexOf("=") + 1) : undefined
     if (assigned !== undefined && !DEFERRED_VALUE.test(assigned)) {
-      const store = storeFor([], cwd, { ...env, BEADS_DIR: assigned })
+      const store = storeOrUndefined([], cwd, { ...env, BEADS_DIR: assigned })
       if (store !== undefined && embedded(store)) return store
     }
     for (const flag of STORE_FLAGS) {
       const value =
         word === flag ? words[index + 1] : word.startsWith(`${flag}=`) ? word.slice(flag.length + 1) : undefined
       if (value === undefined || DEFERRED_VALUE.test(value)) continue
-      const store = storeFor([flag, value], cwd, env)
+      const store = storeOrUndefined([flag, value], cwd, env)
       if (store !== undefined && embedded(store)) return store
     }
   }
@@ -2246,7 +2290,14 @@ export async function withEmbeddedWriteLock<T>(
   deadline?: number,
   signal?: AbortSignal,
 ): Promise<{ kind: "done"; value: T } | { kind: "failed"; reason: string }> {
-  const store = embeddedStoreFor(cwd, env)
+  let store: string | undefined
+  try {
+    store = embeddedStoreFor(cwd, env)
+  } catch (error) {
+    // The store is not established: refuse rather than write unlocked.
+    if (error instanceof StoreUnresolvedError) return { kind: "failed", reason: `the Beads write lock cannot establish the store: ${error.message}` }
+    throw error
+  }
   if (store === undefined) return { kind: "done", value: await write() }
   const waitMs = deadline === undefined ? WAIT_MS : Math.max(0, deadline - Date.now())
   const got = await hold(store, owner, waitMs, signal)
