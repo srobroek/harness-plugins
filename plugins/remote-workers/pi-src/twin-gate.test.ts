@@ -18,6 +18,7 @@ describe("launchesOf", () => {
 
   test("a named workflow takes its steps from args", () => {
     expect(launchesOf({ workflow: "parallel", args: { tasks: [{ agent: "a", task: "t" }] }, machine: "w1" })).toEqual([{ agent: "a", machine: "w1" }])
+    expect(launchesOf({ workflow: " parallel ", args: { tasks: [{ agent: "a", task: "t" }] } })).toEqual([{ agent: "a", machine: undefined }])
   })
 
   test('"null" placeholders count as unset, as pi-subagents strips them', () => {

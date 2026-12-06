@@ -1850,7 +1850,7 @@ function launchesOf(input) {
   let agents;
   if (workflow === undefined || workflow === false || workflow === "false") {
     agents = [...text2(params.agent) ? [text2(params.agent)] : [], ...stepAgents(params)];
-  } else if (workflow === "parallel") {
+  } else if (typeof workflow === "string" && workflow.trim() === "parallel") {
     const args = record(present(params.args)) ?? {};
     agents = stepAgents({ tasks: args.tasks });
   } else {
