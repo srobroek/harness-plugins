@@ -1584,11 +1584,36 @@ function applyEffects(
     const operands = args.filter((word) => word.value !== "--" && !/^-[LPe@]+$/.test(word.value))
     const target = operands[0]
     if (state.cwd.kind === "dynamic") return
+    // An unquoted `~` or `~/...` is the home directory the shell expands; the store is realpath'd, so
+    // the lock key does not depend on how the home path is spelled. It counts only for an existing
+    // directory with no `..` component: a failed `cd` leaves the shell in the old cwd, and `..` after a
+    // symlink resolves differently in the shell than in `join`.
+    const homePath =
+      target !== undefined &&
+      !target.quoted &&
+      /^~(\/[A-Za-z0-9._/-]*)?$/.test(target.value) &&
+      !target.value.split("/").includes("..") &&
+      !/(^|[^A-Za-z0-9_])(HOME|CDPATH)\+?=|\bunset\b[^;&|\n]*\bHOME\b/.test(source) &&
+      // Bash expands `~` from HOME and may search CDPATH: trust only an absolute HOME and no CDPATH.
+      isAbsolute(process.env.HOME ?? "") &&
+      !process.env.CDPATH
+        ? join(process.env.HOME as string, target.value.slice(1))
+        : undefined
+    // Only in a plain `&&` chain (no `||`, `;`, `|`, `&` or newline anywhere in the command), led by
+    // this `cd`: then reaching any later write proves the `cd` succeeded. Anywhere else a tilde target
+    // stays dynamic, as before.
+    const plainAndChain =
+      context.leading &&
+      !context.conditional &&
+      /^\s*cd[ \t]+~[A-Za-z0-9._/-]*[ \t]*&&/.test(source) &&
+      !/[;|\n]|&(?!&)|(?<!&)&/.test(source.replaceAll("&&", "")) &&
+      // Every later command is a plain `bd ...`, so nothing else can move the cwd.
+      source.split("&&").slice(1).every((segment) => /^\s*bd[ \t]/.test(segment))
+    const home = homePath !== undefined && plainAndChain && isDirectory(homePath) ? homePath : undefined
     if (
       target === undefined ||
       target.value === "-" ||
-      target.expands ||
-      DEFERRED_VALUE.test(target.value) ||
+      (home === undefined && (target.expands || DEFERRED_VALUE.test(target.value) || /^~/.test(target.value))) ||
       context.scoped
     ) {
       state.cwd = { kind: "dynamic", problem: { exact: DYNAMIC_CWD } }
@@ -1620,7 +1645,7 @@ function applyEffects(
     }
     state.cwd = {
       kind: "known",
-      cwd: absolute(target.value, state.cwd.cwd),
+      cwd: absolute(home ?? target.value, state.cwd.cwd),
       certain: context.leading && state.cwd.certain && !state.cwd.changed,
       changed: true,
     }
