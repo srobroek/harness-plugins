@@ -1,3 +1,9 @@
+## ratchet [1.4.4](https://github.com/srobroek/harness-plugins/compare/ratchet--v1.4.3...ratchet--v1.4.4) (2026-12-07)
+
+### Bug Fixes
+
+* **ratchet:** close 726b.1 and 726b.2 (NUL validation, decimal-tie and abort tests) ([60c3409](https://github.com/srobroek/harness-plugins/commit/60c340943c084279c7057cd9b77869390b8fa99b))
+
 ## ratchet [1.4.3](https://github.com/srobroek/harness-plugins/compare/ratchet--v1.4.2...ratchet--v1.4.3) (2026-12-05)
 
 ### Bug Fixes

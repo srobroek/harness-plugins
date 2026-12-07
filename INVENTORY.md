@@ -42,7 +42,7 @@
 | project | 2.3.0 | productivity | global | opencode, claude, omp, pi |
 | project-secrets | 1.2.2 | productivity | global | opencode, claude, omp, pi |
 | quality | 0.24.1 | development | global | opencode, claude, omp, pi |
-| ratchet | 1.4.3 | development | global | pi |
+| ratchet | 1.4.4 | development | global | pi |
 | remote-workers | 1.5.0 | development | global | pi |
 | repomix | 0.8.2 | development | global | opencode, claude, pi |
 | secret-store | 2.0.4 | development | global | opencode, pi |
