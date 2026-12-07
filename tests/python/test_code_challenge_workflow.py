@@ -5,6 +5,7 @@ import asyncio
 import builtins
 import copy
 import glob
+import json
 import os
 import random
 import re
@@ -975,6 +976,54 @@ class Properties(unittest.TestCase):
             self.assertEqual(ns["summarize"](table, gaps), first)
             self.assertEqual((table, gaps), before)
             self.assertEqual(first["gaps"][: len(gaps)], gaps)
+class FindingIdGrammar(unittest.TestCase):
+    """X130: every id the findings table can hold is valid downstream, by the one grammar."""
+
+    SCHEMA = os.path.join(
+        ROOT, "plugins", "code-challenge", "common", "skills", "code-challenge", "references", "finding-id.schema.json"
+    )
+
+    def grammar(self):
+        with open(self.SCHEMA, encoding="utf-8") as fh:
+            pattern = json.load(fh)["pattern"]
+        # JSON Schema patterns are ECMAScript: ^...$ anchor the whole string, unlike Python's $.
+        self.assertTrue(pattern.startswith("^") and pattern.endswith("$"))
+        return re.compile(pattern[1:-1])
+
+    def test_workflow_id_parsers_accept_exactly_the_schema_grammar(self):
+        ns = load_ns()
+        is_root, parent = ns["is_finding_id"], ns["split_parent"]
+        grammar = self.grammar()
+        fixed = ["F1", "F0", "F01", "F12", "F1.1", "F1.9", "F1.10", "F12.34", "F1.0", "F1.01", "F1.1.1",
+                 "F1.", ".1", "F", "f1", "F1x", "F1.x", "F\u00b2", "F1.\u00b2", "F1\n", " F1", "F-1", ""]
+        rng = random.Random(130)
+        fuzz = ["".join(rng.choice("F0123.9f\u00b2") for _ in range(rng.randint(0, 6))) for _ in range(5000)]
+        for s in fixed + fuzz:
+            self.assertEqual(bool(grammar.fullmatch(s)), is_root(s) or parent(s) is not None, repr(s))
+
+    def test_every_id_a_split_run_stores_matches_the_grammar(self):
+        ns = load_ns()
+        grammar = self.grammar()
+        table = ns["new_table"]([{"id": "F1", "proposal": "p"}, {"id": "F23"}], {"F1": 0, "F23": 0})
+        ns["store_parts"](table, "F1", [f"proposal {k}" for k in range(12)], 0, 0)
+        self.assertIn("F1.12", table)
+        for fid in table:
+            self.assertTrue(grammar.fullmatch(fid), fid)
+
+    def test_mixed_keep_drop_split_reaches_deliver_under_part_ids(self):
+        import code_challenge_deliver_run as deliver
+
+        verdicts, unrefuted, gaps = deliver.mixed_run()
+        self.assertEqual(
+            sorted((v["finding_id"], v["verdict"]) for v in verdicts),
+            [("F1.1", "KEEP"), ("F1.2", "DROP"), ("F1.3", "KEEP"), ("F2", "DROP")],
+        )
+        self.assertEqual(unrefuted, ["F3"])
+        report, lines = deliver.deliver(verdicts, unrefuted, gaps)
+        grammar = self.grammar()
+        for fid in [r["id"] for r in report["findings"]] + [x["finding_id"] for x in lines]:
+            self.assertTrue(grammar.fullmatch(fid), fid)
+        self.assertEqual({r["id"]: r["status"] for r in report["findings"]}["F1.2"], "dropped")
 
 
 if __name__ == "__main__":

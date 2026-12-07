@@ -175,7 +175,9 @@ def is_number(text):
 
 
 def is_finding_id(value):
-    # findings.json and decisions.schema.json require ^F[0-9]+$.
+    # A root id F<n>, as MERGE gives it. The grammar of every id lives in
+    # skills/code-challenge/references/finding-id.schema.json, which must accept exactly
+    # the roots this accepts and the parts split_parent accepts (the workflow tests check it).
     return isinstance(value, str) and value.startswith("F") and is_number(value[1:])
 
 

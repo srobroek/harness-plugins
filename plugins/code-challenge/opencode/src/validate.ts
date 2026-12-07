@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, relative, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { type BoundedBytes, readBoundedBytes } from "@srobroek/opencode-lib/bounded-read"
-import { type Schema, validate } from "./json-schema.ts"
+import { bundle, type Schema, validate } from "./json-schema.ts"
 import { sessionDirectory } from "./session-directory.ts"
 import type { ToolCall, ToolOutcome } from "./tool-call.ts"
 
@@ -29,7 +29,8 @@ export const VALIDATE_INPUT = {
 // The shipped references: `src/` and the bundled `dist/` both sit one level below `skills/`.
 const SCHEMAS = join(dirname(fileURLToPath(import.meta.url)), "..", "skills", "code-challenge", "references")
 
-const load = (name: string) => JSON.parse(readBoundedText(join(SCHEMAS, name))) as Schema
+// A shipped schema, with the sibling schemas it references (finding-id.schema.json) inlined.
+const load = (name: string): Schema => bundle(JSON.parse(readBoundedText(join(SCHEMAS, name))) as Schema, load)
 
 // Why a bounded read failed, in words that keep the fs error code (ENOENT, EACCES).
 function failure(read: Exclude<BoundedBytes, { kind: "bytes" }>): string {
