@@ -10,7 +10,8 @@
     "skills",
     "agents",
     "formulas",
-    "rules"
+    "rules",
+    "workflows"
   ],
   "piScope": "@srobroek",
   "piPrefix": "pi-",
