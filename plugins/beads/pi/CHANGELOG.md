@@ -1,3 +1,9 @@
+## beads [2.7.2](https://github.com/srobroek/harness-plugins/compare/beads--v2.7.1...beads--v2.7.2) (2026-12-07)
+
+### Bug Fixes
+
+* **beads:** show the guarded reassign on a refused claim and on Claude Code ([7b29e95](https://github.com/srobroek/harness-plugins/commit/7b29e95bdef18e5e62507d9cf0d5978e15e39813))
+
 ## beads [2.7.1](https://github.com/srobroek/harness-plugins/compare/beads--v2.7.0...beads--v2.7.1) (2026-12-07)
 
 ### Bug Fixes
