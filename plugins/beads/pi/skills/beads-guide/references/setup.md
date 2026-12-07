@@ -89,6 +89,11 @@ change. `--skip-agents` prevents writing or committing these files:
 Ignore the `Git upstream not configured / git
 remote add upstream` hint. It is a fork-workflow hint, not ledger sync.
 
+Turn on the events journal in the same change: run `bd config set events-journal true`.
+It writes `events-journal: true` to `.beads/config.yaml`, so every clone records each
+bd mutation (`bd events tail`, and `bd serve`'s `/v0/beads/events:watch` stream).
+Commit it with the other `.beads/` files.
+
 The generated `.beads/README.md` shows `bd update ID --status done`. In the setup change, replace that
 example with `bd close ID --reason "REASON"`.
 # REMOTE
@@ -149,6 +154,7 @@ Run these commands:
 - `bd where`
 - `bd dolt status`
 - `bd dolt remote list`
+- `bd config get events-journal` prints `true`
 
 When the project owns its git-hook bundle and the hooks directory contains no binary executable, run
 `bd hooks install --beads`. Otherwise, retain those hooks.
