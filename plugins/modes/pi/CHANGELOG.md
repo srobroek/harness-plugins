@@ -1,3 +1,9 @@
+## modes [2.3.0](https://github.com/srobroek/harness-plugins/compare/modes--v2.2.0...modes--v2.3.0) (2026-12-07)
+
+### Features
+
+* **ratchet,modes:** tools for hosts without slash commands ([#413](https://github.com/srobroek/harness-plugins/issues/413)) ([64c4c76](https://github.com/srobroek/harness-plugins/commit/64c4c76ca9ad9633b5d058b5a3618c037f7e3b2b))
+
 ## modes [2.2.0](https://github.com/srobroek/harness-plugins/compare/modes--v2.1.0...modes--v2.2.0) (2026-12-06)
 
 ### Features
