@@ -1149,8 +1149,8 @@
       "companions": [
         {
           "package": "pi-subagents",
-          "for": "council advisors and the council protocol",
-          "required": true
+          "for": "the council in standalone pi; Kiro Crew uses spawn_run",
+          "required": false
         }
       ]
     },

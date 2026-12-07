@@ -42,11 +42,17 @@ Synthesize into structured sections:
 
 For an ordinary request, present the strongest counterargument directly. For a consequential or contested decision -- hard to reverse, or involving architecture, technology or security choices -- use an independent council instead of a single critic.
 
-First load pi-subagents' council guide with `subagent({ action: "guide", options: { topic: "council" } })`, then read and follow its returned protocol and required references. Run the council yourself through the `subagent` tool; a slash command typed in your reply does not run. Use `council-advocate,council-skeptic,council-pragmatist` by default; choose `council-architect,council-advocate,council-skeptic,council-pragmatist` for architecture, or `council-security,council-advocate,council-skeptic,council-pragmatist` for security. Cap the council at three passes.
+Run the council yourself; a slash command typed in your reply does not run. Use `council-advocate,council-skeptic,council-pragmatist` by default; choose `council-architect,council-advocate,council-skeptic,council-pragmatist` for architecture, or `council-security,council-advocate,council-skeptic,council-pragmatist` for security. Each advisor's brief is the body of `../../agents/<advisor>.md` beside this skill. Cap the council at three passes.
 
-Give the council the proposal, your finished Phase 3 two-sided analysis, constraints, evidence targets, scope and non-goals. Ask each advisor to make an independent assessment, challenge the analysis rather than accept it, and cite evidence. Tell the user the roster and pass cap. Treat the council memo as evidence for your synthesis, not as your framing or verdict; the debate remains yours.
+Give the council the proposal, your finished Phase 3 two-sided analysis, constraints, evidence targets, scope and non-goals. Ask each advisor to make an independent assessment, challenge the analysis rather than accept it, and cite evidence. Tell the user the roster, each advisor's model and the pass cap. Treat the council memo as evidence for your synthesis, not as your framing or verdict; the debate remains yours.
 
-If the `subagent` tool or a council advisor is unavailable, run a separate critique pass and label it **self-review**, not independent evidence.
+1. First pass: one parallel batch, one child per advisor, none seeing another's reply. Under Kiro Crew, that is one `spawn_run` call with `tasks[]`: one task per advisor holding its brief and the council input, each with its own `model`. Set the model on every child. Spread the advisors over model families, at least one on a family other than yours.
+2. Synthesize the replies. Cross-examine only disputed claims and missing proof: send each follow-up to the advisor who made the claim (`spawn_continue` under Kiro Crew). Stop at the pass cap.
+3. Write the council memo. You alone decide which feedback holds.
+
+Standalone pi only, without Kiro Crew: run the same passes with pi-subagents' `subagent` tool, after loading its council guide with `subagent({ action: "guide", options: { topic: "council" } })`.
+
+If no child-agent tool can run the council, or an advisor fails, run a separate critique pass and label it **self-review**, not independent evidence.
 
 ### Phase 5: Synthesis
 

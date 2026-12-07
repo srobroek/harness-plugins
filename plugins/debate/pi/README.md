@@ -44,10 +44,11 @@ A skill you already have with the same name wins over the plugin's copy.
 pi install npm:@srobroek/pi-debate
 ```
 
-The pi package needs `pi-subagents`, which runs the council. Install it beside the package.
+Under Kiro Crew, the council runs as one `spawn_run` batch, one child per advisor, each on its own
+model. Standalone pi runs it through `pi-subagents`; install that beside the package there.
 
 For a consequential or contested decision, the `debate` skill hands the finished two-sided
-analysis to a pi-subagents council for independent critique. The default roster is
+analysis to a council of independent advisors for critique. The default roster is
 `council-advocate`, `council-skeptic` and `council-pragmatist`. An architecture decision adds
 `council-architect`, and a security decision adds `council-security`. The council runs at most three
 passes. The skill treats the council memo as evidence and still writes the conditional verdict.
@@ -83,4 +84,4 @@ This package works with these pi packages. Install them next to it.
 
 | Package | Required | For | Install |
 | --- | --- | --- | --- |
-| `pi-subagents` | yes | council advisors and the council protocol | `pi install npm:pi-subagents` |
+| `pi-subagents` | no | the council in standalone pi; Kiro Crew uses spawn_run | `pi install npm:pi-subagents` |
