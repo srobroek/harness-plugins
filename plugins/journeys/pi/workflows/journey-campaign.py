@@ -84,6 +84,12 @@ def _affected(f):
     return out
 
 
+def _sha(value):
+    # An immutable commit id: a full SHA-1 or SHA-256 hex digest. A branch, a tag or a short id is not.
+    s = value if isinstance(value, str) else ""
+    return len(s) in (40, 64) and all(c in "0123456789abcdef" for c in s)
+
+
 def _journey_entry(entry, default_mode):
     if isinstance(entry, dict):
         return str(entry.get("path") or ""), str(entry.get("mode") or default_mode)
@@ -136,35 +142,39 @@ async def workflow(ctx):
             path, _ = _journey_entry(entry, default_mode)
             profile_of[path] = str(lane.get("profile"))
 
-    async def validate(path, mode, profile, label):
+    async def validate(path, mode, profile, label, pin=""):
+        build = (
+            f"Run against exactly commit {pin}: check it out detached in an isolated git worktree of {repo} "
+            "and build from there. " if pin else ""
+        )
         r = await ctx.agent(
-            validator + f"Journey {path}; journeys dir {jd}; mode {mode}; interface profile {profile}. "
-            "Return per-step results (id, state), amendments, findings (with journey, step, expected, observed, "
-            "evidence, triage, severity) and the run file path.",
+            validator + f"Journey {path}; journeys dir {jd}; mode {mode}; interface profile {profile}. " + build
+            + "Return per-step results (id, state), amendments, findings (with journey, step, expected, observed, "
+            "evidence, triage, severity), the run file path, and commit: the full SHA of the build you ran.",
             label=label, model=m.get("strong"), cwd=repo, schema=RESULT,
         )
         if not r:
             return {"journey": path, "state": "blocked", "steps": [], "findings": [], "error": "validator failed"}
         return {**r, "journey": path, "profile": profile}
 
-    def lane_thunk(profile, exclusive, jobs, tag):
+    def lane_thunk(profile, exclusive, jobs, tag, pin):
         # jobs: [(path, mode)]. An exclusive profile is one serial lane (one app instance).
         async def run():
             if exclusive:
                 out = []
                 for path, mode in jobs:
-                    out.append(await validate(path, mode, profile, f"{tag}:{path}"))
+                    out.append(await validate(path, mode, profile, f"{tag}:{path}", pin))
                 return out
             return await ctx.parallel(
-                [(lambda p=p, md=md: validate(p, md, profile, f"{tag}:{p}")) for p, md in jobs]
+                [(lambda p=p, md=md: validate(p, md, profile, f"{tag}:{p}", pin)) for p, md in jobs]
             )
         return run
 
-    async def run_lanes(groups, tag):
+    async def run_lanes(groups, tag, pin=""):
         # groups: {profile: [(path, mode)]}. Returns (results, blocked_profiles).
         profiles = list(groups.keys())
         outs = await ctx.parallel(
-            [lane_thunk(p, exclusive_of.get(p, False), groups[p], tag) for p in profiles]
+            [lane_thunk(p, exclusive_of.get(p, False), groups[p], tag, pin) for p in profiles]
         )
         results, dead = [], []
         for p, out in zip(profiles, outs):
@@ -175,10 +185,19 @@ async def workflow(ctx):
         return results, dead
 
     per_journey = {}
+    # Every finding any validator returned, from every lane and round, tagged with its journey and build.
+    # It reaches the report whatever stops the run, so a failed or skipped dedupe cannot lose one.
+    raw = []
 
     def note(results):
         for r in results:
             per_journey[str(r.get("journey"))] = r.get("state")
+
+    def collect(results):
+        for r in results:
+            for f in r.get("findings") or []:
+                tag = {"journey": r.get("journey"), "commit": r.get("commit")}
+                raw.append({**tag, **f} if isinstance(f, dict) else {**tag, "finding": f})
 
     ctx.phase("Validate")
     first = {}
@@ -186,14 +205,15 @@ async def workflow(ctx):
         first[str(lane.get("profile"))] = [_journey_entry(e, default_mode) for e in (lane.get("journeys") or [])]
     results, dead = await run_lanes(first, "validate")
     note(results)
+    collect(results)
 
     iteration, hard_stop = 0, None
     fixed, parked, product_questions, attempted = [], [], [], []
     # Every deduped regression, recorded before any exit, so an early stop cannot drop one.
     known = []
     land_commit = ""
-    if dead:
-        hard_stop = f"environment: every journey blocked in lane(s) {dead}"
+    # A blocked lane stops fixing, but only after the working lanes' findings are deduped and recorded.
+    stop_after_dedupe = f"environment: every journey blocked in lane(s) {dead}" if dead else None
 
     while hard_stop is None:
         ctx.phase("Dedupe")
@@ -217,6 +237,9 @@ async def workflow(ctx):
         for f in dd.get("regressions") or []:
             if f.get("id") and f.get("id") not in known:
                 known.append(f.get("id"))
+        if stop_after_dedupe:
+            hard_stop = stop_after_dedupe
+            break
         if dd.get("environment_spike"):
             hard_stop = "environment: environment findings spiked"
             break
@@ -246,11 +269,14 @@ async def workflow(ctx):
                     f"Act as the agent defined in {coder_md}. Read it first and follow it. Fix this product defect "
                     f"in an isolated git worktree of {repo} on a new branch journey-fix/{f.get('id')}. Never edit "
                     "journeys or the journeys dir. The acceptance bar is the repo's own gates (tests, lint). "
-                    f"Commit on that branch citing finding {f.get('id')}; do not merge it. Defect: {f}",
+                    f"Commit on that branch citing finding {f.get('id')}; do not merge it. Return commit: the "
+                    f"full SHA your gates passed on. Defect: {f}",
                     label=f"fix:{f.get('id')}", model=m.get("strong"), cwd=repo, schema=FIX,
                 )
                 if not r or r.get("gates") != "pass":
                     raise ValueError(f"fix {f.get('id')} did not pass the repo's gates")
+                if not _sha(r.get("commit")):
+                    raise ValueError(f"fix {f.get('id')} named no full commit SHA for the build its gates passed on")
                 return {**f, "fix": r}
             return run
 
@@ -272,7 +298,7 @@ async def workflow(ctx):
             "a review before a change reaches that branch, open the review and report the fix not landed; never "
             "bypass a review or branch protection. Run the repo's gates once on the combined result and revert "
             "any branch that broke them; return gates 'pass' only when they pass on the final commit, and that "
-            "commit. Return the landed and not-landed finding ids. "
+            "commit as its full SHA (never a branch name). Return the landed and not-landed finding ids. "
             f"Fixes: {[{'id': r.get('id'), 'fix': r.get('fix')} for r in ready]}",
             label=f"land:{iteration}", model=m.get("strong"), cwd=repo, schema=LAND,
         )
@@ -282,7 +308,12 @@ async def workflow(ctx):
                 parked.append({"id": r.get("id"), "why": "post-land gates did not pass"})
             hard_stop = f"post-land gates did not pass on {land_branch}"
             break
-        land_commit = str(land.get("commit") or land_branch)
+        if not _sha(land.get("commit")):
+            for r in ready:
+                parked.append({"id": r.get("id"), "why": "landing named no full commit SHA to re-verify against"})
+            hard_stop = f"landing on {land_branch} named no full commit SHA"
+            break
+        land_commit = land.get("commit")
         landed = [r for r in ready if r.get("id") in landed_ids]
         for r in ready:
             if r.get("id") not in landed_ids:
@@ -305,21 +336,28 @@ async def workflow(ctx):
             groups.setdefault(profile_of.get(j, "default"), []).append(
                 (j, f"changed-only({steps}) against {land_commit}")
             )
-        again, dead = await run_lanes(groups, f"revalidate:{iteration}")
-        note(again)
-        state_of = {}
+        again, dead = await run_lanes(groups, f"revalidate:{iteration}", land_commit)
+        collect(again)
+        # Only a run on the landed build is evidence about it; any other run says nothing about this fix.
+        on_build = []
         for r in again:
+            if r.get("commit") != land_commit:
+                r = {**r, "state": "unverified", "steps": [],
+                     "error": f"ran against {r.get('commit')!r}, not the landed {land_commit}"}
+            on_build.append(r)
+        note(on_build)
+        state_of = {}
+        for r in on_build:
             for s in r.get("steps") or []:
                 state_of[(str(r.get("journey")), str(s.get("id")))] = s.get("state")
         for r in landed:
             pairs = [(j, s) for j, steps in _affected(r) for s in steps]
             if pairs and all(state_of.get(p) == "pass" for p in pairs):
-                fixed.append({"id": r.get("id"), "fix": r.get("fix")})
+                fixed.append({"id": r.get("id"), "fix": r.get("fix"), "commit": land_commit})
             else:
                 parked.append({"id": r.get("id"), "why": "no passing evidence for every affected step after the fix"})
         if dead:
-            hard_stop = f"environment: every journey blocked in lane(s) {dead}"
-            break
+            stop_after_dedupe = f"environment: every journey blocked in lane(s) {dead}"
         # Re-triage: new findings from the revalidation feed the next dedupe.
         results = again
 
@@ -330,13 +368,16 @@ async def workflow(ctx):
         f"Write the single campaign report per the 'Report' section of {skill} to {report_path}. "
         f"Per-journey final state {per_journey}; fixed {fixed}; parked {parked}; still open {open_ids}; "
         f"product questions needing a decision {product_questions}; iterations used {iteration}; hard stop "
-        f"{hard_stop}. Say what was not covered and why. Commit the journeys dir per {convention}. "
+        f"{hard_stop}; every raw validator finding, with its journey and build {raw}. Account for each raw "
+        "finding that no deduped id covers. Say what was not covered and why. Commit the journeys dir per {convention}. "
         "Return the report path and the commit.",
         label="report", model=m.get("cheap"), cwd=repo, schema={"type": "object"},
     )
     return {
         "per_journey": per_journey,
-        "findings": {"fixed": fixed, "open": open_ids, "parked": parked, "product_questions": product_questions},
+        "findings": {
+            "fixed": fixed, "open": open_ids, "parked": parked, "product_questions": product_questions, "raw": raw,
+        },
         "iterations": iteration,
         "hard_stop": hard_stop,
         "report": rep,
