@@ -2,7 +2,8 @@
 
 A scenario maps agent labels to answers, so a run's replies do not depend on call order:
 Crew's ctx.parallel runs tasks concurrently and the stub runs them in sequence.
-An answer {"raise": msg} makes the agent call raise; None makes it return nothing.
+An answer {"raise": msg} makes the agent call raise, {"timeout": msg} makes it time out,
+and None makes it return nothing.
 """
 
 import random
@@ -22,12 +23,16 @@ def answer(scenario, label):
         value = scenario["prefix"][max(hits, key=len)]
     if isinstance(value, dict) and "raise" in value:
         raise RuntimeError(value["raise"])
+    if isinstance(value, dict) and "timeout" in value:
+        raise TimeoutError(value["timeout"])
     return value
 
 
 def sha(k):
     return f"{k + 1:040x}"
 
+
+REPORT = {"path": "/j/r.md", "commit": "e" * 40}
 
 def reg(i):
     return {"id": i, "affected": [{"journey": "j1", "steps": [f"s{i}"]}]}
@@ -48,20 +53,22 @@ def args(**over):
 
 
 def random_scenario(seed, fail_rate=0.25):
-    """Random sightings, recheck results and step failures (None or a raise) for every step."""
+    """Random sightings, recheck results and step failures (None, a raise or a timeout) for every step."""
     rng = random.Random(seed)
 
     def maybe(value):
         roll = rng.random()
-        if roll < fail_rate / 2:
+        if roll < fail_rate / 3:
             return None
+        if roll < fail_rate * 2 / 3:
+            return {"raise": "injected crash"}
         if roll < fail_rate:
-            return {"raise": "injected failure"}
+            return {"timeout": "injected timeout"}
         return value
 
     exact = {"validate:j1": maybe({"state": "fail", "commit": sha(0), "findings": [{"id": "x"}],
                                    "steps": [{"id": f"s{i}", "state": "fail"} for i in POOL]}),
-             "report": {}}
+             "report": maybe(REPORT)}
     for i in POOL:
         exact[f"fix:{i}"] = maybe({"branch": f"b{i}", "gates": "pass", "commit": "c" * 40})
     for k in range(6):
@@ -94,6 +101,26 @@ def x107(final_dedupe):
             "revalidate:2:j1": {"state": "fail", "commit": sha(2), "findings": [{"id": "R1"}],
                                 "steps": [{"id": "sR1", "state": "fail"}, {"id": "sR2", "state": "pass"}]},
             "dedupe:2": final_dedupe,
-            "report": {},
+            "report": REPORT,
+        },
+    }
+
+
+def x117(recheck):
+    """GPT round 6 (X117): R1 fixed on B, R2 lands on C, and C's recheck crashes, times out or gives no rows."""
+    sc = x107(dedupe())
+    sc["exact"]["revalidate:2:j1"] = recheck
+    return sc
+
+
+def report_only(report):
+    """GPT round 6 (X117): one open R1 in a report-only run; only the report agent's reply varies."""
+    return {
+        "args": args(fix_loop="report-only"),
+        "exact": {
+            "validate:j1": {"state": "fail", "commit": sha(0), "findings": [{"id": "R1"}],
+                            "steps": [{"id": "sR1", "state": "fail"}]},
+            "dedupe:0": dedupe("R1"),
+            "report": report,
         },
     }

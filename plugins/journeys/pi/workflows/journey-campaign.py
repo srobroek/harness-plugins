@@ -97,10 +97,33 @@ def _journey_entry(entry, default_mode):
 
 
 def _absent_on(fid, check, build):
-    # The one gate to "fixed": the latest dedupe succeeded, ran on `build` and did not return fid.
-    # A failed or skipped dedupe, or one on an older build, confirms nothing.
-    return (isinstance(check, dict) and check.get("ok") is True and bool(build)
-            and check.get("build") == build and fid not in (check.get("ids") or []))
+    # The one gate to "fixed": the latest dedupe succeeded, ran on `build`, `build` was observed, and the
+    # dedupe did not return fid. A failed or skipped dedupe, one on an older build, or one on a build a
+    # validator never reported on (crash, timeout, no rows) confirms nothing.
+    return (isinstance(check, dict) and check.get("ok") is True and check.get("observed") is True
+            and bool(build) and check.get("build") == build and fid not in (check.get("ids") or []))
+
+
+def _observed(results, paths, build):
+    # A build is observed only when every journey dispatched on it came back from a validator that
+    # finished on that build with a findings list (empty counts) and step results. A crash, a timeout,
+    # a missing reply, a blocked lane or a run on another build leaves the whole build unobserved.
+    if not build or not paths:
+        return False
+    for path in paths:
+        if not any(
+            isinstance(r, dict) and str(r.get("journey")) == path and r.get("state") != "blocked"
+            and r.get("commit") == build and isinstance(r.get("findings"), list)
+            and isinstance(r.get("steps"), list)
+            for r in results
+        ):
+            return False
+    return True
+
+
+def _report_written(rep):
+    # The report counts as written only when its agent named the report path and the commit it landed in.
+    return isinstance(rep, dict) and bool(rep.get("path")) and _sha(rep.get("commit"))
 
 
 def _all_blocked(results):
@@ -243,6 +266,7 @@ async def workflow(ctx):
         # Sandbox builtins only: Crew's workflow sandbox has no next() or iter().
         only = list(seen)
         build = only[0] if len(only) == 1 and _sha(only[0]) else None
+    observed = _observed(results, [p for jobs in first.values() for p, _ in jobs], build)
     results = bind(results, build)
 
     iteration, hard_stop = 0, None
@@ -284,7 +308,7 @@ async def workflow(ctx):
             label=f"dedupe:{iteration}", model=m.get("strong"), cwd=repo, schema=DEDUPE,
         )
         if not isinstance(dd, dict):
-            check = {"ok": False, "build": build, "ids": []}
+            check = {"ok": False, "build": build, "ids": [], "observed": observed}
             for i in known + [p.get("id") for p in pending] + [f.get("id") for f in fixed]:
                 gap(i, f"dedupe:{iteration}", f"dedupe failed on build {build}; state unconfirmed")
             hard_stop = "dedupe failed"
@@ -299,15 +323,21 @@ async def workflow(ctx):
         # build only, so a fixed id it returns was seen again after its fix: withdraw the credit. The
         # no-retry rule (attempted) still holds, so it ends the run open.
         again_ids = [f.get("id") for f in dd.get("regressions") or [] if f.get("id")]
-        check = {"ok": True, "build": build, "ids": again_ids}
+        check = {"ok": True, "build": build, "ids": again_ids, "observed": observed}
+        blind = f"build {build} unobserved: a validator crashed, timed out or returned no rows; state unconfirmed"
         for f in [f for f in fixed if not _absent_on(f.get("id"), check, build)]:
             fixed.remove(f)
-            reopened.append({"id": f.get("id"), "fixed_on": f.get("commit"), "seen_on": build})
+            if f.get("id") in again_ids:
+                reopened.append({"id": f.get("id"), "fixed_on": f.get("commit"), "seen_on": build})
+            else:
+                gap(f.get("id"), f"dedupe:{iteration}", blind)
         for p in pending:
             if _absent_on(p.get("id"), check, build):
                 fixed.append({**p, "confirmed_on": build})
-            else:
+            elif p.get("id") in again_ids:
                 reopened.append({"id": p.get("id"), "fixed_on": p.get("commit"), "seen_on": build})
+            else:
+                gap(p.get("id"), f"dedupe:{iteration}", blind)
         pending = []
         if stop_after_dedupe:
             hard_stop = stop_after_dedupe
@@ -414,6 +444,7 @@ async def workflow(ctx):
                 (j, f"changed-only({steps}) against {land_commit}")
             )
         again, dead = await run_lanes(groups, f"revalidate:{iteration}", land_commit)
+        observed = _observed(again, list(steps_of.keys()), land_commit)
         # Only a run on the landed build is evidence about it, or may feed the next round.
         on_build = bind(again, land_commit)
         state_of = {}
@@ -453,10 +484,12 @@ async def workflow(ctx):
         f"{hard_stop}; gaps, findings a failed or errored step left open and unconfirmed {gaps}; every raw validator finding, with its journey and build {raw}; stale findings from "
         f"runs on another build, not acted on {stale}. Account for each raw "
         "finding that no deduped id covers. Say what was not covered and why. Commit the journeys dir per {convention}. "
-        "Return the report path and the commit.",
-        label="report", model=m.get("cheap"), cwd=repo, schema={"type": "object"},
+        "Return path: the report path, and commit: the full SHA of the commit that holds it.",
+        label="report", model=m.get("cheap"), cwd=repo,
+        schema={"type": "object", "properties": {"path": {"type": "string"}, "commit": {"type": "string"}},
+                "required": ["path", "commit"]},
     )
-    return {
+    result = {
         "per_journey": per_journey,
         "findings": {
             "fixed": fixed, "open": open_ids, "parked": parked, "reopened": reopened,
@@ -467,3 +500,8 @@ async def workflow(ctx):
         "hard_stop": hard_stop,
         "report": rep,
     }
+    if not _report_written(rep):
+        # Every mode ends with its report. Without one the run fails; the findings ride in the error.
+        raise RuntimeError(f"report not written to {report_path}: report agent returned {rep!r}; "
+                           f"run state {result!r}")
+    return result

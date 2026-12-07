@@ -63,7 +63,11 @@ state follows the latest build that saw it: a fixed defect that a later
 build shows again is listed in `reopened` and counted open, and it is not
 retried. A defect is fixed only when a dedupe that succeeded on the latest
 build no longer returns it; a failed or errored recheck or dedupe leaves
-every finding it covers open, with an entry in `gaps`. Without the tool, or with `fix-direct`, follow the steps below.
+every finding it covers open, with an entry in `gaps`. A build counts as
+observed only when every validator dispatched on it finished with its
+findings; after a crash, a timeout or an empty reply, no fix is confirmed on
+it. A run whose report agent did not return the report path and its commit
+SHA fails, and the run state is in its error. Without the tool, or with `fix-direct`, follow the steps below.
 
 Launch one `journey-validator` subagent per journey with: journey path,
 journeys-dir path, mode (full or the scoped step set), and the resolved

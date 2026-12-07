@@ -143,9 +143,15 @@ class ScenarioCtx(Ctx):
         self.calls.append((label, prompt))
         try:
             return scenario.answer(self.sc, label)
-        except RuntimeError:
-            # Crew's ctx.agent turns a raising agent into None; so does this stub.
+        except (RuntimeError, TimeoutError):
+            # Crew's ctx.agent turns a raising or timed-out agent into None; so does this stub.
             return None
+
+
+def real_report(reply):
+    # A report counts as written when the agent named its path and the full SHA it was committed in.
+    return (isinstance(reply, dict) and bool(reply.get("path")) and isinstance(reply.get("commit"), str)
+            and len(reply["commit"]) in (40, 64) and all(c in "0123456789abcdef" for c in reply["commit"]))
 
 
 def run_scenario(sc):
@@ -172,7 +178,7 @@ def run_crew(py, path, sc):
 
 class JourneyCampaignWorkflow(unittest.TestCase):
     def test_report_only_keeps_open_defects(self):
-        ctx = Ctx(args(fix_loop="report-only"), {"validate": FAILED, "dedupe": dedupe(R1), "report": {}})
+        ctx = Ctx(args(fix_loop="report-only"), {"validate": FAILED, "dedupe": dedupe(R1), "report": scenario.REPORT})
         out = run(ctx)
         self.assertEqual(out["per_journey"], {"j1": "fail"})
         self.assertEqual(out["findings"]["open"], ["R1"])
@@ -189,7 +195,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
             "validate": FAILED, "dedupe": dd,
             "fix": FIXED,
             "land": LANDED,
-            "revalidate": FAILED, "report": {},
+            "revalidate": FAILED, "report": scenario.REPORT,
         })
         out = run(ctx)
         self.assertIn("budget", out["hard_stop"])
@@ -202,7 +208,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
             "validate": FAILED, "dedupe": dedupe(R1),
             "fix": FIXED,
             "land": {"landed": ["R1"], "not_landed": [], "gates": "fail"},
-            "revalidate": PASSED, "report": {},
+            "revalidate": PASSED, "report": scenario.REPORT,
         })
         out = run(ctx)
         self.assertEqual(out["findings"]["fixed"], [])
@@ -214,7 +220,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
             "validate": FAILED, "dedupe": once(R1),
             "fix": FIXED,
             "land": LANDED,
-            "revalidate": PASSED, "report": {},
+            "revalidate": PASSED, "report": scenario.REPORT,
         })
         out = run(ctx)
         land = next(p for label, p in ctx.calls if label.startswith("land"))
@@ -235,7 +241,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
                 "validate": FAILED, "dedupe": dedupe(reg),
                 "fix": FIXED,
                 "land": {"landed": ["R1"], "not_landed": [], "gates": "pass", "commit": SHA_A},
-                "revalidate": PASSED, "report": {},
+                "revalidate": PASSED, "report": scenario.REPORT,
             })
             out = run(ctx)
             self.assertEqual(out["findings"]["fixed"], [], reg)
@@ -252,7 +258,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
             "validate": FAILED, "dedupe": dedupe(reg),
             "fix": FIXED,
             "land": LANDED,
-            "revalidate": reval, "report": {},
+            "revalidate": reval, "report": scenario.REPORT,
         })
         out = run(ctx)
         self.assertEqual(out["findings"]["fixed"], [])
@@ -263,7 +269,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
     def test_pass_on_another_build_is_not_credited(self):
         ctx = Ctx(args(), {
             "validate": FAILED, "dedupe": dedupe(R1), "fix": FIXED, "land": LANDED,
-            "revalidate": {**PASSED, "commit": SHA_B}, "report": {},
+            "revalidate": {**PASSED, "commit": SHA_B}, "report": scenario.REPORT,
         })
         out = run(ctx)
         self.assertEqual(out["findings"]["fixed"], [])
@@ -274,7 +280,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
         no_commit = {k: v for k, v in PASSED.items() if k != "commit"}
         ctx = Ctx(args(), {
             "validate": FAILED, "dedupe": dedupe(R1), "fix": FIXED, "land": LANDED,
-            "revalidate": no_commit, "report": {},
+            "revalidate": no_commit, "report": scenario.REPORT,
         })
         self.assertEqual(run(ctx)["findings"]["fixed"], [])
 
@@ -284,7 +290,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
                 k: v for k, v in LANDED.items() if k != "commit"}
             ctx = Ctx(args(), {
                 "validate": FAILED, "dedupe": dedupe(R1), "fix": FIXED, "land": land,
-                "revalidate": PASSED, "report": {},
+                "revalidate": PASSED, "report": scenario.REPORT,
             })
             out = run(ctx)
             self.assertEqual(out["findings"]["fixed"], [], commit)
@@ -295,7 +301,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
         ctx = Ctx(args(), {
             "validate": FAILED, "dedupe": dedupe(R1),
             "fix": {"branch": "b", "gates": "pass"}, "land": LANDED,
-            "revalidate": PASSED, "report": {},
+            "revalidate": PASSED, "report": scenario.REPORT,
         })
         out = run(ctx)
         self.assertEqual(out["findings"]["fixed"], [])
@@ -304,7 +310,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
     def test_revalidate_prompt_pins_the_landed_sha(self):
         ctx = Ctx(args(), {
             "validate": FAILED, "dedupe": dedupe(R1), "fix": FIXED, "land": LANDED,
-            "revalidate": PASSED, "report": {},
+            "revalidate": PASSED, "report": scenario.REPORT,
         })
         run(ctx)
         reval = next(p for label, p in ctx.calls if label.startswith("revalidate"))
@@ -321,7 +327,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
         def val(label, _prompt):
             return FAILED if label.endswith(":j1") else blocked
 
-        ctx = Ctx(self.two_lanes(), {"validate": val, "dedupe": dedupe(R1), "report": {}})
+        ctx = Ctx(self.two_lanes(), {"validate": val, "dedupe": dedupe(R1), "report": scenario.REPORT})
         out = run(ctx)
         self.assertIn("environment", out["hard_stop"])
         self.assertTrue(any(label.startswith("dedupe") for label, _ in ctx.calls))
@@ -348,7 +354,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
 
         ctx = Ctx(self.two_lanes(), {
             "validate": FAILED, "dedupe": dd, "fix": FIXED, "land": LANDED,
-            "revalidate": reval, "report": {},
+            "revalidate": reval, "report": scenario.REPORT,
         })
         out = run(ctx)
         self.assertIn("environment", out["hard_stop"])
@@ -360,7 +366,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
         self.assertEqual(sum(1 for label, _ in ctx.calls if label.startswith("fix")), 1)
 
     def test_failed_dedupe_keeps_raw_findings(self):
-        ctx = Ctx(args(), {"validate": FAILED, "dedupe": None, "report": {}})
+        ctx = Ctx(args(), {"validate": FAILED, "dedupe": None, "report": scenario.REPORT})
         out = run(ctx)
         self.assertEqual(out["hard_stop"], "dedupe failed")
         self.assertEqual([f["id"] for f in out["findings"]["raw"]], ["x"])
@@ -383,7 +389,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
         on_b = {**FAILED, "commit": SHA_B, "steps": [{"id": "s2", "state": "fail"}], "findings": [{"id": "y"}]}
         ctx = Ctx(args(), {
             "validate": FAILED, "dedupe": dd, "fix": FIXED, "land": LANDED,
-            "revalidate": on_b, "report": {},
+            "revalidate": on_b, "report": scenario.REPORT,
         })
         out = run(ctx)
         self.assertEqual(self.acted(ctx), ["fix:R1", "land:1", "revalidate:1:j1"])
@@ -393,14 +399,14 @@ class JourneyCampaignWorkflow(unittest.TestCase):
 
     def test_first_round_finding_on_another_build_triggers_nothing(self):
         for result in ({**FAILED, "commit": SHA_B}, {k: v for k, v in FAILED.items() if k != "commit"}):
-            ctx = Ctx(args(build_sha=SHA_A), {"validate": result, "dedupe": dedupe(R1), "report": {}})
+            ctx = Ctx(args(build_sha=SHA_A), {"validate": result, "dedupe": dedupe(R1), "report": scenario.REPORT})
             out = run(ctx)
             self.assertEqual(self.acted(ctx), [], result)
             self.assertFalse(any(label.startswith("dedupe") for label, _ in ctx.calls), result)
             self.assertEqual([f["id"] for f in out["findings"]["stale"]], ["x"], result)
 
     def test_first_round_pins_build_sha(self):
-        ctx = Ctx(args(build_sha=SHA_A), {"validate": PASSED, "dedupe": dedupe(), "report": {}})
+        ctx = Ctx(args(build_sha=SHA_A), {"validate": PASSED, "dedupe": dedupe(), "report": scenario.REPORT})
         run(ctx)
         self.assertIn(SHA_A, next(p for label, p in ctx.calls if label.startswith("validate")))
 
@@ -415,7 +421,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
             return FAILED if label.endswith(":j1") else {**FAILED, "commit": SHA_B}
 
         ctx = Ctx(args(lanes=[{"profile": "web", "journeys": ["j1", "j2"]}]),
-                  {"validate": val, "dedupe": dedupe(R1), "report": {}})
+                  {"validate": val, "dedupe": dedupe(R1), "report": scenario.REPORT})
         out = run(ctx)
         self.assertEqual(self.acted(ctx), [])
         self.assertIn("build", out["hard_stop"])
@@ -427,7 +433,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
         for budget in (0, -1, "0"):
             ctx = Ctx(args(max_iter=budget), {
                 "validate": FAILED, "dedupe": dedupe(R1), "fix": FIXED, "land": LANDED,
-                "revalidate": PASSED, "report": {},
+                "revalidate": PASSED, "report": scenario.REPORT,
             })
             out = run(ctx)
             self.assertEqual(self.acted(ctx), [], budget)
@@ -443,7 +449,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
     def test_missing_budget_defaults_to_three(self):
         a = args()
         del a["max_iter"]
-        ctx = Ctx(a, {"validate": PASSED, "dedupe": dedupe(), "report": {}})
+        ctx = Ctx(a, {"validate": PASSED, "dedupe": dedupe(), "report": scenario.REPORT})
         self.assertEqual(run(ctx)["iterations"], 0)
 
     # Invariant 5: the workflow uses only names Crew's sandbox provides.
@@ -455,7 +461,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
 
     def test_unpinned_build_is_taken_from_the_validators_under_sandbox_builtins(self):
         ctx = Ctx(args(), {"validate": FAILED, "dedupe": once(R1), "fix": FIXED, "land": LANDED,
-                           "revalidate": PASSED, "report": {}})
+                           "revalidate": PASSED, "report": scenario.REPORT})
         out = run(ctx)
         self.assertIsNone(out["hard_stop"])
         self.assertEqual([f["id"] for f in out["findings"]["fixed"]], ["R1"])
@@ -476,7 +482,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
         ctx = Ctx(args(), {
             "validate": {**FAILED, "commit": b}, "dedupe": lambda *_: next(dds), "fix": FIXED,
             "land": lambda *_: next(lands), "revalidate": lambda label, _p: reval[label.rsplit(":", 1)[0]],
-            "report": {},
+            "report": scenario.REPORT,
         })
         out = run(ctx)
         self.assertEqual([f["id"] for f in out["findings"]["fixed"]], ["R2"])
@@ -518,7 +524,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
 
             ctx = Ctx(args(max_iter=rng.randint(0, 4)), {
                 "validate": {**FAILED, "commit": "e" * 40}, "dedupe": dd, "fix": FIXED,
-                "land": land, "revalidate": reval, "report": {},
+                "land": land, "revalidate": reval, "report": scenario.REPORT,
             })
             out = run(ctx)["findings"]
             fixed = {f["id"]: land_round[f["commit"]] for f in out["fixed"]}
@@ -571,17 +577,66 @@ class JourneyCampaignWorkflow(unittest.TestCase):
         self.assertIn("R1", f["open"])
         self.assertIn("R1", [g["id"] for g in f["gaps"]])
 
+    def test_crashed_recheck_withdraws_every_fix(self):
+        # X117: R1 fixed on B, R2 lands on C, and C's recheck crashes, times out or returns no rows. C was
+        # never observed, so the empty dedupe on C confirms nothing: R1 and R2 both stay open with gaps.
+        for recheck in (None, {"raise": "validator crashed"}, {"timeout": "validator timed out"},
+                        {"state": "pass", "commit": scenario.sha(2), "steps": [{"id": "sR2", "state": "pass"}]}):
+            f = run_scenario(scenario.x117(recheck))["findings"]
+            self.assertEqual(f["fixed"], [], recheck)
+            self.assertEqual(sorted(f["open"]), ["R1", "R2"], recheck)
+            self.assertTrue({"R1", "R2"} <= {g["id"] for g in f["gaps"]}, recheck)
+            self.assertEqual(f["reopened"], [], recheck)
+
+    def test_observed_recheck_still_confirms(self):
+        # The control for the case above: the same run with C's recheck answered confirms both fixes.
+        sc = scenario.x117({"state": "pass", "commit": scenario.sha(2), "findings": [],
+                            "steps": [{"id": "sR1", "state": "pass"}, {"id": "sR2", "state": "pass"}]})
+        f = run_scenario(sc)["findings"]
+        self.assertEqual(sorted(x["id"] for x in f["fixed"]), ["R1", "R2"])
+        self.assertEqual(f["open"], [])
+
+    def test_unwritten_report_fails_the_run(self):
+        # X117: a report agent that raises, times out, returns nothing or names no report fails the run.
+        for report in (None, {"raise": "report crashed"}, {"timeout": "t"}, {}, {"path": "/j/r.md"},
+                       {"path": "/j/r.md", "commit": "main"}):
+            with self.assertRaisesRegex(RuntimeError, "report", msg=report):
+                run_scenario(scenario.report_only(report))
+        out = run_scenario(scenario.report_only(scenario.REPORT))
+        self.assertEqual(out["findings"]["open"], ["R1"])
+        self.assertEqual(out["report"], scenario.REPORT)
+
+    def test_unwritten_report_keeps_the_findings_in_the_error(self):
+        with self.assertRaises(RuntimeError) as err:
+            run_scenario(scenario.report_only(None))
+        self.assertIn("R1", str(err.exception))
+
     def test_random_step_failures_never_leave_a_fixed_state(self):
         # Property: inject None or a raise into any step at random. A fixed id needs the last dedupe to have
         # succeeded, to have run after the last recheck, and not to have returned it. Every id any dedupe
         # returned is fixed or open, never both; after a failed last dedupe nothing is fixed and every
         # known id has a gap.
+        # A crash, a timeout or a reply with no rows on the last build's validator leaves it unobserved,
+        # so nothing is fixed; and a run whose report was not written fails instead of returning.
+        def real(reply):
+            return isinstance(reply, dict) and isinstance(reply.get("findings"), list) and "raise" not in reply
+
         for seed in range(400):
             sc = scenario.random_scenario(seed)
             ctx = ScenarioCtx(sc)
-            out = run(ctx)["findings"]
+            written = real_report(sc["exact"]["report"])
+            try:
+                out = run(ctx)["findings"]
+            except RuntimeError as exc:
+                self.assertIn("report", str(exc), seed)
+                self.assertFalse(written, seed)
+                continue
+            self.assertTrue(written, seed)
             fixed = [f["id"] for f in out["fixed"]]
             labels = [label for label, _ in ctx.calls]
+            checks = [label for label in labels if label.startswith(("validate", "revalidate"))]
+            if fixed:
+                self.assertTrue(real(sc["exact"].get(checks[-1])), (seed, checks[-1]))
             dds = [i for i, label in enumerate(labels) if label.startswith("dedupe")]
             known = set()
             for i in dds:
@@ -599,6 +654,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
             self.assertFalse(set(fixed) & {r["id"] for r in (reply or {}).get("regressions", [])}, seed)
         for seed in range(400):
             sc = scenario.random_scenario(seed, fail_rate=0.4)
+            sc["exact"]["report"] = scenario.REPORT
             ctx = ScenarioCtx(sc)
             out = run(ctx)
             if out["hard_stop"] == "dedupe failed":
@@ -613,11 +669,22 @@ class JourneyCampaignWorkflow(unittest.TestCase):
         if not py:
             self.skipTest("Kiro Crew's Python is not installed; set KIROCREW_PYTHON")
         cases = [scenario.x107(None), scenario.x107({"raise": "x"}), scenario.x107(scenario.dedupe("R1"))]
+        cases += [scenario.x117(None), scenario.x117({"raise": "x"}), scenario.x117({"timeout": "t"})]
         cases += [scenario.random_scenario(seed) for seed in range(12)]
+        failing = [scenario.report_only(r) for r in (None, {"raise": "x"}, {"timeout": "t"}, {})]
         for path in SHIPPED:
+            for n, sc in enumerate(failing):
+                crew = run_crew(py, path, sc)
+                self.assertFalse(crew["ok"], (path, n, crew))
+                self.assertIn("report", crew["error"] or "", (path, n))
+                with self.assertRaisesRegex(RuntimeError, "report"):
+                    asyncio.run(load_from(path)(ScenarioCtx(sc)))
             for n, sc in enumerate(cases):
                 crew = run_crew(py, path, sc)
-                self.assertTrue(crew["ok"], (path, n, crew))
+                stub_failed = not real_report(sc["exact"]["report"])
+                self.assertEqual(crew["ok"], not stub_failed, (path, n, crew))
+                if stub_failed:
+                    continue
                 stub = asyncio.run(load_from(path)(ScenarioCtx(sc)))
                 for key in ("fixed", "open", "reopened", "gaps", "parked"):
                     self.assertEqual(crew["result"]["findings"][key], stub["findings"][key], (path, n, key))
