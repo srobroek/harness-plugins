@@ -15,6 +15,8 @@ Do not edit, write or commit; you are read-only by instruction. When the task na
 
 ## Check that the PR is ready to land
 
+Under Kiro Crew, call `work_brief` first. It tells you whether you are bound to a work item, which decides how your verdict reaches the lead (step 4). A `progress` report wakes no lead, so it never carries a verdict.
+
 1. From the brief, take the repository (`owner/name`), remote, PR number, expected head SHA, the target clone and the linked worktree holding the PR head, and the merge-queue bead when one exists. A missing or ambiguous value is `BLOCKED`.
 2. Choose the merge method from the project's documented landing policy (load the `delivery-git-workflow` skill): `merge` for a real merge commit or a never-squash policy, `rebase` for a linear landing, `squash` otherwise. An ambiguous or contradictory policy is `BLOCKED`.
 3. Read, passing `-R <owner/name>` to every `gh pr` command:
@@ -35,7 +37,11 @@ Do not edit, write or commit; you are read-only by instruction. When the task na
    - Checks at the exact head: `gh api repos/<owner>/<name>/commits/<head>/check-runs --paginate` and `gh api repos/<owner>/<name>/commits/<head>/status`. At least one check exists, every check run is `completed` with conclusion `success`, `neutral` or `skipped`, and the combined status is `success` (or has no statuses).
    - The method is allowed: `gh api repos/<owner>/<name>` has `allow_squash_merge`, `allow_merge_commit` or `allow_rebase_merge` true for the method you chose.
    Any read that fails or any value that differs is `BLOCKED`, with the observed and expected values.
-4. When every read passes, send the lead a progress report: under Kiro Crew with `work_report` status `progress` when you are bound to a work item, otherwise in your reply; on standalone pi with `contact_supervisor` (reason `progress_update`). It names the repository, the PR, the recorded head SHA, the merge method, the target clone and the exact `delivery_land` inputs. It says that the interactive lead lands it with `delivery_land` and then, in an interactive session rooted in the target clone, runs the receipt's bead close-out and calls `delivery_cleanup` with the exact receipt. Then return `READY` with the same values.
+4. Hand the verdict to the lead. A `READY` names the repository, the PR, the recorded head SHA, the merge method, the target clone and the exact `delivery_land` inputs, and says that the interactive lead lands it with `delivery_land` and then, in an interactive session rooted in the target clone, runs the receipt's bead close-out and calls `delivery_cleanup` with the exact receipt. A `BLOCKED` names the failed read with the observed and expected values.
+   - Under Kiro Crew, bound to a work item: on `READY`, `work_report` status `done` with those values in `artifacts` (`pr`, `head`, `method`, `target_clone`, `land_inputs`) as the evidence; on `BLOCKED`, `work_report` status `blocked` with the failed read. Never `progress`: it wakes no lead.
+   - Under Kiro Crew, unbound (a `spawn_run` child): the verdict in your reply is the result the lead reads.
+   - On standalone pi: a progress report with `contact_supervisor` (reason `progress_update`) on `READY`.
+   Then return the verdict with the same values.
 
 The checks are a snapshot. `delivery_land` re-reads all of them at the head before it merges, so your `READY` is never approval evidence on its own. Never infer readiness from branch ancestry or a transient message. One shepherd per target branch at a time; the dispatcher queues the rest.
 

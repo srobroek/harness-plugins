@@ -193,6 +193,53 @@ test("the delivery orchestrator routes a spawn_run child's questions through its
   expect(body).toContain("Never post your own verdict on a head you changed")
 })
 
+/** Every shipped or source form of the delivery orchestrator, keyed by its path under plugins/delivery. */
+const ORCHESTRATOR_FORMS = [
+  "agents.src/orchestrator.md",
+  "common/agents/orchestrator.omp.md",
+  "common/agents/orchestrator.opencode.md",
+  "opencode/agents/orchestrator.md",
+  "common/agents/orchestrator.pi.md",
+  "pi/agents/orchestrator.md",
+] as const
+
+/** The approval rules every orchestrator form states word for word, so no harness lets the orchestrator approve its own change. */
+const SELF_APPROVAL_RULES = [
+  "An approval does not carry over a rebase, including a stacked-PR retarget: post the `git range-diff` in a PR comment, check the conflicted lines in the diff, and have the different-family reviewer approve the new head.",
+  "Nobody approves a change they directed. Every change you directed needs an independent reviewer on a different model family, and READY needs that reviewer's approval of the exact new head.",
+  "A narrow delta on top of an already approved head still needs a new approval. A format fix, a rebuilt dist, a lint fix or a conflict-free rebase qualifies as narrow. Send the different-family reviewer a focused delta review: the `git range-diff` from the approved head to the new head, and the check output. Its approval must name the new SHA. Never post your own verdict on a head you changed",
+]
+
+test("every delivery orchestrator form agrees that no orchestrator approves a head it changed", () => {
+  for (const form of ORCHESTRATOR_FORMS) {
+    const body = readFileSync(path.join(PLUGINS, "delivery", form), "utf8")
+    for (const rule of SELF_APPROVAL_RULES) expect({ form, has: body.includes(rule) }).toEqual({ form, has: true })
+    expect({ form, body }).not.toMatchObject({ body: expect.stringMatching(/needs no new reviewer|post it with your verdict|carries over a rebase only when/i) })
+  }
+  // A form that lands itself must make delivery_land check the approval at the head.
+  for (const form of ORCHESTRATOR_FORMS.filter((f) => !f.includes("pi"))) {
+    const land = readFileSync(path.join(PLUGINS, "delivery", form), "utf8").split("\n").find((line) => line.startsWith("- Land only with `delivery_land`"))
+    expect({ form, land }).toMatchObject({ land: expect.stringContaining("`requireApproval: true`") })
+  }
+})
+
+test("a bound pi delivery agent reports a readiness result with a status that wakes the lead", () => {
+  // progress wakes no conductor; READY is done with evidence, BLOCKED is blocked, an unbound child answers in its result.
+  for (const id of ["shepherd", "orchestrator"]) {
+    const body = readFileSync(path.join(PLUGINS, "delivery", "common", "agents", `${id}.pi.md`), "utf8")
+    expect({ id, body }).not.toMatchObject({ body: expect.stringMatching(/`work_report` status `progress` when you are bound/) })
+    expect({ id, body }).not.toMatchObject({ body: expect.stringMatching(/Hand that to the interactive lead as a progress report/) })
+    expect({ id, has: body.includes("call `work_brief` first") }).toEqual({ id, has: true })
+  }
+  const shepherd = readFileSync(path.join(PLUGINS, "delivery", "common", "agents", "shepherd.pi.md"), "utf8")
+  expect(shepherd).toContain("`work_report` status `done`")
+  expect(shepherd).toContain("`work_report` status `blocked`")
+  for (const readme of ["README.md", "pi/README.md"])
+    expect({ readme, text: readFileSync(path.join(PLUGINS, "delivery", readme), "utf8") }).not.toMatchObject({
+      text: expect.stringMatching(/to the interactive session as a progress report/),
+    })
+})
+
 test("no two pi packages ship different agents of one name", () => {
   // pi-subagents loads every package's agents; two different ones of a name make the pick arbitrary.
   // A byte-identical copy (one agent several plugins share) is the same agent.

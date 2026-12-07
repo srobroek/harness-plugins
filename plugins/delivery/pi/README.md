@@ -465,7 +465,9 @@ The pi package (`@srobroek/pi-delivery`, `plugins/delivery/pi`) ships these part
   `spawn_steer`, `spawn_continue` and `spawn_list` to steer, resume and list runs.
   They call `work_brief` first: a worker bound to a work item asks and updates
   the lead with `work_report`, and a `spawn_run` child returns numbered questions
-  in its result and is resumed with `spawn_continue`. Remote-host work goes through
+  in its result and is resumed with `spawn_continue`. A bound worker hands a
+  result the lead must act on with `done`, `question` or `blocked`: `progress`
+  wakes no lead. Remote-host work goes through
   `session_create(crew=..., work_item=...)` from the owner's conductor only.
   - The orchestrator asks the lead for decisions through `contact_supervisor` on
     pi. Under Kiro Crew it uses `work_report` status `question` when bound to a
@@ -487,7 +489,10 @@ The pi package (`@srobroek/pi-delivery`, `plugins/delivery/pi`) ships these part
     - a mergeable state
     - a merge method the repository allows
   - The shepherd hands back the exact `delivery_land` inputs and the target clone,
-    and the orchestrator passes them to the interactive session as a progress report.
+    and the orchestrator passes them to the interactive session on a channel
+    that wakes it: on pi a `contact_supervisor` progress report; under Kiro Crew,
+    when bound to a work item, `work_report` status `done` (or `question` while
+    other tasks remain), never `progress`, and otherwise its result.
   - The interactive lead then runs `delivery_land` itself and confirms the merge.
   - Pi's `delivery_cleanup` refuses another repository from the current session.
     So the lead then opens an interactive session rooted in the target clone and runs
