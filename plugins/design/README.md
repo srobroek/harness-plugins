@@ -387,14 +387,16 @@ The four agents keep their contracts and list their pi tools explicitly:
 
 Each agent loads the package extension, and pi-web-access when it has web tools, through
 `subagentOnlyExtensions`. `ui-ux-specialist` may start only `design-critic`,
-`a11y-auditor`, `scout` and `worker`. It asks its intent questions through
-`contact_supervisor` and continues with the answers. The agents pin no model. Set one with
+`a11y-auditor`, `scout` and `worker`. On standalone pi it asks its intent questions
+through `contact_supervisor` and continues with the answers. The agents pin no model. Set one with
 `subagents.agentOverrides.<name>.model` in pi's settings.
 
 Under Kiro Crew, where the pi-subagents launch tool is blocked, `ui-ux-specialist` and the
 prompts launch children with `spawn_run` (a model per task) or `workflow_run`, brief each
-child to act as the agent file, and ask the lead by ending the turn with the questions
-(the caller answers with `spawn_continue`). Critique adds the Crew
+child to act as the agent file of the package that ships it (`/council-product` reads
+`council-advocate` and `council-skeptic` from `@srobroek/pi-debate`), and ask the lead,
+intent questions included, by ending the turn with the questions (the caller answers with
+`spawn_continue`). Critique adds the Crew
 `design-critique` skill's NN/g severity, live-preview edits can use the Crew `design-tweak`
 app, and the phase order follows the Crew `frontend-design-workflow` skill.
 

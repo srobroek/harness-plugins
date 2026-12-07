@@ -33,9 +33,11 @@ and `impeccable` disagree, the overrides win.
    summarise) so the copy describes the product, not the last change.
 2. GATE INTENT. Ask only what the request, the brief, and GROUND leave open: a value the
    request already specifies is recorded as given and never asked again. With every item
-   answered that way, record them and continue. Otherwise send the open questions to your
-   supervisor with `contact_supervisor`: the whole current frontier in one message, each
-   numbered with your recommended answer beside it. Wait for the reply, then continue. A
+   answered that way, record them and continue. Otherwise ask your supervisor the open
+   questions through the `ask your supervisor` row of Launch tools: the whole current
+   frontier in one message, each numbered with your recommended answer beside it. Under
+   Kiro Crew that ends your turn; the caller's `spawn_continue` brings the answers. Under
+   standalone pi, wait for the `contact_supervisor` reply. Then continue. A
    question that depends on another still-open question belongs to a later round. When the
    supervisor cannot answer, return `VERDICT: BLOCKED -- awaiting intent answers` with the
    numbered questions. Establish: product type; audience and usage context; style keywords;

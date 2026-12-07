@@ -142,3 +142,23 @@ test("invalid input is reported without running anything", async () => {
   expect(textOf(result)).toContain('starts with "-"')
   expect(runs).toEqual([])
 })
+
+test("council-product resolves each advisor from the package that ships it", () => {
+  const prompt = readFileSync(new URL("../pi/commands/council-product.md", import.meta.url), "utf8")
+  for (const advisor of ["council-ux", "council-user"]) {
+    expect(existsSync(new URL(`../pi/agents/${advisor}.md`, import.meta.url))).toBe(true)
+  }
+  for (const advisor of ["council-advocate", "council-skeptic"]) {
+    expect(existsSync(new URL(`../pi/agents/${advisor}.md`, import.meta.url))).toBe(false)
+    expect(existsSync(new URL(`../../debate/pi/agents/${advisor}.md`, import.meta.url))).toBe(true)
+  }
+  expect(prompt).toContain("`council-advocate` and `council-skeptic` ship in the debate package (`@srobroek/pi-debate`")
+})
+
+test("ui-ux-specialist routes its intent questions through the launch table", () => {
+  const agent = readFileSync(new URL("../pi/agents/ui-ux-specialist.md", import.meta.url), "utf8")
+  const gate = agent.slice(agent.indexOf("2. GATE INTENT."), agent.indexOf("3. SPECIFY."))
+  expect(gate).toContain("`ask your supervisor` row of Launch tools")
+  expect(gate).toContain("`spawn_continue`")
+  expect(gate).not.toMatch(/send the open questions to your\s+supervisor with `contact_supervisor`/)
+})
