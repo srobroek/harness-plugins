@@ -44,8 +44,6 @@ const depthNone = [
   { plugin: "agent-reviewer", agent: "adversarial-challenger" },
   { plugin: "design", agent: "design-critic" },
   { plugin: "design", agent: "a11y-auditor" },
-  { plugin: "code-challenge", agent: "code-challenger" },
-  { plugin: "code-challenge", agent: "refactor-challenger" },
   { plugin: "speckit-beads", agent: "speckit-verify" },
 ]
 
@@ -61,6 +59,13 @@ describe("shipped reviewer prompts carry the review-depth rules they include", (
     const prompt = shipped("agent-reviewer", "security-auditor")
     for (const phrase of DEPTH_ALL) DEPTH_SECURITY.includes(phrase) ? expect(prompt).toContain(phrase) : expect(prompt).not.toContain(phrase)
   })
+
+  for (const agent of ["code-challenger", "refactor-challenger"]) {
+    test(`code-challenge/${agent} has the chain only`, () => {
+      const prompt = shipped("code-challenge", agent)
+      for (const phrase of DEPTH_ALL) phrase === "cause -> mechanism -> effect" ? expect(prompt).toContain(phrase) : expect(prompt).not.toContain(phrase)
+    })
+  }
 
   for (const { plugin, agent } of depthNone) {
     test(`${plugin}/${agent} has none`, () => {

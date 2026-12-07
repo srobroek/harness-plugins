@@ -9,7 +9,7 @@ Find structure that has no second user.
 
 Apply the seam rule shared with [lens-structure.md](lens-structure.md): whether pluggability is expected is a product question answered at INTAKE (or inferred from signals and logged). Where no signal exists, an extra abstraction is an over-engineering finding here, never a structure gap. Where a signal exists, do not flag the seam.
 
-Propose the inline form and name what must stay (a public contract, a test seam that tests use). Record test protection.
+Propose the inline form and name what must stay (a public contract, a test seam that tests use). Name the alternative the proposal rejected, keeping the abstraction included. Record test protection.
 
 ## Evidence needed
 

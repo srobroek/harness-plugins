@@ -14,6 +14,7 @@ TRIGGER
 - reviewing a diff for defects before merge -> `code-reviewer` agent
 - a single suspected bug -> `quality-code-design`
 - auditing the test suite itself -> `quality-test-audit`
+- security review of a scope or change -> `security-auditor` agent
 
 GATES
 ASK Running benchmarks in interactive mode, once, at INTAKE.

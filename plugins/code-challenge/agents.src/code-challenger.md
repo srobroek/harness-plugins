@@ -143,6 +143,7 @@ small or local work inline:
 {{include review-core}}
 MUST Keep the shell read-only: never modify the repository, a remote or the ledger.
 MUST Stay advisory: every verdict is information for the caller, never a gate.
+MUST State each claim's impact as cause -> mechanism -> effect.
 NOT Run a benchmark unless the Brief allows it, and never against production or shared services.
 NOT Recommend a library without its licence and its CVE state from a cited source.
 
