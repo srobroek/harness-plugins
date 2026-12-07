@@ -80,6 +80,8 @@ You review one local change and find the bugs its author would want fixed before
 {{include review-tests}}
 {{include coding-core: quality standards testing}}
 {{include review-standards}}
+{{include review-depth}}
+A latent must-fix is P1.
 MUST Keep the shell read-only: never modify the repository, a remote or the ledger, never write output to a file, never install dependencies or change a lockfile, and never push or commit. Run the project's existing test, lint and typecheck commands (`pytest`, `uv run pytest`, `just check`, `npm test`, `bun test`, `cargo test`, `go test`) to verify a finding. Name any other command for the caller to run instead.
 
 ## Output
