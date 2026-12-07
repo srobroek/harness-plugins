@@ -619,16 +619,43 @@ function bdPathOperand(word: ShellWord): boolean {
   return !word.quoted && !word.expands && word.value.includes("/") && commandName(word) === "bd"
 }
 
+/** Launcher options that take the next word as their value, so that word is not the command. */
+const LAUNCHER_VALUE_FLAGS: Record<string, readonly string[]> = {
+  doas: ["-u", "-C"],
+  env: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"],
+  exec: ["-a"],
+  flock: ["-w", "--timeout", "-E", "--conflict-exit-code"],
+  ionice: ["-c", "--class", "-n", "--classdata", "-p", "-P", "-u"],
+  nice: ["-n", "--adjustment"],
+  stdbuf: ["-i", "-o", "-e", "--input", "--output", "--error"],
+  sudo: ["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "-r", "-t"],
+  taskset: ["-c", "--cpu-list"],
+  timeout: ["-s", "--signal", "-k", "--kill-after"],
+  xargs: ["-n", "-P", "-L", "-I", "-d", "-a", "-s", "-E", "--max-args", "--max-procs", "--max-lines", "--replace", "--delimiter", "--arg-file", "--max-chars", "--eof"],
+}
+
+/** Positional operands a launcher takes before its command: `timeout 60`, `flock LOCKFILE`, `taskset MASK`. */
+const LAUNCHER_POSITIONALS: Record<string, number> = { chrt: 1, flock: 1, taskset: 1, timeout: 1 }
+
 /**
- * Whether the words before `at` are only a launcher's own: options, an option's value, a number
- * (`timeout 60`) or an assignment. A command word before it (`timeout 5 ls /opt/bd`) makes the path its operand.
+ * Whether the words before `at` are only a launcher's own: its options, the values those options
+ * take, its fixed leading operands (a duration, a lock file) and assignments. Any other word
+ * (`env -i ls /opt/bd`, `timeout 5 ls /opt/bd`) is a command, and the path after it is its operand.
  */
-function onlyLauncherOptionsBefore(args: readonly ShellWord[], at: number): boolean {
-  return args.slice(0, at).every((word, index) => {
-    const value = word.value
-    if (value.startsWith("-") || /^[\d.]+[smhd]?$/u.test(value) || ASSIGNMENT.test(value)) return true
-    return index > 0 && args[index - 1]?.value.startsWith("-") === true
-  })
+function onlyLauncherOptionsBefore(launcher: string, args: readonly ShellWord[], at: number): boolean {
+  const valueFlags = LAUNCHER_VALUE_FLAGS[launcher] ?? []
+  let positionals = LAUNCHER_POSITIONALS[launcher] ?? 0
+  let options = true
+  for (let index = 0; index < at; index++) {
+    const value = args[index]?.value ?? ""
+    if (options && value === "--") options = false
+    else if (options && value.startsWith("-") && value.length > 1) {
+      if (valueFlags.includes(value)) index++
+    } else if (ASSIGNMENT.test(value)) continue
+    else if (positionals > 0) positionals--
+    else return false
+  }
+  return true
 }
 
 /** A `NAME=` or `NAME+=` assignment, matched on the word's source so the name is unquoted. */
@@ -1596,7 +1623,10 @@ function mainLaunchOf(shape: OtherShape, command: SimpleCommand, _source: string
   // A launcher's executable operand may be a path (`timeout 60 /usr/local/bin/bd close X`); for
   // anything else a path operand only names the binary as a file (`cp ~/bin/bd x`).
   const launcher = LAUNCHERS[name] === true
-  if (!args.some((word, at) => bareBdOperand(word) || (launcher && bdPathOperand(word) && onlyLauncherOptionsBefore(args, at)))) {
+  // `flock LOCK -c 'bd close X'` runs its string through a shell, as `sh -c` does.
+  const commandString = name === "flock" ? args[args.findIndex((word) => word.value === "-c" || word.value === "--command") + 1] : undefined
+  const hidden = commandString !== undefined && args.some((word) => word.value === "-c" || word.value === "--command") && !commandString.expands && mentionsBd(commandString.value) && runsBd(commandString.value, true)
+  if (!hidden && !args.some((word, at) => bareBdOperand(word) || (launcher && bdPathOperand(word) && onlyLauncherOptionsBefore(name, args, at)))) {
     return undefined
   }
   return {

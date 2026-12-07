@@ -119,7 +119,7 @@ mistake it catches:
 | An unserialised `bd` write in an embedded store is wrapped in the runner | A plain `bd close X` run while another writer holds the store |
 | A `bd` write inside `$(...)`, backticks or `<(...)` is refused; a read there passes | `ID=$(bd create ... --silent)` |
 | A `bd` write inside `sh -c '...'` (bare or by path), `eval` or a here-document to a shell is refused; a `-c` string that only reads passes | `bash -c 'bd close X'` |
-| A `bd` operand behind a launcher, bare or by path (`/usr/local/bin/bd`) (`env`, `timeout`, `xargs`, `sudo`, `find -exec`) is refused | `timeout 60 bd close X` |
+| A `bd` operand behind a launcher, bare or by path (`/usr/local/bin/bd`) (`env`, `timeout`, `xargs`, `sudo`, `flock`) is refused | `timeout 60 bd close X` |
 | A script given to a shell that is named `bd`, or is handed `bd` as an argument, is refused | `sh bd close X` |
 | A write whose store the shell chooses at run time, or after a `cd` that may not run, is refused | `BEADS_DIR=$X bd close ...` |
 
@@ -175,8 +175,8 @@ shell runner (`xargs`, `parallel`, `watch`, `source`, `eval`) or an expanded com
   shell, a build tool (`make`, `npm`), a path (`./x`, `/x/y`), an expansion or a variable assignment.
   `cd bd && ls` and `cd bd && git status` pass. A lone `cd bd`, `cd bd; ls`, `cd bd || ls`,
   `if true; then cd bd; fi`, `cd bd && bd close x`, `cd /missing/bd; bd close x`,
-  `cd /opt/bd && sh ./install.sh`, `cd /opt/bd && command sh ./install.sh` and
-  `cd /opt/bd && make` are still refused, because a skipped, failed or `CDPATH`-resolved `cd` leaves
+  `cd /opt/bd && sh ./install.sh`, and
+  `cd /opt/bd && command sh ./install.sh` are still refused, because a skipped, failed or `CDPATH`-resolved `cd` leaves
   the next command in another directory, where a script or program found there would run.
 
 A script given a bare `bd` word is refused: `sh bd` and `sh ./x.sh bd close x`, because the lock
@@ -190,6 +190,7 @@ Known gaps, accepted because they need deliberate evasion rather than a mistake:
 - A redirect into a process substitution such as `> >(sh)` can feed a shell where the lock does not
   look.
 - Git options that expand at run time (`git log $OPT -- bd`) are not judged.
+- `find ... -exec bd ...` is not refused: it needs deliberate indirection, not an honest mistake.
 
 `cp`, `mv`, `ls`, `stat`, `wc`, `head`, `tail`, `realpath` (and `ln`, `chmod`, `sha256sum` and the
 like) on a `bd` path, such as `cp ./bdx ./y`, were never refused: they never run an operand.

@@ -1008,6 +1008,15 @@ describe("compound commands", () => {
   })
 
   test.each([
+    ["env -i ls /opt/bd"],
+    ["env -u FOO ls /opt/bd"],
+    ["timeout 5 ls /opt/bd"],
+    ["flock /tmp/l ls /opt/bd"],
+  ])("%s passes: the path is a command's operand, not a launched bd", async (command) => {
+    expect((await decide(command))?.kind).not.toBe("block")
+  })
+
+  test.each([
     ["sh -c 'bd close bd-1'"],
     ["bash -c 'bd show bd-1; bd close bd-1'"],
     ["X=$(bd create 'T' --silent)"],
@@ -1015,6 +1024,13 @@ describe("compound commands", () => {
     ["timeout 60 bd close bd-1"],
     ["sh -c '/usr/local/bin/bd close bd-1'"],
     ["timeout 60 /usr/local/bin/bd close bd-1"],
+    ["flock /tmp/l /usr/local/bin/bd close bd-1"],
+    ["flock -w 5 /tmp/l bd close bd-1"],
+    ["flock -w 5 /tmp/l /usr/local/bin/bd close bd-1"],
+    ["flock /tmp/l -c 'bd close bd-1'"],
+    ["flock /tmp/l -c '/usr/local/bin/bd close bd-1'"],
+    ["timeout -s KILL 5 /usr/local/bin/bd close bd-1"],
+    ["xargs -n 1 /usr/local/bin/bd close"],
     ["env bd close bd-1"],
     ["echo bd-1 | xargs bd close"],
   ])("%s is still refused: an unlocked embedded write", async (command) => {
