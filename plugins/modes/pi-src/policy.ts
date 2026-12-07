@@ -29,6 +29,8 @@ export const PI_SCRATCH: ScratchRoots = { ledger: ".pi/debug", worktrees: ".loca
 
 /** The tool this extension registers; mode agents list it, so a child without the guard fails before its first turn. */
 export const STATUS_TOOL = "modes_status"
+/** The tool form of `/mode`, for a host that cannot send a slash command. */
+export const MODE_SET_TOOL = "mode_set"
 
 /** Tools pi-subagents adds to a child session for its own contracts; none of them touches files. */
 export const RUNTIME_TOOLS: ReadonlySet<string> = new Set(["structured_output", "contact_supervisor", "intercom", "bg_wait"])
@@ -80,6 +82,7 @@ const MODE_TOOL_LIST = [
   "subagent",
   "contact_supervisor",
   STATUS_TOOL,
+  MODE_SET_TOOL,
   ...LENS_READ_TOOLS,
   ...WEB_TOOLS,
   ...CONTEXT_TOOLS,

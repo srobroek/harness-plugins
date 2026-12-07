@@ -388,6 +388,17 @@ describe("the status tool", () => {
     expect(main.active()).toEqual(USER_TOOLS)
   })
 
+  test("mode_set switches modes like /mode and rejects an unknown one", async () => {
+    const pi = fakePi()
+    const set = (mode: string) => (pi.tools.find((tool) => tool.name === "mode_set") as any).execute("id", { mode })
+    expect((await set("")).content[0].text).toContain("No mode is active")
+    expect((await set("nope")).isError).toBe(true)
+    expect((await set("debug")).isError).toBeUndefined()
+    expect((await set("")).content[0].text).toBe("Mode: debug.")
+    expect((await set("off")).isError).toBeUndefined()
+    expect((await set("")).content[0].text).toContain("No mode is active")
+  })
+
   test("is all OMP gets: no /mode and no guard", async () => {
     const pi = fakePi({ omp: true, prompt: '<active_agent name="debug"/>', parent: "/s/root.jsonl" })
     expect(pi.tools.map((tool) => tool.name)).toEqual([STATUS_TOOL])

@@ -6978,6 +6978,13 @@ class LoopDriver {
 
 // plugins/ratchet/pi-src/ratchet.ts
 var TOOL_NAMES = ["ratchet_init", "ratchet_pilot", "ratchet_approve", "ratchet_train_view", "ratchet_attempt", "ratchet_status", "ratchet_finish"];
+var COMMAND_TOOL = "ratchet_command";
+var CONTROL_WORDS = new Set(["status", "pause", "resume", "finish", "finalize"]);
+var START_REFUSED = "ratchet_command starts a run only when the user asked for one in their own message: call it again with user_asked: true only if they did. Do not start a run another way; ask the user.";
+var CommandSchema = Type.Object({
+  args: Type.String({ description: "What follows /ratchet: a goal, or status, pause, resume, finish, finalize" }),
+  user_asked: Type.Optional(Type.Boolean({ description: "true only when the user's own message asked to start this run" }))
+});
 var WRITE_TOOLS = new Set(["write", "edit"]);
 var text = (o) => ({ content: [{ type: "text", text: o.text }], details: o.details ?? {}, isError: o.ok ? undefined : true });
 var SUBAGENT_CAP_REASON = "This ratchet run has stop.max_usd, and a subagent's cost cannot be measured, so subagents are blocked. Under a spend cap the analysis runs in this session; remove max_usd to use subagents.";
@@ -7236,6 +7243,26 @@ function createRatchet(pi, overrides = {}) {
     }
     return;
   };
+  const command = async (args, ctx) => {
+    const arg = args.trim();
+    const [word = ""] = arg.split(/\s+/);
+    const run = active;
+    if (CONTROL_WORDS.has(word)) {
+      if (!run)
+        return { ok: false, text: "No ratchet run is active." };
+      if (word === "finish")
+        cancelApprovalWait(run);
+      const out = word === "finalize" ? await run.finalize(ctx) : word === "status" ? run.status() : word === "pause" ? run.pause() : word === "resume" ? run.resume() : await run.finishAndPublish(undefined, ctx);
+      widget();
+      if (word === "resume" && out.ok)
+        nudge(run);
+      return out;
+    }
+    registerTools();
+    if (run)
+      run.resume();
+    return { ok: true, text: "", startPrompt: `/skill:ratchet ${arg}`.trim() };
+  };
   pi.on("session_start", async (_event, ctx) => {
     lastCtx = ctx;
     const run = recorded(lastCtx);
@@ -7427,24 +7454,27 @@ function createRatchet(pi, overrides = {}) {
     description: "Start or control a ratchet run: <goal>, status, pause, resume, finish, finalize",
     handler: async (args, ctx) => {
       lastCtx = ctx;
-      const arg = args.trim();
-      const [word] = arg.split(/\s+/);
-      const run = active;
-      if (word === "status" || word === "pause" || word === "resume" || word === "finish" || word === "finalize") {
-        if (!run)
-          return void ctx.ui.notify("No ratchet run is active.", "warning");
-        if (word === "finish")
-          cancelApprovalWait(run);
-        const out = word === "finalize" ? await run.finalize(ctx) : word === "status" ? run.status() : word === "pause" ? run.pause() : word === "resume" ? run.resume() : await run.finishAndPublish(undefined, ctx);
-        widget();
-        if (word === "resume" && out.ok)
-          nudge(run);
-        return void ctx.ui.notify(out.text, out.ok ? "info" : "error");
-      }
-      registerTools();
-      if (run)
-        run.resume();
-      pi.sendUserMessage(`/skill:ratchet ${arg}`.trim(), { expandPromptTemplates: true });
+      const out = await command(args, lastCtx);
+      if (out.startPrompt !== undefined)
+        return void pi.sendUserMessage(out.startPrompt, { expandPromptTemplates: true });
+      ctx.ui.notify(out.text, out.ok ? "info" : "error");
+    }
+  });
+  pi.registerTool({
+    name: COMMAND_TOOL,
+    label: "Ratchet command",
+    description: "Run /ratchet's action when the user asks: <goal> starts a run, or status, pause, resume, finish, finalize.",
+    parameters: CommandSchema,
+    async execute(_id, params, _signal, _update, ctx) {
+      lastCtx = ctx;
+      const p = params;
+      const word = p.args.trim().split(/\s+/)[0] ?? "";
+      if (!CONTROL_WORDS.has(word) && p.user_asked !== true)
+        return text({ ok: false, text: START_REFUSED });
+      const out = await command(p.args, lastCtx);
+      if (out.startPrompt === undefined)
+        return text(out);
+      return text({ ok: true, text: `The ratchet_* tools are on. Read the ratchet skill (skill_search action read, or /skill:ratchet) and follow it for: ${p.args.trim()}` });
     }
   });
 }
@@ -7452,6 +7482,8 @@ function ratchet(pi) {
   createRatchet(pi);
 }
 export {
+  COMMAND_TOOL,
+  START_REFUSED,
   createRatchet,
   ratchet as default,
   extractCost,
