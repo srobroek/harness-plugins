@@ -1,3 +1,9 @@
+## code-challenge [2.6.0](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.5.5...code-challenge--v2.6.0) (2026-12-07)
+
+### Features
+
+* **code-challenge:** name rejected alternatives, add review-depth checks and critic attacks ([ada4f97](https://github.com/srobroek/harness-plugins/commit/ada4f97cbf2ea486c2726605c9139419febf2e9c))
+
 ## code-challenge [2.5.5](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.5.4...code-challenge--v2.5.5) (2026-12-05)
 
 ### Bug Fixes
