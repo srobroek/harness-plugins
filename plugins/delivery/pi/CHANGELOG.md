@@ -1,3 +1,9 @@
+## delivery [1.3.1](https://github.com/srobroek/harness-plugins/compare/delivery--v1.3.0...delivery--v1.3.1) (2026-12-07)
+
+### Bug Fixes
+
+* **delivery:** name Kiro Crew launch tools beside pi-subagents in the orchestrator and shepherd ([10c1d4a](https://github.com/srobroek/harness-plugins/commit/10c1d4a753a4cd450a6dc413902e89b64d9ffbd4))
+
 ## delivery [1.3.0](https://github.com/srobroek/harness-plugins/compare/delivery--v1.2.9...delivery--v1.3.0) (2026-12-07)
 
 ### Features
