@@ -427,7 +427,7 @@ const ALLOWED: Readonly<Record<AgentId, string>> = {
 const NEXT: Readonly<Record<AgentId, string>> = {
   debug: "leave with `/mode off` to apply the fix",
   refactor: "leave with `/mode off` for features, bug fixes or test changes",
-  concept: "leave with `/mode off`, then plan the work, for example in Plannotator's plan mode",
+  concept: "leave with `/mode off`, then plan the work",
 }
 
 /** The built-in modes as specs, in `AGENT_IDS` order. */
