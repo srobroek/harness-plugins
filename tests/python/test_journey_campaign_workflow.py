@@ -294,76 +294,196 @@ class Reducer(unittest.TestCase):
         self.assertEqual(self.status(s), {"R1": "gap"})
         self.assertEqual(self.ns["schedule"](s, "dispatch-coder", ["j1"])["fix"], [])
 
+    def test_x132_table(self):
+        # GPT round 8 (X132). (name, events, R1 status, journey states, plan fix, product questions)
+        sha_c = "c" * 40
+        both = {"id": "R1", "affected": [{"journey": "j1", "steps": ["s1"]}, {"journey": "j2", "steps": ["t1"]}]}
+        j1 = {"type": "dedupe_ok", "journeys": ["j1"], "regressions": [R1]}
+        j12 = {"type": "dedupe_ok", "journeys": ["j1", "j2"], "regressions": [both]}
+        fix = {"type": "fix_ok", "id": "R1", "fix": FIXED}
+        land_b = {"type": "land", "ok": True, "commit": SHA_B, "landed": ["R1"]}
+        land_c = {"type": "land", "ok": True, "commit": sha_c, "landed": ["R1"]}
+        blocked = {"type": "validator_failed", "journey": "j2", "kind": "blocked"}
+        clean = {"type": "dedupe_ok", "journeys": ["j1", "j2"], "regressions": []}
+        on_a = [self.ok("j1", SHA_A, {"s1": "fail"}), self.ok("j2", SHA_A, {"t1": "fail"})]
+        # R1 seen on j1 only, its fix lands on B, B fails both journeys and dedupe links R1 to j2 as well.
+        late = on_a + [j1, fix, land_b, self.ok("j1", SHA_B, {"s1": "fail"}), self.ok("j2", SHA_B, {"t1": "fail"}),
+                       j12, fix, land_c]
+        early = on_a + [j12, fix, land_b, self.ok("j1", SHA_B, {"s1": "fail"}),
+                        self.ok("j2", SHA_B, {"t1": "fail"}), j12, fix, land_c]
+        question = {"type": "dedupe_ok", "journeys": ["j1"], "regressions": [], "questions": ["R1"]}
+        again = [self.ok("j1", SHA_A, {"s1": "fail"}), j1, fix, land_b, self.ok("j1", SHA_B, {"s1": "fail"})]
+        rows = [
+            ("linked late, j2 blocked on C", late + [self.ok("j1", sha_c, {"s1": "pass"}), blocked, clean],
+             "pending", {"j1": "unverified", "j2": "blocked"}, [], []),
+            ("linked early, j2 blocked on C", early + [self.ok("j1", sha_c, {"s1": "pass"}), blocked, clean],
+             "pending", {"j1": "unverified", "j2": "blocked"}, [], []),
+            ("linked late, j2 not run on C", late + [self.ok("j1", sha_c, {"s1": "pass"}), clean],
+             "pending", {"j1": "unverified", "j2": "unverified"}, [], []),
+            ("linked late, j2 passed then blocked on C", late + [
+                self.ok("j1", sha_c, {"s1": "pass"}), self.ok("j2", sha_c, {"t1": "pass"}), blocked, clean],
+             "pending", {"j1": "unverified", "j2": "blocked"}, [], []),
+            ("linked late, both pass on C", late + [
+                self.ok("j1", sha_c, {"s1": "pass"}), self.ok("j2", sha_c, {"t1": "pass"}), clean],
+             "verified", {"j1": "pass", "j2": "pass"}, [], []),
+            ("linked late, budget ends", late + [self.ok("j1", sha_c, {"s1": "pass"}), blocked, clean,
+                                                 {"type": "finish", "why": "budget"}],
+             "gap", {"j1": "fail", "j2": "blocked"}, [], []),
+            ("re-triaged as a question", again + [question], "needs-human", {"j1": "fail"}, [], ["R1"]),
+            ("regression control", again + [j1], "open", {"j1": "fail"}, ["R1"], []),
+            ("question, then dedupe returns it", again + [question, j1], "needs-human", {"j1": "fail"}, [],
+             ["R1"]),
+            ("question, fix and land ignored", again + [question, fix, land_c, self.ok("j1", sha_c, {"s1": "pass"}),
+                                                       clean], "needs-human", {"j1": "fail"}, [], ["R1"]),
+            ("question survives finish", again + [question, {"type": "finish", "why": "budget"}], "needs-human",
+             {"j1": "fail"}, [], ["R1"]),
+            ("regression triaged as a question", [self.ok("j1", SHA_A, {"s1": "fail"}), {
+                "type": "dedupe_ok", "journeys": ["j1"], "regressions": [{**R1, "triage": "product-question"}]}],
+             "needs-human", {"j1": "fail"}, [], ["R1"]),
+            ("new bare question pins the deduped journey", [self.ok("j1", SHA_A, {"s1": "fail"}), {
+                **question}], "needs-human", {"j1": "fail"}, [], ["R1"]),
+        ]
+        for name, events, want, journeys, fix_plan, questions in rows:
+            s = self.play(events)
+            self.assertEqual(self.status(s).get("R1"), want, name)
+            for j, state in journeys.items():
+                self.assertEqual(self.ns["journey_state"](s, j), state, (name, j))
+            plan = self.ns["schedule"](s, "dispatch-coder", list(journeys))
+            if not plan["stop"]:
+                self.assertEqual(plan["fix"], fix_plan, name)
+            out = self.ns["summarize"](s, list(journeys))["findings"]
+            self.assertEqual(out["product_questions"], questions, name)
+            self.assertEqual(ids(out["needs_human"]), ["R1"] if want == "needs-human" else [], name)
+            if want != "verified":
+                self.assertNotIn("R1", ids(out["fixed"]), name)
+                self.assertIn("R1", out["open"], name)
+
+    def test_x132_question_steps_are_not_rechecked(self):
+        s = self.play([self.ok("j1", SHA_A, {"s1": "fail"}),
+                       {"type": "dedupe_ok", "journeys": ["j1"], "regressions": [R1]},
+                       {"type": "dedupe_ok", "journeys": ["j1"], "regressions": [], "questions": ["R1"]}])
+        plan = self.ns["schedule"](s, "dispatch-coder", ["j1"])
+        self.assertEqual((plan["fix"], plan["recheck"], plan["done"]), ([], {}, True))
+
 
 class Oracle(unittest.TestCase):
     """Property: random event sequences through reduce agree with a small oracle and meet the invariants."""
 
     POOL = ["R1", "R2", "R3"]
+    JOURNEYS = ["j1", "j2"]
 
     def oracle(self, events, build):
-        # An independent replay over one journey j1 whose finding Ri breaks step sRi.
-        status, verified_once, reopened = {}, set(), []
-        steps, covered, known_steps = {}, True, []
+        # An independent replay over journeys j1 and j2. Finding Ri breaks step sRi of each journey a dedupe
+        # linked it to; later dedupes can link more. A blocked or unrun step never counts as passing, and a
+        # product question parks its finding as needs-human for good.
+        status, affected, verified_once, reopened = {}, {}, set(), []
+        steps = {j: {} for j in self.JOURNEYS}
+        known = {j: [] for j in self.JOURNEYS}
+        on = {j: False for j in self.JOURNEYS}
+        covered = {j: True for j in self.JOURNEYS}
+        blocked = {j: False for j in self.JOURNEYS}
+        questions = []
+
+        def reopen(r):
+            if status[r] in ("pending", "verified") and r in verified_once:
+                reopened.append(r)
+                verified_once.discard(r)
+            status[r] = "open"
+
+        def ask(r, js):
+            if r not in status:
+                status[r], affected[r] = "needs-human", {j: set() for j in js}
+            elif status[r] != "gap":
+                status[r] = "needs-human"
+            if r not in questions:
+                questions.append(r)
+
         for e in events:
             t = e["type"]
             if t == "validated" and e["result"]["commit"] == build:
+                j = e["journey"]
+                on[j], covered[j], blocked[j] = True, False, False
                 for st in e["result"]["steps"]:
-                    steps[st["id"]] = st["state"]
-                    if st["id"] not in known_steps:
-                        known_steps.append(st["id"])
-                covered = False
+                    steps[j][st["id"]] = st["state"]
+                    if st["id"] not in known[j]:
+                        known[j].append(st["id"])
                 for r, v in status.items():
-                    if v in ("pending", "verified") and steps.get("s" + r) == "fail":
-                        if r in verified_once:
-                            reopened.append(r)
-                            verified_once.discard(r)
-                        status[r] = "open"
+                    if v in ("pending", "verified") and any(
+                            steps[jj].get(st) == "fail" for jj, sts in affected[r].items() for st in sts):
+                        reopen(r)
+            elif t == "validator_failed" and e["kind"] == "blocked":
+                blocked[e["journey"]] = True
             elif t == "dedupe_ok":
-                covered = True
+                seen = [j for j in e["journeys"] if on[j]]
+                for j in seen:
+                    covered[j] = True
                 for g in e["regressions"]:
-                    r = g["id"]
+                    r, rows = g["id"], {a["journey"]: set(a["steps"]) for a in g["affected"]}
+                    if g.get("triage") == "product-question":
+                        ask(r, [])
+                        for j, sts in rows.items():
+                            affected[r].setdefault(j, set()).update(sts)
+                        continue
                     if r not in status:
-                        status[r] = "open"
-                    elif status[r] != "gap":
-                        if status[r] in ("pending", "verified") and r in verified_once:
-                            reopened.append(r)
-                            verified_once.discard(r)
-                        status[r] = "open"
+                        status[r], affected[r] = "open", rows
+                        continue
+                    for j, sts in rows.items():
+                        affected[r].setdefault(j, set()).update(sts)
+                    if status[r] not in ("gap", "needs-human"):
+                        reopen(r)
+                for q in e.get("questions") or []:
+                    ask(q, seen)
                 for r, v in status.items():
-                    if v == "pending" and steps.get("s" + r) == "pass":
+                    if v == "pending" and all(on[j] and covered[j] and not blocked[j]
+                                              and all(steps[j].get(st) == "pass" for st in sts)
+                                              for j, sts in affected[r].items()):
                         status[r] = "verified"
                         verified_once.add(r)
             elif t == "fix_ok" and status.get(e["id"]) == "open":
                 status[e["id"]] = "fixing"
             elif t == "land":
                 if e["ok"]:
-                    build, steps, covered = e["commit"], {}, True
+                    build = e["commit"]
+                    for j in self.JOURNEYS:
+                        steps[j], on[j] = {}, False
                 for r, v in status.items():
                     if v == "fixing":
                         status[r] = "pending" if e["ok"] and r in e["landed"] else "open"
                     elif v == "verified" and e["ok"]:
                         status[r] = "pending"
-        journey = "pass" if (known_steps and all(steps.get(k) == "pass" for k in known_steps) and covered
-                             and all(v == "verified" for v in status.values())) else None
-        return status, reopened, journey
+        journey = {j: bool(known[j] and on[j] and covered[j] and not blocked[j]
+                           and all(steps[j].get(k) == "pass" for k in known[j])
+                           and all(v == "verified" for r, v in status.items() if j in affected[r]))
+                   for j in self.JOURNEYS}
+        return status, reopened, journey, questions, affected
 
     def events(self, rng):
         builds = [f"{k + 1:040x}" for k in range(4)]
         cur, out = builds[0], []
+
+        def some(pool, p):
+            return [x for x in pool if rng.random() < p]
+
         for _ in range(rng.randint(1, 25)):
             roll = rng.random()
             if roll < 0.35:
                 commit = cur if rng.random() < 0.85 else rng.choice(builds)
-                steps = [{"id": "s" + r, "state": rng.choice(["pass", "fail"])}
-                         for r in self.POOL if rng.random() < 0.6]
-                out.append({"type": "validated", "journey": "j1",
+                steps = [{"id": "s" + r, "state": rng.choice(["pass", "fail"])} for r in some(self.POOL, 0.6)]
+                out.append({"type": "validated", "journey": rng.choice(self.JOURNEYS),
                             "result": {"commit": commit, "steps": steps, "findings": []}})
-            elif roll < 0.42:
-                out.append({"type": "validator_failed", "journey": "j1", "kind": rng.choice(["crash", "timeout"])})
-            elif roll < 0.62:
-                regs = [{"id": r, "affected": [{"journey": "j1", "steps": ["s" + r]}]}
-                        for r in self.POOL if rng.random() < 0.3]
-                out.append({"type": "dedupe_ok", "journeys": ["j1"], "regressions": regs})
+            elif roll < 0.43:
+                out.append({"type": "validator_failed", "journey": rng.choice(self.JOURNEYS),
+                            "kind": rng.choice(["crash", "timeout", "blocked"])})
+            elif roll < 0.63:
+                regs = []
+                for r in some(self.POOL, 0.3):
+                    js = some(self.JOURNEYS, 0.6) or [rng.choice(self.JOURNEYS)]
+                    reg = {"id": r, "affected": [{"journey": j, "steps": ["s" + r]} for j in js]}
+                    if rng.random() < 0.1:
+                        reg["triage"] = "product-question"
+                    regs.append(reg)
+                out.append({"type": "dedupe_ok", "journeys": some(self.JOURNEYS, 0.8), "regressions": regs,
+                            "questions": some(self.POOL, 0.06)})
             elif roll < 0.67:
                 out.append({"type": "dedupe_failed"})
             elif roll < 0.82:
@@ -375,7 +495,7 @@ class Oracle(unittest.TestCase):
                 if ok:
                     cur = builds[min(builds.index(cur) + 1, len(builds) - 1)]
                 out.append({"type": "land", "ok": ok, "commit": cur if ok else None,
-                            "landed": [r for r in self.POOL if rng.random() < 0.6]})
+                            "landed": some(self.POOL, 0.6)})
         return builds[0], out
 
     def test_random_event_sequences_match_the_oracle(self):
@@ -386,14 +506,24 @@ class Oracle(unittest.TestCase):
             s = ns["initial"](3, b0)
             for e in events:
                 s = ns["reduce"](s, e)
-            want, reopened, journey = self.oracle(events, b0)
+            want, reopened, journey, questions, affected = self.oracle(events, b0)
             got = {i: s["findings"][i]["status"] for i in s["order"]}
             self.assertEqual(got, want, (seed, events))
             self.assertEqual(ids(s["reopened"]), reopened, seed)
-            state = ns["journey_state"](s, "j1")
-            self.assertEqual(state == "pass", journey == "pass", (seed, state, events))
+            self.assertEqual(s["questions"], questions, seed)
+            for j in self.JOURNEYS:
+                state = ns["journey_state"](s, j)
+                self.assertEqual(state == "pass", journey[j], (seed, j, state, events))
+            # A needs-human finding is never scheduled for a fix and never reported fixed.
+            plan = ns["schedule"](s, "dispatch-coder", self.JOURNEYS)
+            self.assertEqual(plan["fix"] if not plan["stop"] else [], [] if plan["stop"] else
+                             [i for i in s["order"] if got[i] == "open"], seed)
+            view = ns["summarize"](s, self.JOURNEYS)["findings"]
+            self.assertEqual(ids(view["needs_human"]), [i for i in s["order"] if got[i] == "needs-human"], seed)
+            self.assertFalse(set(ids(view["needs_human"])) & set(ids(view["fixed"])), seed)
             # Soundness, by the event log: a verified finding's last landing included it, nothing after
-            # that landing showed it, and its step passed on the final build.
+            # that landing showed it, and every affected step, including ones linked late, was last seen
+            # passing on the final build in a journey that is not blocked.
             lands = [k for k, e in enumerate(events) if e["type"] == "land" and e["ok"]]
             for r, v in got.items():
                 if v != "verified":
@@ -402,13 +532,19 @@ class Oracle(unittest.TestCase):
                 last = lands[-1]
                 after = events[last + 1:]
                 self.assertFalse(any(e["type"] == "dedupe_ok" and r in ids(e["regressions"]) for e in after), seed)
-                runs = [st["state"] for e in after if e["type"] == "validated"
-                        and e["result"]["commit"] == s["build"] for st in e["result"]["steps"] if st["id"] == "s" + r]
-                self.assertEqual(runs[-1:], ["pass"], seed)
+                self.assertFalse(any(e["type"] == "dedupe_ok" and r in e["questions"] for e in events), seed)
+                for j, sts in affected[r].items():
+                    self.assertFalse(s["journeys"][j]["blocked"], (seed, r, j))
+                    for st in sts:
+                        runs = [x["state"] for e in after if e["type"] == "validated" and e["journey"] == j
+                                and e["result"]["commit"] == s["build"] for x in e["result"]["steps"]
+                                if x["id"] == st]
+                        self.assertEqual(runs[-1:], ["pass"], (seed, r, j))
                 self.assertTrue(any(e["type"] == "land" and e["ok"] and r in e["landed"] for e in events), seed)
             # finish(why) leaves no finding between open and verified.
             done = ns["reduce"](s, {"type": "finish", "why": "budget"})
-            self.assertTrue(all(f["status"] in ("verified", "gap") for f in done["findings"].values()), seed)
+            self.assertTrue(all(f["status"] in ("verified", "gap", "needs-human")
+                                for f in done["findings"].values()), seed)
 
 
 class JourneyCampaignWorkflow(unittest.TestCase):
@@ -742,6 +878,38 @@ class JourneyCampaignWorkflow(unittest.TestCase):
         self.assertEqual(sorted(ids(out["findings"]["fixed"])), ["R1", "R2"])
         self.assertEqual(out["per_journey"], {"j1": "pass"})
 
+    def test_x132_newly_linked_journey_must_pass_before_fixed(self):
+        for early in (True, False):
+            out = run_scenario(scenario.x132_linked(early))
+            f = out["findings"]
+            self.assertEqual(ids(f["fixed"]), [], early)
+            self.assertEqual(f["open"], ["R1"], early)
+            self.assertEqual(out["per_journey"], {"j1": "fail", "j2": "blocked"}, early)
+
+    def test_x132_product_question_is_never_fixed_again(self):
+        ctx = ScenarioCtx(scenario.x132_question(True))
+        out = run(ctx)
+        labels = [label for label, _ in ctx.calls]
+        self.assertNotIn("fix:R1:2", labels)
+        self.assertNotIn("land:2", labels)
+        f = out["findings"]
+        self.assertEqual(ids(f["fixed"]), [])
+        self.assertEqual(ids(f["needs_human"]), ["R1"])
+        self.assertEqual(f["product_questions"], ["R1"])
+        self.assertEqual(f["open"], ["R1"])
+        self.assertEqual(out["per_journey"], {"j1": "fail"})
+        self.assertIsNone(out["hard_stop"])
+
+    def test_x132_regression_control_is_fixed_again(self):
+        ctx = ScenarioCtx(scenario.x132_question(False))
+        out = run(ctx)
+        labels = [label for label, _ in ctx.calls]
+        self.assertIn("fix:R1:2", labels)
+        self.assertIn("land:2", labels)
+        self.assertEqual(ids(out["findings"]["fixed"]), ["R1"])
+        self.assertEqual(out["findings"]["needs_human"], [])
+        self.assertEqual(out["per_journey"], {"j1": "pass"})
+
     # Property over the whole workflow: random replies with injected crashes and timeouts.
 
     def test_random_step_failures_never_leave_a_wrong_state(self):
@@ -763,14 +931,21 @@ class JourneyCampaignWorkflow(unittest.TestCase):
             fixed = ids(f["fixed"])
             labels = [label for label, _ in ctx.calls]
             replies = [(label, sc["exact"].get(label)) for label in labels]
-            known = set()
-            for label, reply in replies:
+            known, asked = set(), {}
+            for k, (label, reply) in enumerate(replies):
                 if label.startswith("dedupe") and real(reply) and isinstance(reply.get("regressions"), list):
                     known |= set(ids(reply["regressions"]))
-            self.assertEqual(set(fixed) | set(f["open"]), known, seed)
+                    for q in reply.get("product_questions") or []:
+                        asked.setdefault(q, k)
+            self.assertEqual(set(fixed) | set(f["open"]), known | set(asked), seed)
             self.assertFalse(set(fixed) & set(f["open"]), seed)
+            # A product question is never fixed, landed or reported fixed after it was asked.
+            self.assertFalse(set(fixed) & set(asked), seed)
+            self.assertEqual(sorted(ids(f["needs_human"])), sorted(asked), seed)
+            for q, k in asked.items():
+                self.assertFalse(any(label.startswith(f"fix:{q}:") for label, _ in replies[k:]), (seed, q))
             if out["hard_stop"]:
-                self.assertTrue(set(f["open"]) <= set(ids(f["gaps"])), seed)
+                self.assertTrue(set(f["open"]) <= set(ids(f["gaps"])) | set(ids(f["needs_human"])), seed)
             final = out["build"]
             runs = [r for label, r in replies if label.startswith(("validate", "revalidate")) and real(r)
                     and r.get("commit") == final]
@@ -795,6 +970,8 @@ class JourneyCampaignWorkflow(unittest.TestCase):
         cases = [scenario.x107(None), scenario.x107({"raise": "x"}), scenario.x107(scenario.dedupe("R1"))]
         cases += [scenario.x117(None), scenario.x117({"raise": "x"}), scenario.x117({"timeout": "t"})]
         cases += [scenario.x122(True, 1), scenario.x122(False, 1), scenario.x122(True, 2)]
+        cases += [scenario.x132_linked(True), scenario.x132_linked(False)]
+        cases += [scenario.x132_question(True), scenario.x132_question(False)]
         cases += [scenario.random_scenario(seed) for seed in range(12)]
         failing = [scenario.report_only(r) for r in (None, {"raise": "x"}, {"timeout": "t"}, {})]
         for path in SHIPPED:
@@ -811,7 +988,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
                 if stub_failed:
                     continue
                 stub = asyncio.run(load_from(path)(ScenarioCtx(sc)))
-                for key in ("fixed", "open", "reopened", "gaps", "errors"):
+                for key in ("fixed", "open", "reopened", "gaps", "errors", "needs_human"):
                     self.assertEqual(crew["result"]["findings"][key], stub["findings"][key], (path, n, key))
                 for key in ("per_journey", "hard_stop", "build", "iterations"):
                     self.assertEqual(crew["result"][key], stub[key], (path, n, key))

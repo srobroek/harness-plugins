@@ -105,12 +105,17 @@ def _report_written(rep):
 # Campaign state: one pure reducer, reduce(state, event) -> state. The workflow below only runs agents,
 # turns each reply into an event, and asks schedule() what to run next.
 #
-# Finding: open -> fixing -> pending -> verified, and gap (terminal). Only _verify moves a finding to
-# verified: it is pending, and every affected step passed on the latest build in results a successful
-# dedupe saw. A landing moves every verified finding back to pending on the new build.
+# Finding: open -> fixing -> pending -> verified, plus two terminal states: gap and needs-human. Only _verify
+# moves a finding to verified: it is pending, and every affected step, including one a later dedupe added, was
+# observed passing on the latest build, in an unblocked journey, in results a successful dedupe saw. A landing
+# moves every verified finding back to pending on the new build. A product question is needs-human: never
+# fixed or landed again, reported, and it keeps its journeys from passing.
 # Journey (derived by journey_state): pass only when every known step passed on the latest build, those
 # results were deduped, and every finding that affects it is verified.
 # ---------------------------------------------------------------------------------------------------------
+
+TERMINAL = ("gap", "needs-human")
+
 
 def _copy(x):
     if isinstance(x, dict):
@@ -151,16 +156,50 @@ def _step_states(s, f):
 
 
 def _verify(s):
+    # A blocked journey, or one with no results on the latest build, is not passing: its steps were not seen.
     for fid in s["order"]:
         f = s["findings"][fid]
         if f["status"] != "pending":
             continue
         seen = all(
             (s["journeys"].get(j) or {}).get("build") == s["build"] and not s["journeys"][j]["undeduped"]
+            and not s["journeys"][j]["blocked"]
             for j, _ in f["affected"]
         )
         if seen and all(x == "pass" for x in _step_states(s, f)):
             f["status"], f["verified_on"], f["why"] = "verified", s["build"], None
+
+
+def _merge_affected(f, rows):
+    # A later sighting can name more journeys or steps; each one must pass before the finding verifies.
+    for j, steps in rows:
+        hit = [a for a in f["affected"] if a[0] == j]
+        if not hit:
+            f["affected"].append([j, list(steps)])
+            continue
+        for st in steps:
+            if st not in hit[0][1]:
+                hit[0][1].append(st)
+
+
+def _needs_human(reg):
+    # A regression row the validator or dedupe triaged as a product question needs a person's decision.
+    return isinstance(reg, dict) and (reg.get("needs_human") is True or reg.get("triage") == "product-question")
+
+
+def _ask(s, fid, rows, why):
+    # needs-human is terminal: no fix, no landing, reported, and its journeys never pass.
+    f = s["findings"].get(fid)
+    if f is None:
+        f = {"id": fid, "status": "needs-human", "affected": [], "fix": None, "landed_on": None,
+             "verified_on": None, "why": why}
+        s["findings"][fid] = f
+        s["order"].append(fid)
+    _merge_affected(f, rows)
+    if f["status"] != "gap":
+        f["status"], f["why"] = "needs-human", why
+    if fid not in s["questions"]:
+        s["questions"].append(fid)
 
 
 def _reopen(s, f, why):
@@ -216,19 +255,22 @@ def _on_validator_failed(s, e):
 
 
 def _on_dedupe_ok(s, e):
+    covered = []
     for j in e.get("journeys") or []:
         jr = s["journeys"].get(str(j))
         if jr is not None and jr["build"] == s["build"]:
             jr["undeduped"] = []
-    for q in e.get("questions") or []:
-        if q not in s["questions"]:
-            s["questions"].append(q)
+            covered.append(str(j))
     for reg in e.get("regressions") or []:
         fid = reg.get("id") if isinstance(reg, dict) else None
         if not fid:
             continue
+        if _needs_human(reg):
+            _ask(s, fid, _affected(reg), f"needs a person's decision (seen on {s['build']})")
+            continue
         f = s["findings"].get(fid)
         if f is not None:
+            _merge_affected(f, _affected(reg))
             _reopen(s, f, f"dedupe returned it on {s['build']}")
             continue
         aff = [[j, steps] for j, steps in _affected(reg)]
@@ -238,6 +280,15 @@ def _on_dedupe_ok(s, e):
             "why": None if aff else "no affected journey steps recorded; cannot re-verify",
         }
         s["order"].append(fid)
+    for q in e.get("questions") or []:
+        # A bare id names no steps: a new one is pinned to the journeys this dedupe covered.
+        qid = q.get("id") if isinstance(q, dict) else q
+        if not qid:
+            continue
+        rows = _affected(q) if isinstance(q, dict) else []
+        if not rows and qid not in s["findings"]:
+            rows = [(j, []) for j in covered]
+        _ask(s, qid, rows, f"product question on {s['build']}; needs a person's decision")
     if e.get("spike"):
         s["spike"] = True
     _verify(s)
@@ -294,7 +345,7 @@ def _on_finish(s, e):
     if not why:
         return
     for f in s["findings"].values():
-        if f["status"] not in ("verified", "gap"):
+        if f["status"] not in ("verified",) + TERMINAL:
             f["status"], f["why"] = "gap", why + (f"; {f['why']}" if f["why"] else "")
 
 
@@ -361,12 +412,16 @@ def schedule(s, fix_loop, paths):
             plan["done"] = True
         return plan
     plan["fix"] = [i for i in s["order"] if s["findings"][i]["status"] == "open"]
-    wanted = {}
+    wanted, parked = {}, {}
     for j in paths:
         wanted.setdefault(j, [])
     for i in s["order"]:
         f = s["findings"][i]
-        if f["status"] != "gap":
+        if f["status"] == "needs-human":
+            # Its steps wait on a person; rerunning them cannot change the answer.
+            for j, steps in f["affected"]:
+                parked.setdefault(j, []).extend(steps)
+        elif f["status"] != "gap":
             for j, steps in f["affected"]:
                 wanted.setdefault(j, [])
                 for st in steps:
@@ -378,7 +433,7 @@ def schedule(s, fix_loop, paths):
             plan["recheck"][j] = None
             continue
         steps = [st for st in jr["known"] + [x for x in extra if x not in jr["known"]]
-                 if jr["steps"].get(st) != "pass"]
+                 if jr["steps"].get(st) != "pass" and st not in parked.get(j, [])]
         if steps:
             plan["recheck"][j] = steps
     plan["done"] = not plan["fix"] and not plan["recheck"] and not plan["dedupe"]
@@ -394,7 +449,7 @@ def journey_state(s, j):
     mine = [s["findings"][i] for i in s["order"] if any(a[0] == j for a in s["findings"][i]["affected"])]
     on = jr["build"] == s["build"] and bool(s["build"])
     if (on and "fail" in [jr["steps"].get(st) for st in jr["known"]]) or any(
-            f["status"] in ("open", "gap") for f in mine):
+            f["status"] in ("open",) + TERMINAL for f in mine):
         return "fail"
     if (on and jr["known"] and all(jr["steps"].get(st) == "pass" for st in jr["known"])
             and not jr["undeduped"] and all(f["status"] == "verified" for f in mine)):
@@ -412,6 +467,7 @@ def summarize(s, paths):
                       for f in rows if f["status"] == "verified"],
             "open": [f["id"] for f in rows if f["status"] != "verified"],
             "gaps": [{"id": f["id"], "why": f["why"]} for f in rows if f["status"] == "gap"],
+            "needs_human": [{"id": f["id"], "why": f["why"]} for f in rows if f["status"] == "needs-human"],
             "reopened": s["reopened"], "product_questions": s["questions"], "raw": s["raw"],
             "stale": s["stale"], "errors": s["errors"],
         },

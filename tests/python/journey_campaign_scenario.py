@@ -85,6 +85,9 @@ def random_scenario(seed, fail_rate=0.25):
     for k in range(6):
         ids = sorted(rng.sample(POOL, rng.randint(0, len(POOL))))
         exact[f"dedupe:{k}"] = maybe(dedupe(*ids))
+        if isinstance(exact[f"dedupe:{k}"], dict) and "regressions" in exact[f"dedupe:{k}"] and rng.random() < 0.15:
+            # Sometimes a finding is re-triaged as a product question.
+            exact[f"dedupe:{k}"]["product_questions"] = [rng.choice(POOL)]
         exact[f"land:{k + 1}"] = maybe(landed(k + 1, *[i for i in POOL if rng.random() < 0.7]))
         seen = [i for i in POOL if rng.random() < 0.3]
         steps = {f"s{i}": rng.choice(["pass", "fail"]) for i in POOL if rng.random() < 0.85}
@@ -139,6 +142,57 @@ def x122(partial, max_iter=1):
             "fix:R2:2": FIX,
             "land:2": landed(2, "R2"),
             "revalidate:2:j1": run(2, {"sR1": "pass", "sR2": "pass"}),
+            "dedupe:2": dedupe(),
+            "report": REPORT,
+        },
+    }
+
+
+def lanes2():
+    return [{"profile": "web", "journeys": ["j1", "j2"]}]
+
+
+def x132_linked(early):
+    """GPT round 8 (X132) case 1: R1 is linked to j2 on A or only on B; its next fix lands on C; j2 is blocked on C."""
+    both = {"id": "R1", "affected": [{"journey": "j1", "steps": ["sR1"]}, {"journey": "j2", "steps": ["sR1"]}]}
+    first = both if early else reg("R1")
+    return {
+        "args": args(lanes=lanes2(), max_iter=3),
+        "exact": {
+            "validate:j1": run(0, {"sR1": "fail"}, ["R1"]),
+            "validate:j2": run(0, {"sR1": "fail"}, ["R1"]),
+            "dedupe:0": {"regressions": [first], "product_questions": [], "environment_spike": False},
+            "fix:R1:1": FIX,
+            "land:1": landed(1, "R1"),
+            "revalidate:1:j1": run(1, {"sR1": "fail"}, ["R1"]),
+            "revalidate:1:j2": run(1, {"sR1": "fail"}, ["R1"]),
+            "dedupe:1": {"regressions": [both], "product_questions": [], "environment_spike": False},
+            "fix:R1:2": FIX,
+            "land:2": landed(2, "R1"),
+            "revalidate:2:j1": run(2, {"sR1": "pass"}),
+            "revalidate:2:j2": {"state": "blocked", "commit": sha(2), "steps": [], "findings": []},
+            "dedupe:2": dedupe(),
+            "report": REPORT,
+        },
+    }
+
+
+def x132_question(question):
+    """GPT round 8 (X132) case 2: R1's first fix fails its recheck; the next dedupe re-triages it or not."""
+    again = ({"regressions": [], "product_questions": ["R1"], "environment_spike": False} if question
+             else dedupe("R1"))
+    return {
+        "args": args(max_iter=3),
+        "exact": {
+            "validate:j1": run(0, {"sR1": "fail"}, ["R1"]),
+            "dedupe:0": dedupe("R1"),
+            "fix:R1:1": FIX,
+            "land:1": landed(1, "R1"),
+            "revalidate:1:j1": run(1, {"sR1": "fail"}, ["R1"]),
+            "dedupe:1": again,
+            "fix:R1:2": FIX,
+            "land:2": landed(2, "R1"),
+            "revalidate:2:j1": run(2, {"sR1": "pass"}),
             "dedupe:2": dedupe(),
             "report": REPORT,
         },
