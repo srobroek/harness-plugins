@@ -3,7 +3,8 @@
 A scenario maps agent labels to answers, so a run's replies do not depend on call order:
 Crew's ctx.parallel runs tasks concurrently and the stub runs them in sequence.
 An answer {"raise": msg} makes the agent call raise, {"timeout": msg} makes it time out,
-and None makes it return nothing.
+and None makes it return nothing. Labels: validate:<journey>, dedupe:<pass>, fix:<id>:<pass>,
+land:<pass>, revalidate:<pass>:<journey>, report.
 """
 
 import random
@@ -33,6 +34,8 @@ def sha(k):
 
 
 REPORT = {"path": "/j/r.md", "commit": "e" * 40}
+FIX = {"branch": "b", "gates": "pass", "commit": "c" * 40}
+
 
 def reg(i):
     return {"id": i, "affected": [{"journey": "j1", "steps": [f"s{i}"]}]}
@@ -40,6 +43,17 @@ def reg(i):
 
 def dedupe(*ids):
     return {"regressions": [reg(i) for i in ids], "product_questions": [], "environment_spike": False}
+
+
+def run(k, steps, findings=()):
+    """A validator reply on build sha(k): steps maps step id -> state."""
+    return {"state": "fail" if "fail" in steps.values() else "pass", "commit": sha(k),
+            "findings": [{"id": f} for f in findings], "steps": [{"id": s, "state": v} for s, v in steps.items()]}
+
+
+def landed(k, *ids):
+    return {"landed": list(ids), "not_landed": [i for i in POOL if i not in ids], "gates": "pass",
+            "commit": sha(k)}
 
 
 def args(**over):
@@ -66,40 +80,34 @@ def random_scenario(seed, fail_rate=0.25):
             return {"timeout": "injected timeout"}
         return value
 
-    exact = {"validate:j1": maybe({"state": "fail", "commit": sha(0), "findings": [{"id": "x"}],
-                                   "steps": [{"id": f"s{i}", "state": "fail"} for i in POOL]}),
-             "report": maybe(REPORT)}
-    for i in POOL:
-        exact[f"fix:{i}"] = maybe({"branch": f"b{i}", "gates": "pass", "commit": "c" * 40})
+    exact = {"validate:j1": maybe(run(0, {f"s{i}": "fail" for i in POOL}, ["x"])), "report": maybe(REPORT)}
+    prefix = {}
     for k in range(6):
         ids = sorted(rng.sample(POOL, rng.randint(0, len(POOL))))
         exact[f"dedupe:{k}"] = maybe(dedupe(*ids))
-        exact[f"land:{k + 1}"] = maybe({"landed": list(POOL), "not_landed": [], "gates": "pass",
-                                        "commit": sha(k + 1)})
-        seen = [{"id": i} for i in POOL if rng.random() < 0.3]
-        exact[f"revalidate:{k + 1}:j1"] = maybe({
-            "state": "fail", "commit": sha(k + 1), "findings": seen,
-            "steps": [{"id": f"s{i}", "state": rng.choice(["pass", "fail"])} for i in POOL]})
-    return {"args": args(max_iter=rng.randint(0, 4)), "exact": exact}
+        exact[f"land:{k + 1}"] = maybe(landed(k + 1, *[i for i in POOL if rng.random() < 0.7]))
+        seen = [i for i in POOL if rng.random() < 0.3]
+        steps = {f"s{i}": rng.choice(["pass", "fail"]) for i in POOL if rng.random() < 0.85}
+        exact[f"revalidate:{k + 1}:j1"] = maybe(run(k + 1, steps, seen))
+        for i in POOL:
+            exact[f"fix:{i}:{k + 1}"] = maybe(FIX)
+    return {"args": args(max_iter=rng.randint(0, 4)), "exact": exact, "prefix": prefix}
 
 
 def x107(final_dedupe):
     """GPT round 5 (X107): R1 fixed on B, R2 lands on C, C shows R1 failing; only the final dedupe varies."""
     return {
-        "args": args(),
+        "args": args(max_iter=2),
         "exact": {
-            "validate:j1": {"state": "fail", "commit": sha(0), "findings": [{"id": "R1"}],
-                            "steps": [{"id": "sR1", "state": "fail"}]},
+            "validate:j1": run(0, {"sR1": "fail"}, ["R1"]),
             "dedupe:0": dedupe("R1"),
-            "fix:R1": {"branch": "b1", "gates": "pass", "commit": "c" * 40},
-            "land:1": {"landed": ["R1"], "not_landed": [], "gates": "pass", "commit": sha(1)},
-            "revalidate:1:j1": {"state": "pass", "commit": sha(1), "findings": [],
-                                "steps": [{"id": "sR1", "state": "pass"}]},
+            "fix:R1:1": FIX,
+            "land:1": landed(1, "R1"),
+            "revalidate:1:j1": run(1, {"sR1": "pass"}),
             "dedupe:1": dedupe("R2"),
-            "fix:R2": {"branch": "b2", "gates": "pass", "commit": "d" * 40},
-            "land:2": {"landed": ["R2"], "not_landed": [], "gates": "pass", "commit": sha(2)},
-            "revalidate:2:j1": {"state": "fail", "commit": sha(2), "findings": [{"id": "R1"}],
-                                "steps": [{"id": "sR1", "state": "fail"}, {"id": "sR2", "state": "pass"}]},
+            "fix:R2:2": FIX,
+            "land:2": landed(2, "R2"),
+            "revalidate:2:j1": run(2, {"sR1": "fail", "sR2": "pass"}, ["R1"]),
             "dedupe:2": final_dedupe,
             "report": REPORT,
         },
@@ -113,13 +121,36 @@ def x117(recheck):
     return sc
 
 
+def x122(partial, max_iter=1):
+    """GPT round 7 (X122): R1 and R2 break two steps of j1; both fixes pass; the landing takes R2 or not."""
+    ids = ("R1",) if partial else ("R1", "R2")
+    steps = {"sR1": "pass"} if partial else {"sR1": "pass", "sR2": "pass"}
+    return {
+        "args": args(max_iter=max_iter),
+        "exact": {
+            "validate:j1": run(0, {"sR1": "fail", "sR2": "fail"}, ["R1", "R2"]),
+            "dedupe:0": dedupe("R1", "R2"),
+            "fix:R1:1": FIX, "fix:R2:1": FIX,
+            "land:1": landed(1, *ids),
+            # The recheck reports only the steps it ran: on a partial landing, R1's step alone.
+            "revalidate:1:j1": run(1, steps),
+            "dedupe:1": dedupe(),
+            # A retry of R2 on the next pass lands it and reruns the whole journey on the new build.
+            "fix:R2:2": FIX,
+            "land:2": landed(2, "R2"),
+            "revalidate:2:j1": run(2, {"sR1": "pass", "sR2": "pass"}),
+            "dedupe:2": dedupe(),
+            "report": REPORT,
+        },
+    }
+
+
 def report_only(report):
     """GPT round 6 (X117): one open R1 in a report-only run; only the report agent's reply varies."""
     return {
         "args": args(fix_loop="report-only"),
         "exact": {
-            "validate:j1": {"state": "fail", "commit": sha(0), "findings": [{"id": "R1"}],
-                            "steps": [{"id": "sR1", "state": "fail"}]},
+            "validate:j1": run(0, {"sR1": "fail"}, ["R1"]),
             "dedupe:0": dedupe("R1"),
             "report": report,
         },

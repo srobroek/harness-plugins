@@ -13,7 +13,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import journey_campaign_scenario as scenario  # noqa: E402
+import journey_campaign_scenario as scenario  # noqa: E402  # pyright: ignore[reportMissingImports]
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SRC = os.environ.get("JOURNEY_CAMPAIGN_SRC") or os.path.join(
@@ -176,14 +176,255 @@ def run_crew(py, path, sc):
     return json.loads(proc.stdout)
 
 
+
+def load_ns(path=SRC):
+    ns: dict = {"__builtins__": {n: getattr(builtins, n) for n in SANDBOX_BUILTINS | {"__build_class__"}}}
+    with open(path, encoding="utf-8") as fh:
+        exec(compile(fh.read(), path, "exec"), ns)
+    return ns
+
+
+def ids(rows):
+    return [r["id"] for r in rows]
+
+
+def acted(ctx):
+    return [label for label, _ in ctx.calls if label.startswith(("fix", "land", "revalidate"))]
+
+
+class Reducer(unittest.TestCase):
+    """Table tests of reduce(state, event) alone: each row is an event sequence and the state it must leave."""
+
+    def setUp(self):
+        self.ns = load_ns()
+
+    def play(self, events, max_iter=3, build: "str | None" = SHA_A):
+        s = self.ns["initial"](max_iter, build)
+        for e in events:
+            s = self.ns["reduce"](s, e)
+        return s
+
+    def status(self, s):
+        return {i: s["findings"][i]["status"] for i in s["order"]}
+
+    def ok(self, journey, commit, steps, findings=()):
+        return {"type": "validated", "journey": journey, "result": {
+            "commit": commit, "findings": [{"id": f} for f in findings],
+            "steps": [{"id": k, "state": v} for k, v in steps.items()]}}
+
+    def test_reduce_is_pure(self):
+        s0 = self.ns["initial"](3, SHA_A)
+        before = json.dumps(s0, sort_keys=True)
+        self.ns["reduce"](s0, self.ok("j1", SHA_A, {"s1": "fail"}))
+        self.assertEqual(json.dumps(s0, sort_keys=True), before)
+
+    def test_table(self):
+        ded = {"type": "dedupe_ok", "journeys": ["j1"], "regressions": [R1]}
+        clean = {"type": "dedupe_ok", "journeys": ["j1"], "regressions": []}
+        fix = {"type": "fix_ok", "id": "R1", "fix": FIXED}
+        land_b = {"type": "land", "ok": True, "commit": SHA_B, "landed": ["R1"]}
+        rows = [
+            # (name, events, R1 status, journey state)
+            ("seen", [self.ok("j1", SHA_A, {"s1": "fail"}), ded], "open", "fail"),
+            ("fixing", [self.ok("j1", SHA_A, {"s1": "fail"}), ded, fix], "fixing", "fail"),
+            ("land failed", [self.ok("j1", SHA_A, {"s1": "fail"}), ded, fix,
+                             {"type": "land", "ok": False, "commit": None, "landed": ["R1"]}], "open", "fail"),
+            ("not landed", [self.ok("j1", SHA_A, {"s1": "fail"}), ded, fix,
+                            {"type": "land", "ok": True, "commit": SHA_B, "landed": []}], "open", "fail"),
+            ("landed, no recheck", [self.ok("j1", SHA_A, {"s1": "fail"}), ded, fix, land_b], "pending",
+             "unverified"),
+            ("recheck passed, not deduped", [self.ok("j1", SHA_A, {"s1": "fail"}), ded, fix, land_b,
+                                             self.ok("j1", SHA_B, {"s1": "pass"})], "pending", "unverified"),
+            ("verified", [self.ok("j1", SHA_A, {"s1": "fail"}), ded, fix, land_b,
+                          self.ok("j1", SHA_B, {"s1": "pass"}), clean], "verified", "pass"),
+            ("recheck on another build", [self.ok("j1", SHA_A, {"s1": "fail"}), ded, fix, land_b,
+                                          self.ok("j1", SHA_A, {"s1": "pass"}), clean], "pending",
+             "unverified"),
+            ("crashed recheck", [self.ok("j1", SHA_A, {"s1": "fail"}), ded, fix, land_b,
+                                 {"type": "validator_failed", "journey": "j1", "kind": "crash"}, clean],
+             "pending", "unverified"),
+            ("failed dedupe", [self.ok("j1", SHA_A, {"s1": "fail"}), ded, fix, land_b,
+                               self.ok("j1", SHA_B, {"s1": "pass"}), {"type": "dedupe_failed"}], "pending",
+             "unverified"),
+            ("recheck failed", [self.ok("j1", SHA_A, {"s1": "fail"}), ded, fix, land_b,
+                                self.ok("j1", SHA_B, {"s1": "fail"})], "open", "fail"),
+            ("dedupe returned it", [self.ok("j1", SHA_A, {"s1": "fail"}), ded, fix, land_b,
+                                    self.ok("j1", SHA_B, {"s1": "pass"}), ded], "open", "fail"),
+            ("budget", [self.ok("j1", SHA_A, {"s1": "fail"}), ded, {"type": "finish", "why": "budget"}],
+             "gap", "fail"),
+            ("verified survives finish", [self.ok("j1", SHA_A, {"s1": "fail"}), ded, fix, land_b,
+                                          self.ok("j1", SHA_B, {"s1": "pass"}), clean,
+                                          {"type": "finish", "why": "budget"}], "verified", "pass"),
+            ("new land re-verifies", [self.ok("j1", SHA_A, {"s1": "fail"}), ded, fix, land_b,
+                                      self.ok("j1", SHA_B, {"s1": "pass"}), clean,
+                                      {"type": "land", "ok": True, "commit": "c" * 40, "landed": []}],
+             "pending", "unverified"),
+        ]
+        for name, events, want, journey in rows:
+            s = self.play(events)
+            self.assertEqual(self.status(s).get("R1"), want, name)
+            self.assertEqual(self.ns["journey_state"](s, "j1"), journey, name)
+
+    def test_x122_partial_landing_never_passes_the_journey(self):
+        r2 = {"id": "R2", "affected": [{"journey": "j1", "steps": ["s2"]}]}
+        s = self.play([
+            self.ok("j1", SHA_A, {"s1": "fail", "s2": "fail"}),
+            {"type": "dedupe_ok", "journeys": ["j1"], "regressions": [R1, r2]},
+            {"type": "fix_ok", "id": "R1", "fix": FIXED}, {"type": "fix_ok", "id": "R2", "fix": FIXED},
+            {"type": "land", "ok": True, "commit": SHA_B, "landed": ["R1"]},
+            self.ok("j1", SHA_B, {"s1": "pass"}),
+            {"type": "dedupe_ok", "journeys": ["j1"], "regressions": []},
+        ])
+        self.assertEqual(self.status(s), {"R1": "verified", "R2": "open"})
+        self.assertEqual(self.ns["journey_state"](s, "j1"), "fail")
+        plan = self.ns["schedule"](s, "dispatch-coder", ["j1"])
+        self.assertEqual(plan["fix"], ["R2"])
+        self.assertEqual(plan["recheck"], {"j1": ["s2"]})
+
+    def test_stale_and_missing_build_record_but_never_count(self):
+        s = self.play([self.ok("j1", SHA_B, {"s1": "pass"}, ["x"])])
+        self.assertNotIn("j1", s["journeys"])
+        self.assertEqual(ids(s["stale"]), ["x"])
+        s = self.play([self.ok("j1", SHA_A, {"s1": "pass"})], build=None)
+        self.assertEqual(s["journeys"], {})
+
+    def test_no_affected_steps_is_a_gap_at_once(self):
+        s = self.play([self.ok("j1", SHA_A, {"s1": "fail"}),
+                       {"type": "dedupe_ok", "journeys": ["j1"], "regressions": [{"id": "R1", "journey": "j1"}]}])
+        self.assertEqual(self.status(s), {"R1": "gap"})
+        self.assertEqual(self.ns["schedule"](s, "dispatch-coder", ["j1"])["fix"], [])
+
+
+class Oracle(unittest.TestCase):
+    """Property: random event sequences through reduce agree with a small oracle and meet the invariants."""
+
+    POOL = ["R1", "R2", "R3"]
+
+    def oracle(self, events, build):
+        # An independent replay over one journey j1 whose finding Ri breaks step sRi.
+        status, verified_once, reopened = {}, set(), []
+        steps, covered, known_steps = {}, True, []
+        for e in events:
+            t = e["type"]
+            if t == "validated" and e["result"]["commit"] == build:
+                for st in e["result"]["steps"]:
+                    steps[st["id"]] = st["state"]
+                    if st["id"] not in known_steps:
+                        known_steps.append(st["id"])
+                covered = False
+                for r, v in status.items():
+                    if v in ("pending", "verified") and steps.get("s" + r) == "fail":
+                        if r in verified_once:
+                            reopened.append(r)
+                            verified_once.discard(r)
+                        status[r] = "open"
+            elif t == "dedupe_ok":
+                covered = True
+                for g in e["regressions"]:
+                    r = g["id"]
+                    if r not in status:
+                        status[r] = "open"
+                    elif status[r] != "gap":
+                        if status[r] in ("pending", "verified") and r in verified_once:
+                            reopened.append(r)
+                            verified_once.discard(r)
+                        status[r] = "open"
+                for r, v in status.items():
+                    if v == "pending" and steps.get("s" + r) == "pass":
+                        status[r] = "verified"
+                        verified_once.add(r)
+            elif t == "fix_ok" and status.get(e["id"]) == "open":
+                status[e["id"]] = "fixing"
+            elif t == "land":
+                if e["ok"]:
+                    build, steps, covered = e["commit"], {}, True
+                for r, v in status.items():
+                    if v == "fixing":
+                        status[r] = "pending" if e["ok"] and r in e["landed"] else "open"
+                    elif v == "verified" and e["ok"]:
+                        status[r] = "pending"
+        journey = "pass" if (known_steps and all(steps.get(k) == "pass" for k in known_steps) and covered
+                             and all(v == "verified" for v in status.values())) else None
+        return status, reopened, journey
+
+    def events(self, rng):
+        builds = [f"{k + 1:040x}" for k in range(4)]
+        cur, out = builds[0], []
+        for _ in range(rng.randint(1, 25)):
+            roll = rng.random()
+            if roll < 0.35:
+                commit = cur if rng.random() < 0.85 else rng.choice(builds)
+                steps = [{"id": "s" + r, "state": rng.choice(["pass", "fail"])}
+                         for r in self.POOL if rng.random() < 0.6]
+                out.append({"type": "validated", "journey": "j1",
+                            "result": {"commit": commit, "steps": steps, "findings": []}})
+            elif roll < 0.42:
+                out.append({"type": "validator_failed", "journey": "j1", "kind": rng.choice(["crash", "timeout"])})
+            elif roll < 0.62:
+                regs = [{"id": r, "affected": [{"journey": "j1", "steps": ["s" + r]}]}
+                        for r in self.POOL if rng.random() < 0.3]
+                out.append({"type": "dedupe_ok", "journeys": ["j1"], "regressions": regs})
+            elif roll < 0.67:
+                out.append({"type": "dedupe_failed"})
+            elif roll < 0.82:
+                out.append({"type": "fix_ok", "id": rng.choice(self.POOL), "fix": FIXED})
+            elif roll < 0.85:
+                out.append({"type": "fix_failed", "id": rng.choice(self.POOL)})
+            else:
+                ok = rng.random() < 0.8
+                if ok:
+                    cur = builds[min(builds.index(cur) + 1, len(builds) - 1)]
+                out.append({"type": "land", "ok": ok, "commit": cur if ok else None,
+                            "landed": [r for r in self.POOL if rng.random() < 0.6]})
+        return builds[0], out
+
+    def test_random_event_sequences_match_the_oracle(self):
+        ns = load_ns()
+        for seed in range(3000):
+            rng = random.Random(seed)
+            b0, events = self.events(rng)
+            s = ns["initial"](3, b0)
+            for e in events:
+                s = ns["reduce"](s, e)
+            want, reopened, journey = self.oracle(events, b0)
+            got = {i: s["findings"][i]["status"] for i in s["order"]}
+            self.assertEqual(got, want, (seed, events))
+            self.assertEqual(ids(s["reopened"]), reopened, seed)
+            state = ns["journey_state"](s, "j1")
+            self.assertEqual(state == "pass", journey == "pass", (seed, state, events))
+            # Soundness, by the event log: a verified finding's last landing included it, nothing after
+            # that landing showed it, and its step passed on the final build.
+            lands = [k for k, e in enumerate(events) if e["type"] == "land" and e["ok"]]
+            for r, v in got.items():
+                if v != "verified":
+                    continue
+                self.assertTrue(lands, seed)
+                last = lands[-1]
+                after = events[last + 1:]
+                self.assertFalse(any(e["type"] == "dedupe_ok" and r in ids(e["regressions"]) for e in after), seed)
+                runs = [st["state"] for e in after if e["type"] == "validated"
+                        and e["result"]["commit"] == s["build"] for st in e["result"]["steps"] if st["id"] == "s" + r]
+                self.assertEqual(runs[-1:], ["pass"], seed)
+                self.assertTrue(any(e["type"] == "land" and e["ok"] and r in e["landed"] for e in events), seed)
+            # finish(why) leaves no finding between open and verified.
+            done = ns["reduce"](s, {"type": "finish", "why": "budget"})
+            self.assertTrue(all(f["status"] in ("verified", "gap") for f in done["findings"].values()), seed)
+
+
 class JourneyCampaignWorkflow(unittest.TestCase):
-    def test_report_only_keeps_open_defects(self):
+    """Table tests through the workflow: every case GPT raised in rounds X50 to X122, and their controls."""
+
+    # X50: report-only and budget exits keep open ids; land gates count; empty steps cannot pass.
+
+    def test_x50_report_only_keeps_open_defects(self):
         ctx = Ctx(args(fix_loop="report-only"), {"validate": FAILED, "dedupe": dedupe(R1), "report": scenario.REPORT})
         out = run(ctx)
         self.assertEqual(out["per_journey"], {"j1": "fail"})
         self.assertEqual(out["findings"]["open"], ["R1"])
+        self.assertIsNone(out["hard_stop"])
+        self.assertEqual(acted(ctx), [])
 
-    def test_budget_exhaustion_keeps_unattempted_defects(self):
+    def test_x50_budget_exhaustion_keeps_every_defect_open_with_a_gap(self):
         r2 = {"id": "R2", "affected": [{"journey": "j1", "steps": ["s1"]}]}
         calls = {"n": 0}
 
@@ -191,157 +432,119 @@ class JourneyCampaignWorkflow(unittest.TestCase):
             calls["n"] += 1
             return dedupe(R1) if calls["n"] == 1 else dedupe(R1, r2)
 
-        ctx = Ctx(args(max_iter=1), {
-            "validate": FAILED, "dedupe": dd,
-            "fix": FIXED,
-            "land": LANDED,
-            "revalidate": FAILED, "report": scenario.REPORT,
-        })
+        ctx = Ctx(args(max_iter=1), {"validate": FAILED, "dedupe": dd, "fix": FIXED, "land": LANDED,
+                                     "revalidate": FAILED, "report": scenario.REPORT})
         out = run(ctx)
         self.assertIn("budget", out["hard_stop"])
-        # A parked defect is not fixed, so it stays open (invariant 7).
         self.assertEqual(out["findings"]["open"], ["R1", "R2"])
-        self.assertEqual([p["id"] for p in out["findings"]["parked"]], ["R1"])
+        self.assertEqual(ids(out["findings"]["gaps"]), ["R1", "R2"])
 
-    def test_failed_post_land_gates_credit_no_fix(self):
-        ctx = Ctx(args(), {
-            "validate": FAILED, "dedupe": dedupe(R1),
-            "fix": FIXED,
-            "land": {"landed": ["R1"], "not_landed": [], "gates": "fail"},
-            "revalidate": PASSED, "report": scenario.REPORT,
-        })
+    def test_x50_failed_post_land_gates_credit_no_fix(self):
+        ctx = Ctx(args(), {"validate": FAILED, "dedupe": dedupe(R1), "fix": FIXED,
+                           "land": {"landed": ["R1"], "not_landed": [], "gates": "fail"},
+                           "revalidate": PASSED, "report": scenario.REPORT})
         out = run(ctx)
         self.assertEqual(out["findings"]["fixed"], [])
-        self.assertIn("post-land gates", out["hard_stop"])
-        self.assertFalse(any(label.startswith("revalidate") for label, _ in ctx.calls))
+        self.assertIn("post-land gates", " ".join(e["why"] for e in out["findings"]["errors"]))
+        self.assertEqual(out["build"], SHA_A)
 
-    def test_land_prompt_names_the_branch_and_review_path(self):
-        ctx = Ctx(args(), {
-            "validate": FAILED, "dedupe": once(R1),
-            "fix": FIXED,
-            "land": LANDED,
-            "revalidate": PASSED, "report": scenario.REPORT,
-        })
+    def test_x50_land_prompt_names_the_branch_and_review_path(self):
+        ctx = Ctx(args(), {"validate": FAILED, "dedupe": once(R1), "fix": FIXED,
+                           "land": {**LANDED, "commit": SHA_B}, "revalidate": {**PASSED, "commit": SHA_B},
+                           "report": scenario.REPORT})
         out = run(ctx)
         land = next(p for label, p in ctx.calls if label.startswith("land"))
         self.assertIn("integration", land)
         self.assertIn("reviewed", land)
-        self.assertNotIn("branch checked out in the repo", land)
-        self.assertEqual([f["id"] for f in out["findings"]["fixed"]], ["R1"])
-        self.assertEqual(out["findings"]["fixed"][0]["commit"], SHA_A)
+        self.assertEqual(ids(out["findings"]["fixed"]), ["R1"])
+        self.assertEqual(out["findings"]["fixed"][0]["commit"], SHA_B)
+        self.assertEqual(out["per_journey"], {"j1": "pass"})
 
     def test_dispatch_coder_requires_land_branch(self):
-        out = run(Ctx(args(land_branch=""), {}))
-        self.assertIn("land_branch", out["error"])
+        self.assertIn("land_branch", run(Ctx(args(land_branch=""), {}))["error"])
 
-    def test_missing_steps_is_not_fixed(self):
+    def test_x50_missing_steps_is_a_gap_and_never_fixed(self):
         for reg in ({"id": "R1", "journey": "j1"}, {"id": "R1", "journey": "j1", "steps": []},
                     {"id": "R1", "affected": [{"journey": "j1", "steps": []}]}):
-            ctx = Ctx(args(), {
-                "validate": FAILED, "dedupe": dedupe(reg),
-                "fix": FIXED,
-                "land": {"landed": ["R1"], "not_landed": [], "gates": "pass", "commit": SHA_A},
-                "revalidate": PASSED, "report": scenario.REPORT,
-            })
+            ctx = Ctx(args(), {"validate": FAILED, "dedupe": dedupe(reg), "fix": FIXED, "land": LANDED,
+                               "revalidate": PASSED, "report": scenario.REPORT})
             out = run(ctx)
             self.assertEqual(out["findings"]["fixed"], [], reg)
-            self.assertEqual([p["id"] for p in out["findings"]["parked"]], ["R1"], reg)
+            self.assertEqual(ids(out["findings"]["gaps"]), ["R1"], reg)
+            self.assertFalse(any(label.startswith("fix") for label, _ in ctx.calls), reg)
 
-    def test_every_affected_journey_needs_passing_evidence(self):
+    def test_x50_every_affected_journey_needs_passing_evidence(self):
         reg = {"id": "R1", "affected": [{"journey": "j1", "steps": ["s1"]}, {"journey": "j2", "steps": ["s1"]}]}
 
         def reval(label, _prompt):
-            j = label.split(":", 2)[2]
-            return PASSED if j == "j1" else {"state": "blocked", "steps": [], "findings": []}
+            return {**PASSED, "commit": SHA_B} if label.endswith(":j1") else None
 
         ctx = Ctx(args(lanes=[{"profile": "web", "journeys": ["j1", "j2"]}]), {
-            "validate": FAILED, "dedupe": dedupe(reg),
-            "fix": FIXED,
-            "land": LANDED,
-            "revalidate": reval, "report": scenario.REPORT,
-        })
+            "validate": FAILED, "dedupe": dedupe(reg), "fix": FIXED, "land": {**LANDED, "commit": SHA_B},
+            "revalidate": reval, "report": scenario.REPORT})
         out = run(ctx)
         self.assertEqual(out["findings"]["fixed"], [])
-        self.assertEqual([p["id"] for p in out["findings"]["parked"]], ["R1"])
+        self.assertEqual(ids(out["findings"]["gaps"]), ["R1"])
 
-    # Invariant 1: a result counts only for the exact build it ran against.
+    # X71: a result counts only on the exact build; blocked lanes and failed dedupe keep findings.
 
-    def test_pass_on_another_build_is_not_credited(self):
-        ctx = Ctx(args(), {
-            "validate": FAILED, "dedupe": dedupe(R1), "fix": FIXED, "land": LANDED,
-            "revalidate": {**PASSED, "commit": SHA_B}, "report": scenario.REPORT,
-        })
+    def test_x71_pass_on_another_build_is_not_credited(self):
+        ctx = Ctx(args(), {"validate": FAILED, "dedupe": dedupe(R1), "fix": FIXED, "land": {**LANDED, "commit": SHA_B},
+                           "revalidate": PASSED, "report": scenario.REPORT})
         out = run(ctx)
         self.assertEqual(out["findings"]["fixed"], [])
-        self.assertEqual([p["id"] for p in out["findings"]["parked"]], ["R1"])
         self.assertNotEqual(out["per_journey"]["j1"], "pass")
 
-    def test_pass_without_a_build_is_not_credited(self):
+    def test_x71_pass_without_a_build_is_not_credited(self):
         no_commit = {k: v for k, v in PASSED.items() if k != "commit"}
-        ctx = Ctx(args(), {
-            "validate": FAILED, "dedupe": dedupe(R1), "fix": FIXED, "land": LANDED,
-            "revalidate": no_commit, "report": scenario.REPORT,
-        })
+        ctx = Ctx(args(), {"validate": FAILED, "dedupe": dedupe(R1), "fix": FIXED, "land": {**LANDED, "commit": SHA_B},
+                           "revalidate": no_commit, "report": scenario.REPORT})
         self.assertEqual(run(ctx)["findings"]["fixed"], [])
 
-    def test_land_without_an_immutable_sha_credits_nothing(self):
+    def test_x71_land_without_an_immutable_sha_credits_nothing(self):
         for commit in (None, "", "integration", "abc", "g" * 40):
             land = {**LANDED, "commit": commit} if commit is not None else {
                 k: v for k, v in LANDED.items() if k != "commit"}
-            ctx = Ctx(args(), {
-                "validate": FAILED, "dedupe": dedupe(R1), "fix": FIXED, "land": land,
-                "revalidate": PASSED, "report": scenario.REPORT,
-            })
+            ctx = Ctx(args(), {"validate": FAILED, "dedupe": dedupe(R1), "fix": FIXED, "land": land,
+                               "revalidate": PASSED, "report": scenario.REPORT})
             out = run(ctx)
             self.assertEqual(out["findings"]["fixed"], [], commit)
-            self.assertEqual([p["id"] for p in out["findings"]["parked"]], ["R1"], commit)
-            self.assertFalse(any(label.startswith("revalidate") for label, _ in ctx.calls), commit)
+            self.assertEqual(out["build"], SHA_A, commit)
 
     def test_fix_without_its_commit_does_not_land(self):
-        ctx = Ctx(args(), {
-            "validate": FAILED, "dedupe": dedupe(R1),
-            "fix": {"branch": "b", "gates": "pass"}, "land": LANDED,
-            "revalidate": PASSED, "report": scenario.REPORT,
-        })
+        ctx = Ctx(args(), {"validate": FAILED, "dedupe": dedupe(R1), "fix": {"branch": "b", "gates": "pass"},
+                           "land": LANDED, "revalidate": PASSED, "report": scenario.REPORT})
         out = run(ctx)
         self.assertEqual(out["findings"]["fixed"], [])
         self.assertFalse(any(label.startswith("land") for label, _ in ctx.calls))
 
     def test_revalidate_prompt_pins_the_landed_sha(self):
-        ctx = Ctx(args(), {
-            "validate": FAILED, "dedupe": dedupe(R1), "fix": FIXED, "land": LANDED,
-            "revalidate": PASSED, "report": scenario.REPORT,
-        })
+        ctx = Ctx(args(), {"validate": FAILED, "dedupe": once(R1), "fix": FIXED, "land": {**LANDED, "commit": SHA_B},
+                           "revalidate": {**PASSED, "commit": SHA_B}, "report": scenario.REPORT})
         run(ctx)
-        reval = next(p for label, p in ctx.calls if label.startswith("revalidate"))
-        self.assertIn(SHA_A, reval)
-
-    # Invariant 2: no finding from any lane is lost before the report.
+        self.assertIn(SHA_B, next(p for label, p in ctx.calls if label.startswith("revalidate")))
 
     def two_lanes(self):
         return args(lanes=[{"profile": "web", "journeys": ["j1"]}, {"profile": "cli", "journeys": ["j2"]}])
 
-    def test_blocked_lane_keeps_findings_from_working_lanes(self):
+    def test_x71_blocked_lane_keeps_findings_from_working_lanes(self):
         blocked = {"state": "blocked", "steps": [], "findings": []}
-
-        def val(label, _prompt):
-            return FAILED if label.endswith(":j1") else blocked
-
-        ctx = Ctx(self.two_lanes(), {"validate": val, "dedupe": dedupe(R1), "report": scenario.REPORT})
+        ctx = Ctx(self.two_lanes(), {"validate": lambda label, _p: FAILED if label.endswith(":j1") else blocked,
+                                     "dedupe": dedupe(R1), "report": scenario.REPORT})
         out = run(ctx)
         self.assertIn("environment", out["hard_stop"])
         self.assertTrue(any(label.startswith("dedupe") for label, _ in ctx.calls))
-        self.assertFalse(any(label.startswith("fix") for label, _ in ctx.calls))
+        self.assertEqual(acted(ctx), [])
         self.assertEqual(out["findings"]["open"], ["R1"])
-        self.assertEqual([f["id"] for f in out["findings"]["raw"]], ["x"])
-        report = next(p for label, p in ctx.calls if label == "report")
-        self.assertIn("'x'", report)
+        self.assertEqual(ids(out["findings"]["raw"]), ["x"])
+        self.assertEqual(out["per_journey"]["j2"], "blocked")
+        self.assertIn("'x'", next(p for label, p in ctx.calls if label == "report"))
 
-    def test_blocked_revalidation_lane_keeps_new_findings(self):
+    def test_x71_blocked_revalidation_lane_keeps_new_findings(self):
         r2 = {"id": "R2", "affected": [{"journey": "j1", "steps": ["s2"]}]}
         blocked = {"state": "blocked", "steps": [], "findings": []}
         reg = {"id": "R1", "affected": [{"journey": "j1", "steps": ["s1"]}, {"journey": "j2", "steps": ["s1"]}]}
-        new = {**PASSED, "state": "fail", "steps": [{"id": "s1", "state": "pass"}, {"id": "s2", "state": "fail"}],
+        new = {"state": "fail", "commit": SHA_B, "steps": [{"id": "s1", "state": "pass"}, {"id": "s2", "state": "fail"}],
                "findings": [{"id": "y"}]}
         calls = {"n": 0}
 
@@ -349,36 +552,29 @@ class JourneyCampaignWorkflow(unittest.TestCase):
             calls["n"] += 1
             return dedupe(reg) if calls["n"] == 1 else dedupe(reg, r2)
 
-        def reval(label, _prompt):
-            return new if label.endswith(":j1") else blocked
-
-        ctx = Ctx(self.two_lanes(), {
-            "validate": FAILED, "dedupe": dd, "fix": FIXED, "land": LANDED,
-            "revalidate": reval, "report": scenario.REPORT,
-        })
+        ctx = Ctx(self.two_lanes(), {"validate": FAILED, "dedupe": dd, "fix": FIXED, "land": {**LANDED, "commit": SHA_B},
+                                     "revalidate": lambda label, _p: new if label.endswith(":j1") else blocked,
+                                     "report": scenario.REPORT})
         out = run(ctx)
         self.assertIn("environment", out["hard_stop"])
         self.assertEqual(calls["n"], 2)
-        # R1's recheck was blocked in lane j2: not fixed, so open with a gap (invariant 7).
         self.assertEqual(out["findings"]["open"], ["R1", "R2"])
-        self.assertIn("R1", [g["id"] for g in out["findings"]["gaps"]])
-        self.assertIn("y", [f["id"] for f in out["findings"]["raw"]])
-        self.assertEqual(sum(1 for label, _ in ctx.calls if label.startswith("fix")), 1)
+        self.assertEqual(ids(out["findings"]["gaps"]), ["R1", "R2"])
+        self.assertIn("y", ids(out["findings"]["raw"]))
 
-    def test_failed_dedupe_keeps_raw_findings(self):
-        ctx = Ctx(args(), {"validate": FAILED, "dedupe": None, "report": scenario.REPORT})
+    def test_x71_failed_dedupe_keeps_raw_findings_and_is_retried(self):
+        ctx = Ctx(args(), {"validate": FAILED, "dedupe": None, "revalidate": FAILED, "report": scenario.REPORT})
         out = run(ctx)
-        self.assertEqual(out["hard_stop"], "dedupe failed")
-        self.assertEqual([f["id"] for f in out["findings"]["raw"]], ["x"])
-        report = next(p for label, p in ctx.calls if label == "report")
-        self.assertIn("'x'", report)
+        self.assertIn("budget", out["hard_stop"])
+        self.assertEqual(sum(1 for label, _ in ctx.calls if label.startswith("dedupe")), 4)
+        self.assertIn("x", ids(out["findings"]["raw"]))
+        self.assertIn("dedupe failed", " ".join(e["why"] for e in out["findings"]["errors"]))
+        self.assertIn("'x'", next(p for label, p in ctx.calls if label == "report"))
 
-    # Invariant 3: only findings bound to the current build SHA can trigger an action.
+    # X85: off-build findings trigger nothing; zero budget takes no action.
 
-    def acted(self, ctx):
-        return [label for label, _ in ctx.calls if label.startswith(("fix", "land", "revalidate"))]
-
-    def test_finding_seen_only_on_another_build_after_land_triggers_nothing(self):
+    def test_x85_finding_seen_only_on_another_build_after_land_triggers_nothing(self):
+        on_a = {**FAILED, "steps": [{"id": "s2", "state": "fail"}], "findings": [{"id": "y"}]}
         r2 = {"id": "R2", "affected": [{"journey": "j1", "steps": ["s2"]}]}
         calls = {"n": 0}
 
@@ -386,29 +582,29 @@ class JourneyCampaignWorkflow(unittest.TestCase):
             calls["n"] += 1
             return dedupe(R1) if calls["n"] == 1 else dedupe(R1, r2)
 
-        on_b = {**FAILED, "commit": SHA_B, "steps": [{"id": "s2", "state": "fail"}], "findings": [{"id": "y"}]}
-        ctx = Ctx(args(), {
-            "validate": FAILED, "dedupe": dd, "fix": FIXED, "land": LANDED,
-            "revalidate": on_b, "report": scenario.REPORT,
-        })
+        ctx = Ctx(args(max_iter=1), {"validate": FAILED, "dedupe": dd, "fix": FIXED,
+                                     "land": {**LANDED, "commit": SHA_B}, "revalidate": on_a,
+                                     "report": scenario.REPORT})
         out = run(ctx)
-        self.assertEqual(self.acted(ctx), ["fix:R1", "land:1", "revalidate:1:j1"])
+        self.assertEqual(acted(ctx), ["fix:R1:1", "land:1", "revalidate:1:j1"])
         self.assertEqual(calls["n"], 1)
-        self.assertEqual([f["id"] for f in out["findings"]["stale"]], ["y"])
+        self.assertEqual(ids(out["findings"]["stale"]), ["y"])
         self.assertNotIn("R2", out["findings"]["open"])
 
-    def test_first_round_finding_on_another_build_triggers_nothing(self):
+    def test_x85_first_round_finding_on_another_build_triggers_nothing(self):
         for result in ({**FAILED, "commit": SHA_B}, {k: v for k, v in FAILED.items() if k != "commit"}):
-            ctx = Ctx(args(build_sha=SHA_A), {"validate": result, "dedupe": dedupe(R1), "report": scenario.REPORT})
+            ctx = Ctx(args(build_sha=SHA_A, max_iter=0), {"validate": result, "dedupe": dedupe(R1),
+                                                          "report": scenario.REPORT})
             out = run(ctx)
-            self.assertEqual(self.acted(ctx), [], result)
+            self.assertEqual(acted(ctx), [], result)
             self.assertFalse(any(label.startswith("dedupe") for label, _ in ctx.calls), result)
-            self.assertEqual([f["id"] for f in out["findings"]["stale"]], ["x"], result)
+            self.assertEqual(ids(out["findings"]["stale"]), ["x"], result)
 
     def test_first_round_pins_build_sha(self):
         ctx = Ctx(args(build_sha=SHA_A), {"validate": PASSED, "dedupe": dedupe(), "report": scenario.REPORT})
-        run(ctx)
+        out = run(ctx)
         self.assertIn(SHA_A, next(p for label, p in ctx.calls if label.startswith("validate")))
+        self.assertEqual(out["per_journey"], {"j1": "pass"})
 
     def test_bad_build_sha_is_rejected_before_dispatch(self):
         for bad in ("main", "abc", 7):
@@ -417,26 +613,20 @@ class JourneyCampaignWorkflow(unittest.TestCase):
             self.assertEqual(ctx.calls, [], bad)
 
     def test_lanes_on_different_builds_trigger_nothing(self):
-        def val(label, _prompt):
-            return FAILED if label.endswith(":j1") else {**FAILED, "commit": SHA_B}
-
-        ctx = Ctx(args(lanes=[{"profile": "web", "journeys": ["j1", "j2"]}]),
-                  {"validate": val, "dedupe": dedupe(R1), "report": scenario.REPORT})
+        ctx = Ctx(args(lanes=[{"profile": "web", "journeys": ["j1", "j2"]}]), {
+            "validate": lambda label, _p: FAILED if label.endswith(":j1") else {**FAILED, "commit": SHA_B},
+            "dedupe": dedupe(R1), "report": scenario.REPORT})
         out = run(ctx)
-        self.assertEqual(self.acted(ctx), [])
+        self.assertEqual(acted(ctx), [])
         self.assertIn("build", out["hard_stop"])
         self.assertEqual(len(out["findings"]["stale"]), 2)
 
-    # Invariant 4: the budget is checked before every fix and land; zero or less means no action.
-
-    def test_zero_or_negative_budget_takes_no_action(self):
+    def test_x85_zero_or_negative_budget_takes_no_action(self):
         for budget in (0, -1, "0"):
-            ctx = Ctx(args(max_iter=budget), {
-                "validate": FAILED, "dedupe": dedupe(R1), "fix": FIXED, "land": LANDED,
-                "revalidate": PASSED, "report": scenario.REPORT,
-            })
+            ctx = Ctx(args(max_iter=budget), {"validate": FAILED, "dedupe": dedupe(R1), "fix": FIXED,
+                                              "land": LANDED, "revalidate": PASSED, "report": scenario.REPORT})
             out = run(ctx)
-            self.assertEqual(self.acted(ctx), [], budget)
+            self.assertEqual(acted(ctx), [], budget)
             self.assertIn("budget", out["hard_stop"], budget)
             self.assertEqual(out["findings"]["open"], ["R1"], budget)
 
@@ -449,155 +639,71 @@ class JourneyCampaignWorkflow(unittest.TestCase):
     def test_missing_budget_defaults_to_three(self):
         a = args()
         del a["max_iter"]
-        ctx = Ctx(a, {"validate": PASSED, "dedupe": dedupe(), "report": scenario.REPORT})
-        self.assertEqual(run(ctx)["iterations"], 0)
+        ctx = Ctx(a, {"validate": FAILED, "dedupe": dedupe(), "revalidate": FAILED, "report": scenario.REPORT})
+        out = run(ctx)
+        self.assertEqual(out["iterations"], 3)
+        self.assertIn("budget 3", out["hard_stop"])
 
-    # Invariant 5: the workflow uses only names Crew's sandbox provides.
+    # X99: sandbox builtins only; a defect that returns on a later build reopens.
 
-    def test_shipped_copies_use_only_sandbox_builtins(self):
+    def test_x99_shipped_copies_use_only_sandbox_builtins_and_match(self):
         self.assertEqual(len(SHIPPED), 2)
+        with open(SHIPPED[0], "rb") as a, open(SHIPPED[1], "rb") as b:
+            self.assertEqual(a.read(), b.read())
         for path in SHIPPED:
             self.assertEqual(free_builtins(path) - SANDBOX_BUILTINS, set(), path)
 
-    def test_unpinned_build_is_taken_from_the_validators_under_sandbox_builtins(self):
-        ctx = Ctx(args(), {"validate": FAILED, "dedupe": once(R1), "fix": FIXED, "land": LANDED,
-                           "revalidate": PASSED, "report": scenario.REPORT})
+    def test_x99_unpinned_build_is_taken_from_the_validators(self):
+        ctx = Ctx(args(), {"validate": FAILED, "dedupe": once(R1), "fix": FIXED, "land": {**LANDED, "commit": SHA_B},
+                           "revalidate": {**PASSED, "commit": SHA_B}, "report": scenario.REPORT})
         out = run(ctx)
         self.assertIsNone(out["hard_stop"])
-        self.assertEqual([f["id"] for f in out["findings"]["fixed"]], ["R1"])
+        self.assertEqual(ids(out["findings"]["fixed"]), ["R1"])
 
-    # Invariant 6: a defect's state follows the latest build that observed it.
+    def test_x99_fixed_defect_seen_again_on_a_newer_build_is_reopened(self):
+        out = run_scenario(scenario.x107(scenario.dedupe("R1")))
+        f = out["findings"]
+        self.assertEqual(ids(f["fixed"]), ["R2"])
+        self.assertEqual(f["open"], ["R1"])
+        self.assertEqual(f["reopened"], [{"id": "R1", "fixed_on": scenario.sha(1), "seen_on": scenario.sha(2)}])
 
-    def test_fixed_defect_seen_again_on_a_newer_build_is_reopened(self):
-        b, c1, c2 = "b" * 40, "c" * 40, "d" * 40
-        r2 = {"id": "R2", "affected": [{"journey": "j1", "steps": ["s2"]}]}
-        dds = iter([dedupe(R1), dedupe(r2), dedupe(R1)])
-        lands = iter([{**LANDED, "commit": c1}, {**LANDED, "landed": ["R2"], "commit": c2}])
-        reval = {
-            "revalidate:1": {"state": "fail", "commit": c1, "findings": [{"id": "y"}],
-                             "steps": [{"id": "s1", "state": "pass"}, {"id": "s2", "state": "fail"}]},
-            "revalidate:2": {"state": "fail", "commit": c2, "findings": [{"id": "z"}],
-                             "steps": [{"id": "s1", "state": "fail"}, {"id": "s2", "state": "pass"}]},
-        }
-        ctx = Ctx(args(), {
-            "validate": {**FAILED, "commit": b}, "dedupe": lambda *_: next(dds), "fix": FIXED,
-            "land": lambda *_: next(lands), "revalidate": lambda label, _p: reval[label.rsplit(":", 1)[0]],
-            "report": scenario.REPORT,
-        })
-        out = run(ctx)
-        self.assertEqual([f["id"] for f in out["findings"]["fixed"]], ["R2"])
-        self.assertIn("R1", out["findings"]["open"])
-        self.assertEqual(out["findings"]["reopened"], [{"id": "R1", "fixed_on": c1, "seen_on": c2}])
-        self.assertEqual(sum(1 for label, _ in ctx.calls if label == "fix:R1"), 1)
-        report = next(p for label, p in ctx.calls if label == "report")
-        self.assertIn("reopened", report)
+    # X107: a failed final dedupe never leaves a returned defect fixed.
 
-    def test_random_build_sequences_keep_state_on_the_latest_sighting(self):
-        # Property: an id reported fixed was not returned by any dedupe after the round that credited it;
-        # every id a dedupe returned after its credit is open and listed as reopened. Also runs every
-        # path under sandbox builtins.
-        pool = ["R1", "R2", "R3", "R4"]
-        for seed in range(300):
-            rng = random.Random(seed)
-            sightings = []
-            land_round = {}
-
-            def reg(i):
-                return {"id": i, "affected": [{"journey": "j1", "steps": [f"s{i}"]}]}
-
-            def dd(_label, _prompt, rng=rng, sightings=sightings):
-                ids = sorted(rng.sample(pool, rng.randint(0, len(pool))))
-                sightings.append(ids)
-                return dedupe(*[reg(i) for i in ids])
-
-            def land(label, prompt, land_round=land_round):
-                k = int(label.split(":")[1])
-                sha = f"{k:040x}"
-                land_round[sha] = k
-                ids = [i for i in pool if f"'id': '{i}'" in prompt]
-                return {"landed": ids, "not_landed": [], "gates": "pass", "commit": sha}
-
-            def reval(label, _prompt, rng=rng):
-                k = int(label.split(":")[1])
-                return {"state": "fail", "commit": f"{k:040x}", "findings": [],
-                        "steps": [{"id": f"s{i}", "state": rng.choice(["pass", "fail"])} for i in pool]}
-
-            ctx = Ctx(args(max_iter=rng.randint(0, 4)), {
-                "validate": {**FAILED, "commit": "e" * 40}, "dedupe": dd, "fix": FIXED,
-                "land": land, "revalidate": reval, "report": scenario.REPORT,
-            })
-            out = run(ctx)["findings"]
-            fixed = {f["id"]: land_round[f["commit"]] for f in out["fixed"]}
-            for i, k in fixed.items():
-                # dedupe call n (0-based) runs after iteration n's revalidation.
-                self.assertFalse(any(i in s for s in sightings[k:]), (seed, i, k, sightings))
-            for r in out.get("reopened", []):
-                k = land_round[r["fixed_on"]]
-                self.assertTrue(any(r["id"] in s for s in sightings[k:]), (seed, r))
-                self.assertIn(r["id"], out["open"], seed)
-                self.assertNotIn(r["id"], fixed, seed)
-            self.assertFalse(set(fixed) & set(out["open"]), seed)
-
-    # Invariant 7: a failed or errored recheck or dedupe never leaves or makes a fixed state. Every move to
-    # fixed needs a successful dedupe on the latest build that no longer returns the finding; a finding a
-    # failed step covers stays open with a gap entry. The Crew and stub runs agree on every input.
-
-    def test_failed_final_dedupe_withdraws_every_fix(self):
-        # X107: R1 passed on B, C shows R1 failing, then the final dedupe fails or raises.
+    def test_x107_failed_final_dedupe_leaves_nothing_fixed(self):
         for final in (None, {"raise": "dedupe crashed"}):
             out = run_scenario(scenario.x107(final))
             f = out["findings"]
-            self.assertEqual(out["hard_stop"], "dedupe failed", final)
+            self.assertIn("budget", out["hard_stop"], final)
             self.assertEqual(f["fixed"], [], final)
             self.assertEqual(sorted(f["open"]), ["R1", "R2"], final)
-            self.assertTrue({"R1", "R2"} <= {g["id"] for g in f["gaps"]}, final)
-            self.assertIn("R1", [r.get("id") for r in f["raw"]], final)
+            self.assertEqual(sorted(ids(f["gaps"])), ["R1", "R2"], final)
+            self.assertIn("R1", ids(f["reopened"]), final)
 
-    def test_successful_final_dedupe_reopens_and_confirms(self):
-        out = run_scenario(scenario.x107(scenario.dedupe("R1")))
-        f = out["findings"]
-        self.assertEqual([x["id"] for x in f["fixed"]], ["R2"])
-        self.assertEqual(f["open"], ["R1"])
-        self.assertEqual([r["id"] for r in f["reopened"]], ["R1"])
-
-    def test_passing_recheck_alone_is_not_fixed(self):
-        # The recheck passed, but the dedupe that would confirm it on that build failed.
+    def test_x107_passing_recheck_alone_is_not_fixed(self):
         sc = scenario.x107(None)
         sc["exact"]["dedupe:1"] = None
         f = run_scenario(sc)["findings"]
         self.assertEqual(f["fixed"], [])
-        self.assertEqual(f["open"], ["R1"])
-        self.assertIn("R1", [g["id"] for g in f["gaps"]])
+        self.assertIn("R1", ids(f["gaps"]))
 
-    def test_failed_recheck_keeps_the_finding_open_with_a_gap(self):
-        sc = scenario.x107(None)
-        sc["exact"]["revalidate:1:j1"] = {"raise": "validator crashed"}
-        f = run_scenario(sc)["findings"]
-        self.assertEqual(f["fixed"], [])
-        self.assertIn("R1", f["open"])
-        self.assertIn("R1", [g["id"] for g in f["gaps"]])
+    # X117: an unobserved recheck confirms nothing; a missing report fails the run.
 
-    def test_crashed_recheck_withdraws_every_fix(self):
-        # X117: R1 fixed on B, R2 lands on C, and C's recheck crashes, times out or returns no rows. C was
-        # never observed, so the empty dedupe on C confirms nothing: R1 and R2 both stay open with gaps.
+    def test_x117_crashed_or_empty_recheck_confirms_nothing(self):
         for recheck in (None, {"raise": "validator crashed"}, {"timeout": "validator timed out"},
                         {"state": "pass", "commit": scenario.sha(2), "steps": [{"id": "sR2", "state": "pass"}]}):
             f = run_scenario(scenario.x117(recheck))["findings"]
             self.assertEqual(f["fixed"], [], recheck)
             self.assertEqual(sorted(f["open"]), ["R1", "R2"], recheck)
-            self.assertTrue({"R1", "R2"} <= {g["id"] for g in f["gaps"]}, recheck)
+            self.assertEqual(sorted(ids(f["gaps"])), ["R1", "R2"], recheck)
             self.assertEqual(f["reopened"], [], recheck)
 
-    def test_observed_recheck_still_confirms(self):
-        # The control for the case above: the same run with C's recheck answered confirms both fixes.
-        sc = scenario.x117({"state": "pass", "commit": scenario.sha(2), "findings": [],
-                            "steps": [{"id": "sR1", "state": "pass"}, {"id": "sR2", "state": "pass"}]})
-        f = run_scenario(sc)["findings"]
-        self.assertEqual(sorted(x["id"] for x in f["fixed"]), ["R1", "R2"])
-        self.assertEqual(f["open"], [])
+    def test_x117_observed_recheck_confirms_both(self):
+        out = run_scenario(scenario.x117(scenario.run(2, {"sR1": "pass", "sR2": "pass"})))
+        self.assertEqual(sorted(ids(out["findings"]["fixed"])), ["R1", "R2"])
+        self.assertEqual(out["findings"]["open"], [])
+        self.assertEqual(out["per_journey"], {"j1": "pass"})
 
-    def test_unwritten_report_fails_the_run(self):
-        # X117: a report agent that raises, times out, returns nothing or names no report fails the run.
+    def test_x117_unwritten_report_fails_the_run(self):
         for report in (None, {"raise": "report crashed"}, {"timeout": "t"}, {}, {"path": "/j/r.md"},
                        {"path": "/j/r.md", "commit": "main"}):
             with self.assertRaisesRegex(RuntimeError, "report", msg=report):
@@ -606,70 +712,89 @@ class JourneyCampaignWorkflow(unittest.TestCase):
         self.assertEqual(out["findings"]["open"], ["R1"])
         self.assertEqual(out["report"], scenario.REPORT)
 
-    def test_unwritten_report_keeps_the_findings_in_the_error(self):
+    def test_x117_unwritten_report_keeps_the_findings_in_the_error(self):
         with self.assertRaises(RuntimeError) as err:
             run_scenario(scenario.report_only(None))
         self.assertIn("R1", str(err.exception))
 
-    def test_random_step_failures_never_leave_a_fixed_state(self):
-        # Property: inject None or a raise into any step at random. A fixed id needs the last dedupe to have
-        # succeeded, to have run after the last recheck, and not to have returned it. Every id any dedupe
-        # returned is fixed or open, never both; after a failed last dedupe nothing is fixed and every
-        # known id has a gap.
-        # A crash, a timeout or a reply with no rows on the last build's validator leaves it unobserved,
-        # so nothing is fixed; and a run whose report was not written fails instead of returning.
+    # X122: a partial landing never passes the journey; an open finding and its step are retried.
+
+    def test_x122_partial_landing_keeps_the_journey_and_r2_open(self):
+        out = run_scenario(scenario.x122(partial=True, max_iter=1))
+        f = out["findings"]
+        self.assertEqual(out["per_journey"], {"j1": "fail"})
+        self.assertEqual(ids(f["fixed"]), ["R1"])
+        self.assertEqual(f["open"], ["R2"])
+        self.assertEqual(ids(f["gaps"]), ["R2"])
+
+    def test_x122_full_landing_control_passes(self):
+        out = run_scenario(scenario.x122(partial=False, max_iter=1))
+        self.assertEqual(out["per_journey"], {"j1": "pass"})
+        self.assertEqual(sorted(ids(out["findings"]["fixed"])), ["R1", "R2"])
+        self.assertIsNone(out["hard_stop"])
+
+    def test_x122_open_finding_is_fixed_again_and_its_step_rerun(self):
+        ctx = ScenarioCtx(scenario.x122(partial=True, max_iter=2))
+        out = run(ctx)
+        labels = [label for label, _ in ctx.calls]
+        self.assertIn("fix:R2:2", labels)
+        self.assertIn("revalidate:2:j1", labels)
+        self.assertEqual(sorted(ids(out["findings"]["fixed"])), ["R1", "R2"])
+        self.assertEqual(out["per_journey"], {"j1": "pass"})
+
+    # Property over the whole workflow: random replies with injected crashes and timeouts.
+
+    def test_random_step_failures_never_leave_a_wrong_state(self):
         def real(reply):
-            return isinstance(reply, dict) and isinstance(reply.get("findings"), list) and "raise" not in reply
+            return isinstance(reply, dict) and "raise" not in reply and "timeout" not in reply
 
         for seed in range(400):
             sc = scenario.random_scenario(seed)
             ctx = ScenarioCtx(sc)
             written = real_report(sc["exact"]["report"])
             try:
-                out = run(ctx)["findings"]
+                out = run(ctx)
             except RuntimeError as exc:
                 self.assertIn("report", str(exc), seed)
                 self.assertFalse(written, seed)
                 continue
             self.assertTrue(written, seed)
-            fixed = [f["id"] for f in out["fixed"]]
+            f = out["findings"]
+            fixed = ids(f["fixed"])
             labels = [label for label, _ in ctx.calls]
-            checks = [label for label in labels if label.startswith(("validate", "revalidate"))]
-            if fixed:
-                self.assertTrue(real(sc["exact"].get(checks[-1])), (seed, checks[-1]))
-            dds = [i for i, label in enumerate(labels) if label.startswith("dedupe")]
+            replies = [(label, sc["exact"].get(label)) for label in labels]
             known = set()
-            for i in dds:
-                reply = sc["exact"].get(labels[i])
-                if isinstance(reply, dict) and "regressions" in reply:
-                    known |= {r["id"] for r in reply["regressions"]}
-            self.assertEqual(set(fixed) | set(out["open"]), known, seed)
-            self.assertFalse(set(fixed) & set(out["open"]), seed)
-            if not fixed:
-                continue
-            last = dds[-1]
-            reply = sc["exact"].get(labels[last])
-            self.assertTrue(isinstance(reply, dict) and "regressions" in reply, (seed, labels))
-            self.assertFalse(any(label.startswith("revalidate") for label in labels[last:]), (seed, labels))
-            self.assertFalse(set(fixed) & {r["id"] for r in (reply or {}).get("regressions", [])}, seed)
-        for seed in range(400):
-            sc = scenario.random_scenario(seed, fail_rate=0.4)
-            sc["exact"]["report"] = scenario.REPORT
-            ctx = ScenarioCtx(sc)
-            out = run(ctx)
-            if out["hard_stop"] == "dedupe failed":
-                f = out["findings"]
-                self.assertEqual(f["fixed"], [], seed)
-                self.assertTrue(set(f["open"]) <= {g["id"] for g in f["gaps"]}, seed)
+            for label, reply in replies:
+                if label.startswith("dedupe") and real(reply) and isinstance(reply.get("regressions"), list):
+                    known |= set(ids(reply["regressions"]))
+            self.assertEqual(set(fixed) | set(f["open"]), known, seed)
+            self.assertFalse(set(fixed) & set(f["open"]), seed)
+            if out["hard_stop"]:
+                self.assertTrue(set(f["open"]) <= set(ids(f["gaps"])), seed)
+            final = out["build"]
+            runs = [r for label, r in replies if label.startswith(("validate", "revalidate")) and real(r)
+                    and r.get("commit") == final]
+            for i in fixed:
+                states = [st["state"] for r in runs for st in r["steps"] if st["id"] == "s" + i]
+                self.assertEqual(states[-1:], ["pass"], (seed, i))
+                # The last call on the final build that ran before the end is a successful dedupe.
+                last_run = max(k for k, (label, r) in enumerate(replies) if label.startswith(
+                    ("validate", "revalidate")) and real(r) and r.get("commit") == final)
+                self.assertTrue(any(label.startswith("dedupe") and real(r) for label, r in replies[last_run:]),
+                                (seed, labels))
+            if out["per_journey"]["j1"] == "pass":
+                self.assertEqual(f["open"], [], seed)
+                self.assertTrue(runs, seed)
+
+    # Crew/pi parity: Crew's own WorkflowRunner and the stub agree on each shipped copy.
 
     def test_crew_runner_and_stub_agree(self):
-        # Parity: Kiro Crew's own WorkflowRunner and the stub ctx give the same findings for the same replies,
-        # for each shipped copy. Needs Crew's Python; set KIROCREW_PYTHON or install Kiro Crew.
         py = crew_python()
         if not py:
             self.skipTest("Kiro Crew's Python is not installed; set KIROCREW_PYTHON")
         cases = [scenario.x107(None), scenario.x107({"raise": "x"}), scenario.x107(scenario.dedupe("R1"))]
         cases += [scenario.x117(None), scenario.x117({"raise": "x"}), scenario.x117({"timeout": "t"})]
+        cases += [scenario.x122(True, 1), scenario.x122(False, 1), scenario.x122(True, 2)]
         cases += [scenario.random_scenario(seed) for seed in range(12)]
         failing = [scenario.report_only(r) for r in (None, {"raise": "x"}, {"timeout": "t"}, {})]
         for path in SHIPPED:
@@ -686,9 +811,10 @@ class JourneyCampaignWorkflow(unittest.TestCase):
                 if stub_failed:
                     continue
                 stub = asyncio.run(load_from(path)(ScenarioCtx(sc)))
-                for key in ("fixed", "open", "reopened", "gaps", "parked"):
+                for key in ("fixed", "open", "reopened", "gaps", "errors"):
                     self.assertEqual(crew["result"]["findings"][key], stub["findings"][key], (path, n, key))
-                self.assertEqual(crew["result"]["hard_stop"], stub["hard_stop"], (path, n))
+                for key in ("per_journey", "hard_stop", "build", "iterations"):
+                    self.assertEqual(crew["result"][key], stub[key], (path, n, key))
 
 
 if __name__ == "__main__":

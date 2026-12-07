@@ -96,38 +96,329 @@ def _journey_entry(entry, default_mode):
     return str(entry), default_mode
 
 
-def _absent_on(fid, check, build):
-    # The one gate to "fixed": the latest dedupe succeeded, ran on `build`, `build` was observed, and the
-    # dedupe did not return fid. A failed or skipped dedupe, one on an older build, or one on a build a
-    # validator never reported on (crash, timeout, no rows) confirms nothing.
-    return (isinstance(check, dict) and check.get("ok") is True and check.get("observed") is True
-            and bool(build) and check.get("build") == build and fid not in (check.get("ids") or []))
-
-
-def _observed(results, paths, build):
-    # A build is observed only when every journey dispatched on it came back from a validator that
-    # finished on that build with a findings list (empty counts) and step results. A crash, a timeout,
-    # a missing reply, a blocked lane or a run on another build leaves the whole build unobserved.
-    if not build or not paths:
-        return False
-    for path in paths:
-        if not any(
-            isinstance(r, dict) and str(r.get("journey")) == path and r.get("state") != "blocked"
-            and r.get("commit") == build and isinstance(r.get("findings"), list)
-            and isinstance(r.get("steps"), list)
-            for r in results
-        ):
-            return False
-    return True
-
-
 def _report_written(rep):
     # The report counts as written only when its agent named the report path and the commit it landed in.
     return isinstance(rep, dict) and bool(rep.get("path")) and _sha(rep.get("commit"))
 
 
-def _all_blocked(results):
-    return len(results) > 0 and all((r or {}).get("state") == "blocked" for r in results)
+# ---------------------------------------------------------------------------------------------------------
+# Campaign state: one pure reducer, reduce(state, event) -> state. The workflow below only runs agents,
+# turns each reply into an event, and asks schedule() what to run next.
+#
+# Finding: open -> fixing -> pending -> verified, and gap (terminal). Only _verify moves a finding to
+# verified: it is pending, and every affected step passed on the latest build in results a successful
+# dedupe saw. A landing moves every verified finding back to pending on the new build.
+# Journey (derived by journey_state): pass only when every known step passed on the latest build, those
+# results were deduped, and every finding that affects it is verified.
+# ---------------------------------------------------------------------------------------------------------
+
+def _copy(x):
+    if isinstance(x, dict):
+        return {k: _copy(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [_copy(v) for v in x]
+    return x
+
+
+def initial(max_iter, build=None):
+    return {
+        "build": build if _sha(build) else None, "max_iter": max_iter, "iteration": 0,
+        "journeys": {}, "findings": {}, "order": [], "raw": [], "stale": [], "errors": [],
+        "reopened": [], "questions": [], "blocked": [], "spike": False,
+        "finished": False, "hard_stop": None,
+    }
+
+
+def _jr(s, j):
+    if j not in s["journeys"]:
+        s["journeys"][j] = {"build": None, "steps": {}, "known": [], "undeduped": [], "blocked": False}
+    return s["journeys"][j]
+
+
+def _error(s, step, why):
+    s["errors"].append({"step": step, "build": s["build"], "why": why})
+
+
+def _step_states(s, f):
+    # Each affected step's state on the latest build, or None where it has no result there.
+    out = []
+    for j, steps in f["affected"]:
+        jr = s["journeys"].get(j)
+        on = jr is not None and jr["build"] == s["build"]
+        for st in steps:
+            out.append(jr["steps"].get(st) if on else None)
+    return out
+
+
+def _verify(s):
+    for fid in s["order"]:
+        f = s["findings"][fid]
+        if f["status"] != "pending":
+            continue
+        seen = all(
+            (s["journeys"].get(j) or {}).get("build") == s["build"] and not s["journeys"][j]["undeduped"]
+            for j, _ in f["affected"]
+        )
+        if seen and all(x == "pass" for x in _step_states(s, f)):
+            f["status"], f["verified_on"], f["why"] = "verified", s["build"], None
+
+
+def _reopen(s, f, why):
+    # A finding back to open. One that was verified on some build counts as reopened.
+    if f["status"] in ("verified", "pending") and f["verified_on"]:
+        s["reopened"].append({"id": f["id"], "fixed_on": f["verified_on"], "seen_on": s["build"]})
+        f["verified_on"] = None
+    if f["status"] in ("verified", "pending", "fixing", "open"):
+        f["status"], f["why"] = "open", why
+
+
+def _on_build(s, e):
+    if s["build"] is None and _sha(e.get("sha")):
+        s["build"] = e["sha"]
+
+
+def _on_validated(s, e):
+    b = s["build"]
+    j, r = str(e.get("journey")), e.get("result") or {}
+    on = bool(b) and r.get("commit") == b
+    for f in r.get("findings") or []:
+        row = {"journey": j, "commit": r.get("commit"), **(f if isinstance(f, dict) else {"finding": f})}
+        s["raw"].append(row if on else {**row, "stale": True})
+        if not on:
+            s["stale"].append(row)
+    if not on:
+        _error(s, f"validate:{j}", f"ran against {r.get('commit')!r}, not the current build {b!r}")
+        return
+    jr = _jr(s, j)
+    if jr["build"] != b:
+        jr["build"], jr["steps"], jr["undeduped"] = b, {}, []
+    jr["blocked"] = False
+    for st in r.get("steps") or []:
+        if isinstance(st, dict) and st.get("id") is not None:
+            sid = str(st.get("id"))
+            jr["steps"][sid] = "pass" if st.get("state") == "pass" else "fail"
+            if sid not in jr["known"]:
+                jr["known"].append(sid)
+    jr["undeduped"].append(r)
+    for fid in s["order"]:
+        f = s["findings"][fid]
+        if f["status"] in ("pending", "verified") and "fail" in _step_states(s, f):
+            _reopen(s, f, f"an affected step failed on {b}")
+
+
+def _on_validator_failed(s, e):
+    j, kind = str(e.get("journey")), str(e.get("kind") or "crash")
+    if kind == "blocked":
+        _jr(s, j)["blocked"] = True
+        if j not in s["blocked"]:
+            s["blocked"].append(j)
+    _error(s, f"validate:{j}", f"validator {kind} on {s['build']}; its steps stay unverified")
+
+
+def _on_dedupe_ok(s, e):
+    for j in e.get("journeys") or []:
+        jr = s["journeys"].get(str(j))
+        if jr is not None and jr["build"] == s["build"]:
+            jr["undeduped"] = []
+    for q in e.get("questions") or []:
+        if q not in s["questions"]:
+            s["questions"].append(q)
+    for reg in e.get("regressions") or []:
+        fid = reg.get("id") if isinstance(reg, dict) else None
+        if not fid:
+            continue
+        f = s["findings"].get(fid)
+        if f is not None:
+            _reopen(s, f, f"dedupe returned it on {s['build']}")
+            continue
+        aff = [[j, steps] for j, steps in _affected(reg)]
+        s["findings"][fid] = {
+            "id": fid, "status": "open" if aff else "gap", "affected": aff, "fix": None,
+            "landed_on": None, "verified_on": None,
+            "why": None if aff else "no affected journey steps recorded; cannot re-verify",
+        }
+        s["order"].append(fid)
+    if e.get("spike"):
+        s["spike"] = True
+    _verify(s)
+
+
+def _on_dedupe_failed(s, e):
+    _error(s, "dedupe", f"dedupe failed on {s['build']}: {e.get('why') or 'no reply'}; nothing confirmed")
+
+
+def _on_iterate(s, _e):
+    s["iteration"] += 1
+
+
+def _on_fix_ok(s, e):
+    f = s["findings"].get(e.get("id"))
+    if f and f["status"] == "open" and _sha((e.get("fix") or {}).get("commit")):
+        f["status"], f["fix"], f["why"] = "fixing", e.get("fix"), None
+
+
+def _on_fix_failed(s, e):
+    f = s["findings"].get(e.get("id"))
+    if f and f["status"] == "open":
+        f["why"] = e.get("why") or "fix attempt failed"
+        _error(s, f"fix:{f['id']}", f["why"])
+
+
+def _on_land(s, e):
+    rows = [s["findings"][i] for i in s["order"]]
+    commit = e.get("commit")
+    if not e.get("ok") or not _sha(commit):
+        why = e.get("why") or "landing failed"
+        for f in rows:
+            if f["status"] == "fixing":
+                f["status"], f["why"] = "open", why
+        _error(s, "land", why)
+        return
+    s["build"] = commit
+    for jr in s["journeys"].values():
+        # Results from before a landing say nothing about the landed build, even at the same SHA.
+        jr["build"], jr["steps"], jr["undeduped"] = None, {}, []
+    landed = e.get("landed") or []
+    for f in rows:
+        if f["status"] == "fixing" and f["id"] in landed:
+            f["status"], f["landed_on"], f["why"] = "pending", commit, None
+        elif f["status"] == "fixing":
+            f["status"], f["why"] = "open", f"fix did not land on {commit}"
+        elif f["status"] == "verified":
+            f["status"], f["why"] = "pending", f"verified on {f['verified_on']}; re-verify on {commit}"
+
+
+def _on_finish(s, e):
+    why = e.get("why")
+    s["finished"], s["hard_stop"] = True, why
+    if not why:
+        return
+    for f in s["findings"].values():
+        if f["status"] not in ("verified", "gap"):
+            f["status"], f["why"] = "gap", why + (f"; {f['why']}" if f["why"] else "")
+
+
+HANDLERS = {
+    "build": _on_build, "validated": _on_validated, "validator_failed": _on_validator_failed,
+    "dedupe_ok": _on_dedupe_ok, "dedupe_failed": _on_dedupe_failed, "iterate": _on_iterate,
+    "fix_ok": _on_fix_ok, "fix_failed": _on_fix_failed, "land": _on_land, "finish": _on_finish,
+}
+
+
+def reduce(state, event):
+    """The next campaign state: a new value, never a change to state. A finished state takes no events."""
+    s = _copy(state)
+    handler = HANDLERS.get(event.get("type"))
+    if handler is None:
+        raise ValueError(f"unknown campaign event {event.get('type')!r}")
+    if not s["finished"]:
+        handler(s, event)
+    return s
+
+
+def event_for(journey, build, reply):
+    # The event a validator reply makes. Crew's ctx.agent returns nothing for a crash and a timeout alike.
+    if not isinstance(reply, dict):
+        return {"type": "validator_failed", "journey": journey, "kind": "crash or timeout"}
+    if reply.get("state") == "blocked":
+        return {"type": "validator_failed", "journey": journey, "kind": "blocked"}
+    if reply.get("commit") != build:
+        # A run on another build is recorded as stale by the reducer, whatever else it carries.
+        return {"type": "validated", "journey": journey, "result": reply}
+    if not isinstance(reply.get("steps"), list) or not isinstance(reply.get("findings"), list):
+        return {"type": "validator_failed", "journey": journey, "kind": "malformed reply"}
+    return {"type": "validated", "journey": journey, "result": reply}
+
+
+def single_build(replies):
+    # Without a pinned build, the current build is the one build every replying validator names.
+    seen = []
+    for r in replies:
+        if isinstance(r, dict) and r.get("state") != "blocked" and r.get("commit") not in seen:
+            seen.append(r.get("commit"))
+    return seen[0] if len(seen) == 1 and _sha(seen[0]) else None
+
+
+def schedule(s, fix_loop, paths):
+    # What the next pass must run: {stop, done, dedupe, fix, recheck}. recheck maps journey -> None (full run)
+    # or the steps to rerun. Every open finding and every step not passed on the latest build is scheduled
+    # again on each pass until the budget ends.
+    plan = {"stop": None, "done": False, "dedupe": False, "fix": [], "recheck": {}}
+    b = s["build"]
+    if b is None:
+        plan["stop"] = "no single build: validators ran different or unnamed builds; nothing acted on"
+    if plan["stop"] is None and s["blocked"]:
+        plan["stop"] = f"environment: blocked validator for {s['blocked']}"
+    if plan["stop"] is None and s["spike"]:
+        plan["stop"] = "environment: environment findings spiked"
+    plan["dedupe"] = any(jr["build"] == b and jr["undeduped"] for jr in s["journeys"].values())
+    if plan["stop"]:
+        return plan
+    if fix_loop == "report-only":
+        if plan["dedupe"]:
+            plan["stop"] = "dedupe failed; report-only allows no retry"
+        else:
+            plan["done"] = True
+        return plan
+    plan["fix"] = [i for i in s["order"] if s["findings"][i]["status"] == "open"]
+    wanted = {}
+    for j in paths:
+        wanted.setdefault(j, [])
+    for i in s["order"]:
+        f = s["findings"][i]
+        if f["status"] != "gap":
+            for j, steps in f["affected"]:
+                wanted.setdefault(j, [])
+                for st in steps:
+                    if st not in wanted[j]:
+                        wanted[j].append(st)
+    for j, extra in wanted.items():
+        jr = s["journeys"].get(j)
+        if jr is None or jr["build"] != b or not jr["steps"]:
+            plan["recheck"][j] = None
+            continue
+        steps = [st for st in jr["known"] + [x for x in extra if x not in jr["known"]]
+                 if jr["steps"].get(st) != "pass"]
+        if steps:
+            plan["recheck"][j] = steps
+    plan["done"] = not plan["fix"] and not plan["recheck"] and not plan["dedupe"]
+    return plan
+
+
+def journey_state(s, j):
+    jr = s["journeys"].get(j)
+    if jr is None:
+        return "unverified"
+    if jr["blocked"]:
+        return "blocked"
+    mine = [s["findings"][i] for i in s["order"] if any(a[0] == j for a in s["findings"][i]["affected"])]
+    on = jr["build"] == s["build"] and bool(s["build"])
+    if (on and "fail" in [jr["steps"].get(st) for st in jr["known"]]) or any(
+            f["status"] in ("open", "gap") for f in mine):
+        return "fail"
+    if (on and jr["known"] and all(jr["steps"].get(st) == "pass" for st in jr["known"])
+            and not jr["undeduped"] and all(f["status"] == "verified" for f in mine)):
+        return "pass"
+    return "unverified"
+
+
+def summarize(s, paths):
+    names = list(paths) + [j for j in s["journeys"] if j not in paths]
+    rows = [s["findings"][i] for i in s["order"]]
+    return {
+        "per_journey": {j: journey_state(s, j) for j in names},
+        "findings": {
+            "fixed": [{"id": f["id"], "fix": f["fix"], "commit": f["landed_on"], "verified_on": f["verified_on"]}
+                      for f in rows if f["status"] == "verified"],
+            "open": [f["id"] for f in rows if f["status"] != "verified"],
+            "gaps": [{"id": f["id"], "why": f["why"]} for f in rows if f["status"] == "gap"],
+            "reopened": s["reopened"], "product_questions": s["questions"], "raw": s["raw"],
+            "stale": s["stale"], "errors": s["errors"],
+        },
+        "iterations": s["iteration"],
+        "build": s["build"],
+        "hard_stop": s["hard_stop"],
+    }
 
 
 async def workflow(ctx):
@@ -171,33 +462,31 @@ async def workflow(ctx):
         "before you start; FORMAT.md is normative. Write your run file; do not touch TRACKER.md, INDEX.md "
         "or commit: the coordinator owns those.\n"
     )
-    exclusive_of = {}
-    profile_of = {}
+    exclusive_of, profile_of, mode_of, paths = {}, {}, {}, []
     for lane in lanes:
         exclusive_of[str(lane.get("profile"))] = bool(lane.get("exclusive"))
         for entry in lane.get("journeys") or []:
-            path, _ = _journey_entry(entry, default_mode)
-            profile_of[path] = str(lane.get("profile"))
+            path, mode = _journey_entry(entry, default_mode)
+            profile_of[path], mode_of[path] = str(lane.get("profile")), mode
+            if path not in paths:
+                paths.append(path)
 
-    async def validate(path, mode, profile, label, pin=""):
+    async def validate(path, mode, profile, label, pin):
         build = (
             f"Run against exactly commit {pin}: check it out detached in an isolated git worktree of {repo} "
             "and build from there. " if pin else ""
         )
-        r = await ctx.agent(
+        return await ctx.agent(
             validator + f"Journey {path}; journeys dir {jd}; mode {mode}; interface profile {profile}. " + build
             + "Return per-step results (id, state), amendments, findings (with journey, step, expected, observed, "
             "evidence, triage, severity), the run file path, and commit: the full SHA of the build you ran.",
             label=label, model=m.get("strong"), cwd=repo, schema=RESULT,
         )
-        if not r:
-            return {"journey": path, "state": "blocked", "steps": [], "findings": [], "error": "validator failed"}
-        return {**r, "journey": path, "profile": profile}
 
-    def lane_thunk(profile, exclusive, jobs, tag, pin):
+    def lane_thunk(profile, jobs, tag, pin):
         # jobs: [(path, mode)]. An exclusive profile is one serial lane (one app instance).
         async def run():
-            if exclusive:
+            if exclusive_of.get(profile, False):
                 out = []
                 for path, mode in jobs:
                     out.append(await validate(path, mode, profile, f"{tag}:{path}", pin))
@@ -207,299 +496,140 @@ async def workflow(ctx):
             )
         return run
 
-    async def run_lanes(groups, tag, pin=""):
-        # groups: {profile: [(path, mode)]}. Returns (results, blocked_profiles).
+    async def run_lanes(jobs, tag, pin):
+        # jobs: [(path, mode)]. Returns [(path, reply or None)] in the order given.
+        groups = {}
+        for path, mode in jobs:
+            groups.setdefault(profile_of.get(path, "default"), []).append((path, mode))
         profiles = list(groups.keys())
-        outs = await ctx.parallel(
-            [lane_thunk(p, exclusive_of.get(p, False), groups[p], tag, pin) for p in profiles]
-        )
-        results, dead = [], []
+        outs = await ctx.parallel([lane_thunk(p, groups[p], tag, pin) for p in profiles])
+        got = {}
         for p, out in zip(profiles, outs):
-            rows = [r for r in (out or []) if r]
-            if not rows or _all_blocked(rows):
-                dead.append(p)
-            results.extend(rows)
-        return results, dead
+            rows = out if isinstance(out, list) else []
+            for (path, _), reply in zip(groups[p], rows + [None] * (len(groups[p]) - len(rows))):
+                got[path] = reply
+        return [(path, got.get(path)) for path, _ in jobs]
 
-    per_journey = {}
-    # Every finding any validator returned, from every lane and round, tagged with its journey and build.
-    # It reaches the report whatever stops the run, so a failed or skipped dedupe cannot lose one.
-    raw = []
-    # Findings from a run on any build but the current one: recorded, never acted on.
-    stale = []
-
-    def note(results):
-        for r in results:
-            per_journey[str(r.get("journey"))] = r.get("state")
-
-    def bind(results, build):
-        # Splits results into those run on the current build and the rest. Only the first may drive
-        # any action (dedupe, fix, land); the rest are recorded as stale and noted as unverified.
-        current, noted = [], []
-        for r in results:
-            on = bool(build) and r.get("commit") == build
-            for f in r.get("findings") or []:
-                tag = {"journey": r.get("journey"), "commit": r.get("commit")}
-                row = {**tag, **f} if isinstance(f, dict) else {**tag, "finding": f}
-                raw.append(row if on else {**row, "stale": True})
-                if not on:
-                    stale.append(row)
-            if on:
-                current.append(r)
-                noted.append(r)
-            else:
-                noted.append(r if r.get("state") == "blocked" else {
-                    **r, "state": "unverified", "steps": [],
-                    "error": f"ran against {r.get('commit')!r}, not the current build {build!r}"})
-        note(noted)
-        return current
+    state = initial(max_iter, build_sha)
 
     ctx.phase("Validate")
-    first = {}
-    for lane in lanes:
-        first[str(lane.get("profile"))] = [_journey_entry(e, default_mode) for e in (lane.get("journeys") or [])]
-    results, dead = await run_lanes(first, "validate", build_sha or "")
-    seen = {r.get("commit") for r in results if (r or {}).get("state") != "blocked"}
-    build = build_sha
-    if not build:
-        # Without a pinned build, the current build is the one every validator reports.
-        # Sandbox builtins only: Crew's workflow sandbox has no next() or iter().
-        only = list(seen)
-        build = only[0] if len(only) == 1 and _sha(only[0]) else None
-    observed = _observed(results, [p for jobs in first.values() for p, _ in jobs], build)
-    results = bind(results, build)
+    first = await run_lanes([(p, mode_of[p]) for p in paths], "validate", build_sha or "")
+    if not build_sha:
+        state = reduce(state, {"type": "build", "sha": single_build([r for _, r in first])})
+    for path, reply in first:
+        state = reduce(state, event_for(path, state["build"], reply))
 
-    iteration, hard_stop = 0, None
-    if not build and seen:
-        hard_stop = "no single build: validators ran different or unnamed builds; nothing acted on"
-    fixed, parked, product_questions, attempted = [], [], [], []
-    # Defects whose recheck passed, waiting for a successful dedupe on that build to confirm them.
-    pending = []
-    # The latest dedupe: {ok, build, ids}. Every move to fixed goes through _absent_on(id, check, build).
-    check = None
-    # Findings a failed or errored step left unconfirmed: {id, step, build, why}. Each stays open.
-    gaps = []
-
-    def gap(fid, step, why):
-        if fid and not any(g.get("id") == fid and g.get("step") == step for g in gaps):
-            gaps.append({"id": fid, "step": step, "build": build, "why": why})
-    # Fixed defects a later build showed again: {id, fixed_on, seen_on}. They count as open.
-    reopened = []
-    # Every deduped regression, recorded before any exit, so an early stop cannot drop one.
-    known = []
-    land_commit = ""
-    # A blocked lane stops fixing, but only after the working lanes' findings are deduped and recorded.
-    stop_after_dedupe = f"environment: every journey blocked in lane(s) {dead}" if dead else None
-
-    while hard_stop is None:
-        if not results and not dead:
-            # Nothing ran on the current build, so there is nothing to dedupe or act on.
-            break
-        ctx.phase("Dedupe")
-        dd = await ctx.agent(
-            f"You are the journey-campaign coordinator. Follow the 'Journey-driven campaign' aggregate step of {skill}. "
-            f"Journeys dir {jd}. Dedupe these findings across journeys: one product defect in several journeys is "
-            "one finding. Append them to TRACKER.md in one pass, reference each from every affected run file, "
-            f"reindex once with journeys_index, commit the journeys dir once per {convention}. Return every unique "
-            "suspected-regression as {id, affected: [{journey, steps}], expected, observed, evidence, repro}, "
-            "where affected lists every journey the defect broke with the ids of its failed steps; the ids of "
-            "product-question findings; and environment_spike true when environment findings dominate. "
-            f"Validator results: {results}",
-            label=f"dedupe:{iteration}", model=m.get("strong"), cwd=repo, schema=DEDUPE,
-        )
-        if not isinstance(dd, dict):
-            check = {"ok": False, "build": build, "ids": [], "observed": observed}
-            for i in known + [p.get("id") for p in pending] + [f.get("id") for f in fixed]:
-                gap(i, f"dedupe:{iteration}", f"dedupe failed on build {build}; state unconfirmed")
-            hard_stop = "dedupe failed"
-            break
-        for q in dd.get("product_questions") or []:
-            if q not in product_questions:
-                product_questions.append(q)
-        for f in dd.get("regressions") or []:
-            if f.get("id") and f.get("id") not in known:
-                known.append(f.get("id"))
-        # A defect's state follows the latest build that observed it. dd deduped runs on the current
-        # build only, so a fixed id it returns was seen again after its fix: withdraw the credit. The
-        # no-retry rule (attempted) still holds, so it ends the run open.
-        again_ids = [f.get("id") for f in dd.get("regressions") or [] if f.get("id")]
-        check = {"ok": True, "build": build, "ids": again_ids, "observed": observed}
-        blind = f"build {build} unobserved: a validator crashed, timed out or returned no rows; state unconfirmed"
-        for f in [f for f in fixed if not _absent_on(f.get("id"), check, build)]:
-            fixed.remove(f)
-            if f.get("id") in again_ids:
-                reopened.append({"id": f.get("id"), "fixed_on": f.get("commit"), "seen_on": build})
-            else:
-                gap(f.get("id"), f"dedupe:{iteration}", blind)
-        for p in pending:
-            if _absent_on(p.get("id"), check, build):
-                fixed.append({**p, "confirmed_on": build})
-            elif p.get("id") in again_ids:
-                reopened.append({"id": p.get("id"), "fixed_on": p.get("commit"), "seen_on": build})
-            else:
-                gap(p.get("id"), f"dedupe:{iteration}", blind)
-        pending = []
-        if stop_after_dedupe:
-            hard_stop = stop_after_dedupe
-            break
-        if dd.get("environment_spike"):
-            hard_stop = "environment: environment findings spiked"
-            break
-        todo = []
-        for f in dd.get("regressions") or []:
-            if not f.get("id") or f.get("id") in attempted:
-                continue
-            if fix_loop != "report-only" and not _affected(f):
-                attempted.append(f.get("id"))
-                parked.append({"id": f.get("id"), "why": "no affected journey steps recorded; cannot re-verify"})
-                continue
-            todo.append(f)
-        if fix_loop == "report-only" or not todo:
-            break
-        if max_iter <= 0 or iteration >= max_iter:
-            hard_stop = f"iteration budget {max_iter} reached"
-            break
-        iteration += 1
-        for f in todo:
-            attempted.append(f.get("id"))
-
-        ctx.phase("Fix")
-
-        def fix_thunk(f):
-            async def run():
-                r = await ctx.agent(
-                    f"Act as the agent defined in {coder_md}. Read it first and follow it. Fix this product defect "
-                    f"in an isolated git worktree of {repo} on a new branch journey-fix/{f.get('id')}. Never edit "
-                    "journeys or the journeys dir. The acceptance bar is the repo's own gates (tests, lint). "
-                    f"Commit on that branch citing finding {f.get('id')}; do not merge it. Return commit: the "
-                    f"full SHA your gates passed on. Defect: {f}",
-                    label=f"fix:{f.get('id')}", model=m.get("strong"), cwd=repo, schema=FIX,
-                )
-                if not r or r.get("gates") != "pass":
-                    raise ValueError(f"fix {f.get('id')} did not pass the repo's gates")
-                if not _sha(r.get("commit")):
-                    raise ValueError(f"fix {f.get('id')} named no full commit SHA for the build its gates passed on")
-                return {**f, "fix": r}
-            return run
-
-        fixes = await ctx.parallel([fix_thunk(f) for f in todo])
-        ready = [r for r in fixes if r]
-        for f, r in zip(todo, fixes):
-            if not r:
-                parked.append({"id": f.get("id"), "why": "fix attempt failed"})
-        if not ready:
-            hard_stop = "every fix attempt failed"
-            break
-
-        ctx.phase("Land")
-        if max_iter <= 0 or iteration > max_iter:
-            for r in ready:
-                parked.append({"id": r.get("id"), "why": "iteration budget left no landing"})
-            hard_stop = f"iteration budget {max_iter} reached"
-            break
-        land = await ctx.agent(
-            f"Coordinator for {repo}: land these fix branches on {land_branch} through the repo's own reviewed "
-            "landing path (its AGENTS.md, CONTRIBUTING and branch protection). Work in an isolated git worktree "
-            f"of {land_branch}, never the canonical checkout or whatever branch it has checked out. Integrate the "
-            "branches one at a time in the order given and skip a branch that conflicts. Where the repo requires "
-            "a review before a change reaches that branch, open the review and report the fix not landed; never "
-            "bypass a review or branch protection. Run the repo's gates once on the combined result and revert "
-            "any branch that broke them; return gates 'pass' only when they pass on the final commit, and that "
-            "commit as its full SHA (never a branch name). Return the landed and not-landed finding ids. "
-            f"Fixes: {[{'id': r.get('id'), 'fix': r.get('fix')} for r in ready]}",
-            label=f"land:{iteration}", model=m.get("strong"), cwd=repo, schema=LAND,
-        )
-        landed_ids = (land or {}).get("landed") or []
-        if (land or {}).get("gates") != "pass":
-            for r in ready:
-                parked.append({"id": r.get("id"), "why": "post-land gates did not pass"})
-            hard_stop = f"post-land gates did not pass on {land_branch}"
-            break
-        if not _sha(land.get("commit")):
-            for r in ready:
-                parked.append({"id": r.get("id"), "why": "landing named no full commit SHA to re-verify against"})
-            hard_stop = f"landing on {land_branch} named no full commit SHA"
-            break
-        land_commit = land.get("commit")
-        landed = [r for r in ready if r.get("id") in landed_ids]
-        for r in ready:
-            if r.get("id") not in landed_ids:
-                parked.append({"id": r.get("id"), "why": "fix did not land"})
-        if not landed:
-            hard_stop = "no fix landed"
-            break
-
-        ctx.phase("Revalidate")
-        # One validator per journey, scoped to the union of the failed steps of its landed fixes.
-        steps_of = {}
-        for r in landed:
-            for j, steps in _affected(r):
-                steps_of.setdefault(j, [])
-                for s in steps:
-                    if s not in steps_of[j]:
-                        steps_of[j].append(s)
-        groups = {}
-        for j, steps in steps_of.items():
-            groups.setdefault(profile_of.get(j, "default"), []).append(
-                (j, f"changed-only({steps}) against {land_commit}")
+    while True:
+        if schedule(state, fix_loop, paths)["dedupe"]:
+            ctx.phase("Dedupe")
+            sent = [j for j, jr in state["journeys"].items() if jr["build"] == state["build"] and jr["undeduped"]]
+            results = [r for j in sent for r in state["journeys"][j]["undeduped"]]
+            dd = await ctx.agent(
+                f"You are the journey-campaign coordinator. Follow the 'Journey-driven campaign' aggregate step of "
+                f"{skill}. Journeys dir {jd}. Dedupe these findings across journeys: one product defect in several "
+                "journeys is one finding. Append them to TRACKER.md in one pass, reference each from every affected "
+                f"run file, reindex once with journeys_index, commit the journeys dir once per {convention}. Return "
+                "every unique suspected-regression as {id, affected: [{journey, steps}], expected, observed, "
+                "evidence, repro}, where affected lists every journey the defect broke with the ids of its failed "
+                "steps; the ids of product-question findings; and environment_spike true when environment findings "
+                f"dominate. Build {state['build']}. Validator results: {results}",
+                label=f"dedupe:{state['iteration']}", model=m.get("strong"), cwd=repo, schema=DEDUPE,
             )
-        again, dead = await run_lanes(groups, f"revalidate:{iteration}", land_commit)
-        observed = _observed(again, list(steps_of.keys()), land_commit)
-        # Only a run on the landed build is evidence about it, or may feed the next round.
-        on_build = bind(again, land_commit)
-        state_of = {}
-        for r in on_build:
-            for s in r.get("steps") or []:
-                state_of[(str(r.get("journey")), str(s.get("id")))] = s.get("state")
-        for r in landed:
-            pairs = [(j, s) for j, steps in _affected(r) for s in steps]
-            if pairs and all(state_of.get(p) == "pass" for p in pairs):
-                # Not fixed yet: only a successful dedupe on this build can confirm it.
-                pending.append({"id": r.get("id"), "fix": r.get("fix"), "commit": land_commit})
+            if isinstance(dd, dict) and isinstance(dd.get("regressions"), list):
+                state = reduce(state, {
+                    "type": "dedupe_ok", "journeys": sent, "regressions": dd.get("regressions"),
+                    "questions": dd.get("product_questions") or [], "spike": bool(dd.get("environment_spike")),
+                })
             else:
-                parked.append({"id": r.get("id"), "why": "no passing evidence for every affected step after the fix"})
-                gap(r.get("id"), f"revalidate:{iteration}", "recheck failed or gave no passing evidence")
-        if dead:
-            stop_after_dedupe = f"environment: every journey blocked in lane(s) {dead}"
-        # Re-triage: only findings from runs on the landed build feed the next dedupe.
-        results = on_build
-        build = land_commit
+                state = reduce(state, {"type": "dedupe_failed", "why": "no reply" if dd is None else "malformed"})
+        plan = schedule(state, fix_loop, paths)
+        if plan["stop"]:
+            state = reduce(state, {"type": "finish", "why": plan["stop"]})
+            break
+        if plan["done"]:
+            state = reduce(state, {"type": "finish", "why": None})
+            break
+        if state["iteration"] >= max_iter:
+            state = reduce(state, {"type": "finish", "why": f"iteration budget {max_iter} reached"})
+            break
+        state = reduce(state, {"type": "iterate"})
+        k = state["iteration"]
 
-    # Settle: a fix stands only if the latest dedupe, on the latest build, confirmed it.
-    for f in [f for f in fixed if not _absent_on(f.get("id"), check, build)]:
-        fixed.remove(f)
-        gap(f.get("id"), "settle", f"no successful dedupe on the latest build {build} confirmed it")
-    for p in pending:
-        gap(p.get("id"), "settle", f"recheck passed on {p.get('commit')}, but no successful dedupe confirmed it")
-    pending = []
+        if plan["fix"]:
+            ctx.phase("Fix")
+            todo = [state["findings"][i] for i in plan["fix"]]
+
+            def fix_thunk(f):
+                async def run():
+                    return await ctx.agent(
+                        f"Act as the agent defined in {coder_md}. Read it first and follow it. Fix this product "
+                        f"defect in an isolated git worktree of {repo} on the branch journey-fix/{f['id']} (reuse it "
+                        "if it exists). Never edit journeys or the journeys dir. The acceptance bar is the repo's own "
+                        f"gates (tests, lint). Commit on that branch citing finding {f['id']}; do not merge it. "
+                        f"Return commit: the full SHA your gates passed on. Defect: {f['id']}, affected "
+                        f"{f['affected']}; last attempt: {f['why']}",
+                        label=f"fix:{f['id']}:{k}", model=m.get("strong"), cwd=repo, schema=FIX,
+                    )
+                return run
+
+            fixes = await ctx.parallel([fix_thunk(f) for f in todo])
+            for f, r in zip(todo, fixes):
+                if isinstance(r, dict) and r.get("gates") == "pass" and _sha(r.get("commit")):
+                    state = reduce(state, {"type": "fix_ok", "id": f["id"], "fix": r})
+                else:
+                    why = "fix named no full commit SHA" if isinstance(r, dict) and r.get("gates") == "pass" else (
+                        "fix did not pass the repo's gates")
+                    state = reduce(state, {"type": "fix_failed", "id": f["id"], "why": why})
+
+            ready = [state["findings"][i] for i in state["order"] if state["findings"][i]["status"] == "fixing"]
+            if ready:
+                ctx.phase("Land")
+                land = await ctx.agent(
+                    f"Coordinator for {repo}: land these fix branches on {land_branch} through the repo's own "
+                    "reviewed landing path (its AGENTS.md, CONTRIBUTING and branch protection). Work in an isolated "
+                    f"git worktree of {land_branch}, never the canonical checkout or whatever branch it has checked "
+                    "out. Integrate the branches one at a time in the order given and skip a branch that conflicts. "
+                    "Where the repo requires a review before a change reaches that branch, open the review and report "
+                    "the fix not landed; never bypass a review or branch protection. Run the repo's gates once on the "
+                    "combined result and revert any branch that broke them; return gates 'pass' only when they pass "
+                    "on the final commit, and that commit as its full SHA (never a branch name). Return the landed "
+                    f"and not-landed finding ids. Fixes: {[{'id': f['id'], 'fix': f['fix']} for f in ready]}",
+                    label=f"land:{k}", model=m.get("strong"), cwd=repo, schema=LAND,
+                )
+                land = land if isinstance(land, dict) else {}
+                ok = land.get("gates") == "pass" and _sha(land.get("commit"))
+                why = None if ok else ("landing named no full commit SHA" if land.get("gates") == "pass"
+                                       else f"post-land gates did not pass on {land_branch}")
+                state = reduce(state, {"type": "land", "ok": ok, "commit": land.get("commit"),
+                                       "landed": land.get("landed") or [], "why": why})
+
+        recheck = schedule(state, fix_loop, paths)["recheck"]
+        if recheck:
+            ctx.phase("Revalidate")
+            b = state["build"]
+            jobs = [(j, mode_of.get(j, default_mode) if steps is None else f"changed-only({steps}) against {b}")
+                    for j, steps in recheck.items()]
+            for path, reply in await run_lanes(jobs, f"revalidate:{k}", b):
+                state = reduce(state, event_for(path, b, reply))
 
     ctx.phase("Report")
-    fixed_ids = [f.get("id") for f in fixed]
-    open_ids = [i for i in known if i not in fixed_ids]
+    result = summarize(state, paths)
+    f = result["findings"]
     rep = await ctx.agent(
         f"Write the single campaign report per the 'Report' section of {skill} to {report_path}. "
-        f"Per-journey final state {per_journey}; fixed {fixed}; parked {parked}; still open {open_ids}; "
-        f"reopened after a fix, because a later build showed them again {reopened}; "
-        f"product questions needing a decision {product_questions}; iterations used {iteration}; hard stop "
-        f"{hard_stop}; gaps, findings a failed or errored step left open and unconfirmed {gaps}; every raw validator finding, with its journey and build {raw}; stale findings from "
-        f"runs on another build, not acted on {stale}. Account for each raw "
-        "finding that no deduped id covers. Say what was not covered and why. Commit the journeys dir per {convention}. "
+        f"Per-journey final state {result['per_journey']}; fixed {f['fixed']}; still open {f['open']}; "
+        f"gaps, findings left unresolved and why {f['gaps']}; reopened after a fix, because a later build showed "
+        f"them again {f['reopened']}; product questions needing a decision {f['product_questions']}; iterations "
+        f"used {result['iterations']}; stop reason {result['hard_stop']}; failed steps {f['errors']}; every raw "
+        f"validator finding, with its journey and build {f['raw']}; stale findings from runs on another build, "
+        f"not acted on {f['stale']}. Account for each raw finding that no deduped id covers. Say what was not "
+        f"covered and why. Commit the journeys dir per {convention}. "
         "Return path: the report path, and commit: the full SHA of the commit that holds it.",
         label="report", model=m.get("cheap"), cwd=repo,
         schema={"type": "object", "properties": {"path": {"type": "string"}, "commit": {"type": "string"}},
                 "required": ["path", "commit"]},
     )
-    result = {
-        "per_journey": per_journey,
-        "findings": {
-            "fixed": fixed, "open": open_ids, "parked": parked, "reopened": reopened,
-            "product_questions": product_questions, "raw": raw,
-            "stale": stale, "gaps": gaps,
-        },
-        "iterations": iteration,
-        "hard_stop": hard_stop,
-        "report": rep,
-    }
+    result["report"] = rep
     if not _report_written(rep):
         # Every mode ends with its report. Without one the run fails; the findings ride in the error.
         raise RuntimeError(f"report not written to {report_path}: report agent returned {rep!r}; "
