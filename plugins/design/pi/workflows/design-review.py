@@ -42,6 +42,10 @@ META = {
 #   count. (c) Only a fresh finding of the same defect (tagged with the id, or untagged with no differing rule or
 #   criterion) at that element, or at no element, holds it open; a finding tagged with another id is that defect.
 #   Elements match by identity, never by selector text. Anything else keeps the id open with a reason that is a gap.
+# - I5: a defect's identity is (id or rule, element, viewport). dedupe_majors keeps every (url, width) a defect was
+#   seen at. On a url, a PASS counts only at a width the defect was seen at there, and the fix holds only when every
+#   such width has one; a defect seen at no known width needs a PASS at every width the recheck measured. A fresh
+#   same-defect finding at a seen width, or at no width, holds it open; one at another width is another defect.
 
 EVIDENCE = {
     "type": "object",
@@ -124,8 +128,41 @@ def _finding_key(f):
     return (where, what) if where and what else None
 
 
+def _px(v):
+    """A viewport width in px (375, 375.0, "375px", "375 px"), or None when v names none. True is not a width."""
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return int(v) if v > 0 else None
+    digits = ""
+    for ch in str(v).strip():
+        if not ch.isdigit():
+            break
+        digits += ch
+    return int(digits) if digits and int(digits) > 0 else None
+
+
+def _widths(d):
+    """Every width d names in width (or viewport), a scalar or a list; [None] when it names none."""
+    v = d.get("width")
+    if v is None:
+        v = d.get("viewport")
+    known = [w for w in (_px(x) for x in (v if isinstance(v, (list, tuple)) else [v])) if w is not None]
+    return known or [None]
+
+
+def _see(fx, url, f):
+    for w in _widths(f):
+        if {"url": url, "width": w} not in fx["seen"]:
+            fx["seen"].append({"url": url, "width": w})
+
+
 def dedupe_majors(reviewed):
-    """MAJOR findings across surfaces, one entry per defect with its own id D<n>, each naming every URL it was seen on."""
+    """MAJOR findings across surfaces, one entry per defect with its own id D<n>.
+
+    Each names every URL it was seen on and, in seen, every (url, width) pair (I5): dedup is for the writer, the
+    recheck still proves each viewport.
+    """
     fixes, index = [], {}
     for s in reviewed:
         for f in ((s.get("merged") or {}).get("findings") or []):
@@ -133,13 +170,16 @@ def dedupe_majors(reviewed):
                 continue
             key = _finding_key(f)
             if key is not None and key in index:
-                urls = fixes[index[key]]["urls"]
-                if s.get("url") not in urls:
-                    urls.append(s.get("url"))
+                fx = fixes[index[key]]
+                if s.get("url") not in fx["urls"]:
+                    fx["urls"].append(s.get("url"))
+                _see(fx, s.get("url"), f)
                 continue
             if key is not None:
                 index[key] = len(fixes)
-            fixes.append({"id": f"D{len(fixes) + 1}", "finding": f, "urls": [s.get("url")]})
+            fx = {"id": f"D{len(fixes) + 1}", "finding": f, "urls": [s.get("url")], "seen": []}
+            _see(fx, s.get("url"), f)
+            fixes.append(fx)
     return fixes
 
 
@@ -251,24 +291,43 @@ def _same_defect(f, finding):
     return all(_norm(f[k]) == _norm(finding[k]) for k in _CODES if f.get(k) and finding.get(k))
 
 
-def recheck_outcome(fx, again):
-    """I4, pure: (True, "") only on positive proof that defect fx is gone from this surface, else (False, reason).
+def _need(fx, url, again):
+    """I5: the widths a PASS must cover for fx on url, or None when the defect's width and the recheck's are unknown."""
+    seen = fx.get("seen")
+    ws = _widths(fx.get("finding") or {}) if seen is None else [
+        s.get("width") for s in seen if isinstance(s, dict) and (url is None or s.get("url") == url)]
+    need = {w for w in ws if w is not None}
+    if None in ws or not ws:
+        measured = {w for w in (_px(x) for x in (again.get("widths") or [])) if w is not None}
+        if not measured:
+            return None
+        need |= measured
+    return need
 
-    fx is {id, finding}. Proof is a check {id, result: PASS, element, measured} from a fresh judge on a recheck with
+
+def recheck_outcome(fx, again, url=None):
+    """I4/I5, pure: (True, "") only on positive proof that defect fx is gone from surface url, else (False, reason).
+
+    fx is {id, finding, seen?}; without seen, the finding's own width is where it was seen. Proof is a check {id, result: PASS, element, measured} from a fresh judge on a recheck with
     no gap, where no judge's verdict is unverified and no judge checks the id as anything but PASS.
     (a) A PASS counts only for its own id at the defect's own element (role and accessible name) when the finding
         names one; a PASS at any other element never counts. With no element known, the PASSes must agree on one.
     (b) measured is present whenever it is not None: 0 and False are measurements.
     (c) A fresh finding holds the fix when it is tagged with this id, or when it is untagged, the same defect (I2:
-        no shared rule or criterion differs) and at the defect's element or at no element. A finding tagged with
-        another defect's id is that defect, never this one. A different selector is not a different element.
+        no shared rule or criterion differs), at the defect's element or at no element, and at a width it was seen
+        at or at no width. A finding tagged with another defect's id is that defect, never this one. A different
+        selector is not a different element.
+    (I5) A PASS counts only at a width the defect was seen at on url, and every such width needs one.
     """
     fid, finding = fx["id"], fx.get("finding") or {}
     target = _element(finding.get("element"))
     if not isinstance(again, dict) or again.get("status") != "rechecked":
         status = again.get("status") if isinstance(again, dict) else "missing"
         return False, f"{fid}: recheck {status or 'missing'}, not rechecked"
-    passes, findings = set(), []
+    need = _need(fx, url, again)
+    if need is None:
+        return False, f"{fid}: no viewport known where it was seen, and the recheck names no widths"
+    passes, findings = {}, []
     for side in ("visual", "a11y"):
         v = again.get(side)
         if not isinstance(v, dict):
@@ -281,31 +340,39 @@ def recheck_outcome(fx, again):
             result = str(c.get("result") or "").strip().upper()
             if result != "PASS":
                 return False, f"{fid}: recheck {side} judge says {result or 'no result'}"
-            where = _element(c.get("element"))
-            if not _present(c.get("measured")) or not where:
-                return False, f"{fid}: recheck {side} judge PASS names no measured value or element"
+            where, at = _element(c.get("element")), _widths(c)
+            if not _present(c.get("measured")) or not where or at == [None]:
+                return False, f"{fid}: recheck {side} judge PASS names no measured value, element or width"
             if not target or where == target:
-                passes.add(where)
+                for w in at:
+                    if w in need:
+                        passes.setdefault(w, set()).add(where)
         findings += [f for f in (v.get("findings") or []) if isinstance(f, dict)]
+    at = f" at {target}" if target else ""
     if not passes:
-        at = f" at {target}" if target else ""
-        return False, f"{fid}: no recheck judge measured a PASS for it{at}"
-    if len(passes) > 1:
-        return False, f"{fid}: recheck judges passed it at different elements {sorted(passes)}"
+        return False, f"{fid}: no recheck judge measured a PASS for it{at} at {sorted(need)} px"
+    if len(passes) < len(need):
+        return False, f"{fid}: no recheck judge measured a PASS for it{at} at {sorted(need - set(passes))} px, where it was seen"
+    elements = set()
+    for els in passes.values():
+        elements |= els
+    if len(elements) > 1:
+        return False, f"{fid}: recheck judges passed it at different elements {sorted(elements)}"
     for f in findings:
-        tag, where = _defect_id(f.get("id")), _element(f.get("element"))
-        if tag == fid or (not tag and _same_defect(f, finding) and (not where or where in passes)):
+        tag, where, fw = _defect_id(f.get("id")), _element(f.get("element")), _widths(f)
+        here = fw == [None] or any(w in need for w in fw)
+        if tag == fid or (not tag and _same_defect(f, finding) and (not where or where in elements) and here):
             return False, f"{fid}: a fresh finding is still open at its element ({f.get('title') or f.get('rule') or where or 'no element'})"
     return True, ""
 
 
 def is_fixed(fx, b, by_url):
     """I3/I4, the one predicate for fixed: claimed by the writer and recheck_outcome passed it on every surface it was seen on."""
-    return fx["id"] in b.get("claimed", []) and all(recheck_outcome(fx, by_url.get(url))[0] for url in fx["urls"])
+    return fx["id"] in b.get("claimed", []) and all(recheck_outcome(fx, by_url.get(url), url)[0] for url in fx["urls"])
 
 
 def _why_open(fx, by_url):
-    return "; ".join(r for r in (recheck_outcome(fx, by_url.get(u))[1] for u in fx["urls"]) if r)
+    return "; ".join(r for r in (recheck_outcome(fx, by_url.get(u), u)[1] for u in fx["urls"]) if r)
 
 
 def confirm_fixes(batches, by_url):
@@ -378,15 +445,17 @@ async def workflow(ctx):
     def brief(s, changed, ev, prior):
         ask = ""
         if prior:
-            ask = (f" Defects under recheck, each with its id: {prior}. For each one in your domain, add to checks "
-                   "{id, result, element, measured}: result PASS only when you measured it gone, FAIL when it is still "
-                   "there, UNVERIFIED when you could not measure it; element is the element's role and accessible name "
-                   "from the ARIA snapshot; measured is the value you read. Report every one still present as a "
-                   "finding whose id field is that id.")
+            ask = (f" Defects under recheck, each with its id and the widths it was seen at: {prior}. For each one in "
+                   "your domain, add to checks one {id, result, element, width, measured} per width it was seen at: "
+                   "result PASS only when you measured it gone at that width, FAIL when it is still there, UNVERIFIED "
+                   "when you could not measure it; element is the element's role and accessible name from the ARIA "
+                   "snapshot; width is the viewport width in px you measured at; measured is the value you read. "
+                   "Report every one still present as a finding whose id field is that id, with its width.")
         return (
             f"Brief: URL {s.get('url')}; changed paths {changed}; widths {widths}; tokens {a.get('token_paths')}; "
             f"detector {a.get('detector_json')}; measured evidence {ev}.{ask} Give every finding an element field: the "
-            "element's role and accessible name from the ARIA snapshot. Do not edit files."
+            "element's role and accessible name from the ARIA snapshot, and a width field: the viewport width in px "
+            "it was seen at. Do not edit files."
         )
 
     async def judge(s, changed, ev, tag, phase, prior=None):
@@ -409,8 +478,8 @@ async def workflow(ctx):
     async def reconcile(s):
         url = s.get("url")
         r = await ctx.agent(
-            "Reconcile two design review reports. Merge two findings only when they name the same component and "
-            "the same defect; keep every distinct defect as its own finding, with its rule or title. Keep the accessibility "
+            "Reconcile two design review reports. Merge two findings only when they name the same component, "
+            "the same defect and the same width; keep every distinct defect as its own finding, with its rule or title. Keep the accessibility "
             "verdict apart from the visual verdict. Mark each finding measured or unverified, give its width and "
             "measured value, name the component or selector at fault as root_cause, copy every selector, element, file and "
             "location exactly as reported (case included, never folded), rank it MAJOR or MINOR, "
@@ -489,11 +558,12 @@ async def workflow(ctx):
         gaps = measured_gaps(fresh, "recheck evidence: ")
         url = s.get("url")
         # Only what names the defect: its pre-fix measurement stays out, so the judges measure fresh.
-        prior = [{"id": fx["id"], **{k: fx["finding"][k] for k in _WHERE + _WHAT if fx["finding"].get(k)}}
+        prior = [{"id": fx["id"], **{k: fx["finding"][k] for k in _WHERE + _WHAT if fx["finding"].get(k)},
+                  "widths": sorted(_need(fx, url, {"widths": widths}) or [])}
                  for b in result_fix["batches"] for fx in b["fixes"] if url in fx["urls"]]
         visual, a11y, failed = await judge(s, changed, fresh, ":recheck", "Recheck", prior)
         gaps += [f"recheck {name} failed: no verdict, the fix is unverified" for name in failed]
-        return {"status": "incomplete" if gaps else "rechecked", "gaps": gaps,
+        return {"status": "incomplete" if gaps else "rechecked", "gaps": gaps, "widths": widths,
                 "evidence": fresh, "visual": visual, "a11y": a11y}
 
     rechecks = await ctx.parallel([(lambda s=s: recheck(s)) for s in reviewed]) if reviewed else []

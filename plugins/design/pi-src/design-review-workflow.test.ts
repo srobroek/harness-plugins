@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
+import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
 // Runs the design-review Kiro Crew workflow against a fake ctx that mirrors kiro_crew.workflows.dsl:
@@ -96,12 +97,14 @@ const BASE = {
 }
 const EVIDENCE = { reachable: true, browser: true, gaps: [], computed: [{ contrast: 3.1 }] }
 const CLEAN = { verdict: "pass", findings: [] }
-// A recheck judge that measured each id gone at one named element: the only reply that proves a fix (I4).
+// A recheck judge that measured each id gone at one named element and every default width: the only reply
+// that proves a fix (I4, I5). A defect reconciled with no width was seen at an unknown viewport, so it needs all.
 const SAVE_BUTTON = 'button "Save"'
-const PASS = (ids: string[], element = SAVE_BUTTON) => ({
+const ALL_WIDTHS = [1440, 768, 375]
+const PASS = (ids: string[], element = SAVE_BUTTON, width: number | number[] = ALL_WIDTHS) => ({
   verdict: "pass",
   findings: [],
-  checks: ids.map((id) => ({ id, result: "PASS", element, measured: "4.8:1" })),
+  checks: ids.map((id) => ({ id, result: "PASS", element, width, measured: "4.8:1" })),
 })
 // A writer that fully fixed the given finding ids (dedupe_majors numbers them D1, D2, ... in order).
 const DONE = (changed_files: string[], fixed: string[]) => ({ verdict: "COMPLETE", changed_files, fixed })
@@ -673,19 +676,40 @@ test("a measured PASS at a named element with nothing open there fixes D1", () =
 // (c) only the same defect (its id, or untagged with no differing rule) at that element holds it open.
 test("random recheck replies reach fixed only on explicit verified proof", () => {
   const prop = `
-import json, random, sys
+import json, random, re, sys
 ns = {}
 exec(open(sys.argv[1]).read(), ns)
 EL = ['button "Save"', 'BUTTON  "save"', 'button "Cancel"', "", None]
+W = [375, 1440, 768, "375px", " 1440 px", [375, 1440], 0, True, "wide", None]
 def norm(v):
     return " ".join(str(v).lower().split()) if v else ""
 def missing(m):
     return m is None or (isinstance(m, str) and m.strip() == "")
+def px(v):
+    # An independent reading of a width: a positive int or float, or a string that starts with digits.
+    if v is None or v is True or v is False:
+        return None
+    if isinstance(v, (int, float)):
+        return int(v) if v > 0 else None
+    m = re.match(r"\s*(\d+)", str(v))
+    return int(m.group(1)) if m and int(m.group(1)) > 0 else None
+def ws(d):
+    v = d.get("width") if d.get("width") is not None else d.get("viewport")
+    out = [px(x) for x in (v if isinstance(v, (list, tuple)) else [v])]
+    out = [w for w in out if w is not None]
+    return out or [None]
 def oracle(fid, orig, again):
     if again.get("status") != "rechecked":
         return False
+    seen = ws(orig)
+    need = set(w for w in seen if w is not None)
+    if None in seen:
+        run = set(w for w in (px(x) for x in (again.get("widths") or [])) if w is not None)
+        if not run:
+            return False
+        need |= run
     target = norm(orig.get("element"))
-    passes, finds = set(), []
+    passes, covered, finds = set(), set(), []
     for side in ("visual", "a11y"):
         v = again.get(side)
         if not isinstance(v, dict) or norm(v.get("verdict")).startswith("unverified"):
@@ -695,11 +719,16 @@ def oracle(fid, orig, again):
                 continue
             if str(c.get("result") or "").strip().upper() != "PASS" or missing(c.get("measured")) or not norm(c.get("element")):
                 return False
+            if ws(c) == [None]:
+                return False
             if target and norm(c.get("element")) != target:
                 continue
-            passes.add(norm(c.get("element")))
+            hit = need & set(ws(c))
+            if hit:
+                passes.add(norm(c.get("element")))
+                covered |= hit
         finds += v.get("findings") or []
-    if len(passes) != 1:
+    if len(passes) != 1 or covered != need:
         return False
     for f in finds:
         tag = str(f.get("id") or "").strip()
@@ -709,6 +738,8 @@ def oracle(fid, orig, again):
             continue
         if f.get("rule") and orig.get("rule") and norm(f["rule"]) != norm(orig["rule"]):
             continue
+        if ws(f) != [None] and not (need & set(ws(f))):
+            continue
         if not norm(f.get("element")) or norm(f.get("element")) in passes:
             return False
     return True
@@ -716,7 +747,8 @@ bad, passed, seen = [], 0, set()
 for seed in range(4000):
     rnd = random.Random(seed)
     orig = {"selector": "#save"}
-    for k, pool in (("element", ['button "Save"', None]), ("rule", ["1.4.3", "2.5.8", None])):
+    for k, pool in (("element", ['button "Save"', None]), ("rule", ["1.4.3", "2.5.8", None]),
+                    ("width", [375, 1440, "375px", None, None])):
         x = rnd.choice(pool)
         if x is not None:
             orig[k] = x
@@ -727,14 +759,16 @@ for seed in range(4000):
         for _ in range(rnd.randint(0, 3)):
             c = {"id": rnd.choice(["D1", "D1", " D1", "D2", None])}
             for k, pool in (("result", ["PASS", "pass", "FAIL", "UNVERIFIED", "", None]), ("element", EL),
-                            ("measured", ["4.8:1", "0 px", 0, 0.0, False, "", "  ", None])):
+                            ("measured", ["4.8:1", "0 px", 0, 0.0, False, "", "  ", None]),
+                            (rnd.choice(["width", "width", "viewport"]), W)):
                 x = rnd.choice(pool)
                 if x is not None:
                     c[k] = x
             v.setdefault("checks", []).append(c)
         for _ in range(rnd.choice([0, 0, 1, 2])):
             f = {"rank": "MAJOR", "selector": rnd.choice(["#save", '[data-testid="submit"]', "#cancel"])}
-            for k, pool in (("id", ["D1", "D2", "x", None]), ("element", EL), ("rule", ["1.4.3", "2.5.8", None])):
+            for k, pool in (("id", ["D1", "D2", "x", None]), ("element", EL), ("rule", ["1.4.3", "2.5.8", None]),
+                            ("width", W)):
                 x = rnd.choice(pool)
                 if x is not None:
                     f[k] = x
@@ -742,6 +776,8 @@ for seed in range(4000):
         return v
     again = {"status": rnd.choice(["rechecked", "rechecked", "rechecked", "incomplete", "failed", "skipped"]),
              "visual": side(), "a11y": side()}
+    if rnd.random() < 0.85:
+        again["widths"] = rnd.choice([[1440, 768, 375], [375, 1440], [375], []])
     fx = {"id": "D1", "finding": orig, "urls": ["u"]}
     ok, why = ns["recheck_outcome"](fx, again)
     if ok != oracle("D1", orig, again):
@@ -765,7 +801,8 @@ for seed in range(4000):
 for m in (0, 0.0, False, "0 px"):
     for orig in ({"selector": "#save"}, {"selector": "#save", "element": 'button "Save"'}):
         again = {"status": "rechecked", "a11y": {"verdict": "pass", "findings": []},
-                 "visual": {"verdict": "pass", "findings": [], "checks": [{"id": "D1", "result": "PASS", "element": 'button "Save"', "measured": m}]}}
+                 "visual": {"verdict": "pass", "findings": [], "checks": [{"id": "D1", "result": "PASS", "element": 'button "Save"', "width": 375, "measured": m}]},
+                "widths": [375]}
         ok = ns["recheck_outcome"]({"id": "D1", "finding": orig}, again)[0]
         if not ok or not oracle("D1", orig, again):
             bad.append(["zero-like measurement not proof", m, orig, ok])
@@ -784,7 +821,8 @@ print(json.dumps({"bad": bad[:5], "passed": passed, "seen": sorted(seen)}))
 
 // Round 8 (X114): GPT's three cases on 99aafc58. Each failed there.
 const SAVE_EL = { ...RECONCILED_SAVE, element: SAVE_BUTTON }
-const check = (id: string, element: string, measured: unknown, result = "PASS") => ({ id, result, element, measured })
+const check = (id: string, element: string, measured: unknown, result = "PASS", width: unknown = ALL_WIDTHS) =>
+  ({ id, result, element, width, measured })
 const judged = (checks: unknown[], findings: unknown[] = []) => ({ verdict: "pass", findings, checks })
 
 test("X114-1: a D1 PASS measured on Cancel does not fix D1 on Save", () => {
@@ -832,4 +870,50 @@ test("X114-3: a separate defect tagged D2 on Save does not hold D1 open", () => 
   const same = run(ONE, [["a11y:recheck", judged([check("D1", SAVE_BUTTON, "5:1")], [{ rank: "MAJOR", element: SAVE_BUTTON, rule: "1.4.3" }])],
     ["tweak", DONE(["style.css"], ["D1"])], ...LONE([SAVE_EL])])
   expect(same.result?.fix.fixed).toEqual([])
+})
+
+// Round 9 (X143): a defect's identity is (id or rule, element, viewport). D1 was 2:1 contrast on Save at 375 px;
+// a PASS measured at 1440 px closed it on c93307de while fresh evidence still showed 2:1 at 375 px.
+const SAVE_375 = { ...SAVE_EL, width: 375 }
+const FIX_375: [string, unknown][] = [["tweak", DONE(["style.css"], ["D1"])], ...LONE([SAVE_375])]
+
+test("X143-1: a PASS at 1440 px does not close D1 seen at 375 px", () => {
+  const still375 = { rank: "MAJOR", element: SAVE_BUTTON, rule: "1.4.3", width: 375, measured: "2:1" }
+  const r = run(ONE, [["a11y:recheck", judged([check("D1", SAVE_BUTTON, "7:1", "PASS", 1440)], [still375])], ...FIX_375])
+  expect(r.result?.fix.fixed).toEqual([])
+  expect(r.result?.fix.batches[0]?.open).toEqual(["D1"])
+  expect(r.result?.fix.status).toBe("unverified")
+  expect(r.result?.surfaces[0]?.gaps.join(" ")).toContain("[375] px")
+  // The desktop PASS alone is still no proof for the mobile defect.
+  const alone = run(ONE, [["a11y:recheck", judged([check("D1", SAVE_BUTTON, "7:1", "PASS", "1440px")])], ...FIX_375])
+  expect(alone.result?.fix.fixed).toEqual([])
+  // A PASS naming no width cannot be bound to a viewport.
+  const none = run(ONE, [["a11y:recheck", judged([check("D1", SAVE_BUTTON, "7:1", "PASS", null)])], ...FIX_375])
+  expect(none.result?.surfaces[0]?.gaps.join(" ")).toContain("element or width")
+  // A PASS at 375 px with nothing open there fixes it; a 1440 px finding of the same rule is another defect.
+  const desktop = { ...still375, width: 1440 }
+  const ok = run(ONE, [["a11y:recheck", judged([check("D1", SAVE_BUTTON, "4.8:1", "PASS", "375 px")], [desktop])], ...FIX_375])
+  expect(ok.result?.fix.fixed).toEqual(["D1"])
+  expect(ok.result?.fix.status).toBe("applied")
+  // A fresh same-rule finding with no width still holds it.
+  const unknown = { ...still375, width: undefined }
+  const held = run(ONE, [["a11y:recheck", judged([check("D1", SAVE_BUTTON, "4.8:1", "PASS", 375)], [unknown])], ...FIX_375])
+  expect(held.result?.fix.fixed).toEqual([])
+})
+
+test("X143-2: a defect seen at two widths needs a PASS at each, and the recheck brief names them", () => {
+  const both = LONE([SAVE_375, { ...SAVE_EL, width: 768 }])
+  const fix: [string, unknown][] = [["tweak", DONE(["style.css"], ["D1"])], ...both]
+  const half = run(ONE, [["a11y:recheck", judged([check("D1", SAVE_BUTTON, "5:1", "PASS", 375)])], ...fix])
+  expect(half.result?.fix.fixed).toEqual([])
+  expect(half.result?.surfaces[0]?.gaps.join(" ")).toContain("[768] px")
+  const r = run(ONE, [["a11y:recheck", judged([check("D1", SAVE_BUTTON, "5:1", "PASS", [375, 768])])], ...fix])
+  expect(r.result?.fix.fixed).toEqual(["D1"])
+  const prompt = r.calls.find((c) => c.label.startsWith("a11y:recheck"))?.prompt ?? ""
+  expect(prompt).toContain("'widths': [375, 768]")
+})
+
+test("Crew and pi ship the same workflow byte for byte", () => {
+  const [crew, pi] = SHIPPED.map((path) => readFileSync(path))
+  expect(pi.equals(crew)).toBe(true)
 })
