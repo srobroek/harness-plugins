@@ -20,3 +20,33 @@ test("both README tables drop the unbound spawn_run lane", () => {
     expect(row).not.toContain("recorded on the item by the conductor")
   }
 })
+
+// Invariant: a lane is bound to its item before it is seeded, so the item
+// exists before the lane's PR does. A PR bar at create time is only for a PR
+// that already exists; a new PR gets a provisional bar, promoted later.
+test("Crew goal step never waits for a lane's PR before creating its item", () => {
+  const goal = crew.slice(crew.indexOf("2. Goal:"), crew.indexOf("3. Lanes:")).replace(/\s+/g, " ")
+  expect(goal).not.toContain("create the item once the lane has opened its PR")
+  expect(goal).toContain("only for a PR that already exists")
+  expect(goal).toContain("`human_approval` bar")
+  expect(goal).toContain('`action: "accept"`')
+})
+
+// Invariant: monitor_start is create-only and bind may already have armed the
+// patrol, so every patrol step reads bind's patrol= result first.
+test("Crew patrol honours bind's patrol= result before monitor_start", () => {
+  const patrol = crew.slice(crew.indexOf("4. Patrol:"), crew.indexOf("5. Journal:")).replace(/\s+/g, " ")
+  expect(patrol).toContain("patrol=")
+  expect(patrol).toContain("monitor_update")
+  expect(patrol).toContain("create-only")
+  expect(patrol).not.toMatch(/^4\. Patrol: `monitor_start`/)
+})
+
+test("both README tables arm the patrol only when bind reports none", () => {
+  for (const path of ["../README.md", "../pi/README.md"]) {
+    const readme = readFileSync(new URL(path, import.meta.url), "utf8")
+    const row = readme.split("\n").find((line) => line.startsWith("| 4-minute tick |"))
+    expect(row).toContain("patrol=")
+    expect(row).toContain("monitor_update")
+  }
+})

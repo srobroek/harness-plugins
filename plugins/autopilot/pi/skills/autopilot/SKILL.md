@@ -22,10 +22,12 @@ run the autopilot as a goal-conductor run instead. Do not call
    recommendation as the first option. After that card, ask nothing else.
 2. Goal: `work_ledger_record` with `action: "goal"`, naming the scope, the
    budget, the stop condition and the grants. One item per bead or lane
-   (`action: "create"`). A `pr_checks` or `pr_merged` bar needs the PR
-   number: create the item once the lane has opened its PR, or create it
-   with a `human_approval` bar and set the PR bar with `action: "accept"`
-   when the PR exists.
+   (`action: "create"`), created before its lane starts, because step 3
+   binds the lane to its item before seeding it. For a lane that will open a
+   new PR, create the item with a `human_approval` bar; once the lane reports
+   its PR, check that PR and set the `pr_checks` or `pr_merged` bar with
+   `action: "accept"`. Use a PR bar at create time only for a PR that already
+   exists.
 3. Lanes: bind each item to a worker session before you seed it
    (`session_create`, then `action: "bind"`). Only a bound worker can report
    `done` on its item, and ledger `accept_eval` judges only items reported
@@ -36,7 +38,14 @@ run the autopilot as a goal-conductor run instead. Do not call
    needs `session_create` to bind its lanes, and offer to run the beads one at a
    time in this chat instead. Set `model` on every launch.
    Write lanes are capped at the lane count from setup.
-4. Patrol: `monitor_start` with `watch: "work-ledger"` replaces the tick.
+4. Patrol: the patrol on the work ledger replaces the tick. Read the
+   `patrol=` value in every `session_create` and `bind` reply. `armed` or
+   `existing`: a patrol runs; keep it, and change it only with
+   `monitor_update` (add `watch: "work-ledger"` first when it lacks it).
+   `refused` or `unsupported`: start one with `monitor_start` and
+   `watch: "work-ledger"`, unless a person stopped this chat's patrol; then
+   stop the run and say so. `monitor_start` is create-only, so never call it
+   while a patrol runs.
    Each patrol turn applies the decision policy, the permissions and the stop
    rules below. Six patrol turns without progress stop the run.
 5. Journal: log each decision, blocker and progress unit with

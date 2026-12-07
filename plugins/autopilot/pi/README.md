@@ -463,7 +463,7 @@ arms the plugin:
 | pi run | Kiro Crew |
 | --- | --- |
 | setup round (`question`, `parley_ask`) | one `ask_question` card |
-| 4-minute tick | `monitor_start` with `watch: "work-ledger"` |
+| 4-minute tick | the work-ledger patrol: read `patrol=` in each `bind` reply; reuse a running patrol through `monitor_update`, and call `monitor_start` with `watch: "work-ledger"` only when none runs |
 | `subagent` write lanes | work-ledger items bound to worker sessions (`session_create`); without `session_create` the run does not start, because an unbound `spawn_run` child cannot report its item `done` |
 | `code-reviewer` subagent | `spawn_run` on a model of another family |
 | journal (`autopilot_log`) | `session_ledger_record` |
