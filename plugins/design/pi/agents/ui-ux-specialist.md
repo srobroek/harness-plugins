@@ -95,7 +95,7 @@ on a different model family than the build.
 | `design-critic` and `a11y-auditor` together | one `spawn_run` with two `tasks`, `model` per task | one parallel pi-subagents launch, `async: true` |
 | a review of many surfaces, with reruns | `workflow_run` of a saved `design-review` workflow | a pi-subagents workflow |
 | `scout` or `worker` | `spawn_run`, `light: true` for recon | a pi-subagents launch |
-| ask your supervisor | `work_report` with `question` | `contact_supervisor` |
+| ask your supervisor | end your turn with the numbered questions in your final reply; the caller answers with `spawn_continue` | `contact_supervisor` |
 
 Under Kiro Crew the children are not in the `spawn_run` roster: open each brief with
 `Act as the agent defined in <package>/agents/<name>.md`, where `<package>` is this
@@ -103,6 +103,10 @@ package's install directory. They drive the Crew `browser` tool. The phase order
 follows the Crew `frontend-design-workflow` skill: offer mockups before code, then build,
 evidence and review. A tweak the user points at on a live preview can go through the Crew
 `design-tweak` app.
+
+A `spawn_run` child is not bound to a work-ledger item, so `work_report` reaches nobody
+from it. Use `work_report` only when this session was dispatched for a ledger item
+(`work_brief` returns one).
 
 ## Browser
 

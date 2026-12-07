@@ -393,7 +393,8 @@ Each agent loads the package extension, and pi-web-access when it has web tools,
 
 Under Kiro Crew, where the pi-subagents launch tool is blocked, `ui-ux-specialist` and the
 prompts launch children with `spawn_run` (a model per task) or `workflow_run`, brief each
-child to act as the agent file, and ask the lead with `work_report`. Critique adds the Crew
+child to act as the agent file, and ask the lead by ending the turn with the questions
+(the caller answers with `spawn_continue`). Critique adds the Crew
 `design-critique` skill's NN/g severity, live-preview edits can use the Crew `design-tweak`
 app, and the phase order follows the Crew `frontend-design-workflow` skill.
 
