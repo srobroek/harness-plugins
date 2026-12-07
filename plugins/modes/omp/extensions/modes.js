@@ -2029,6 +2029,7 @@ var MODES = {
 // plugins/modes/pi-src/policy.ts
 var PI_SCRATCH = { ledger: ".pi/debug", worktrees: ".local/share/pi/worktree" };
 var STATUS_TOOL = "modes_status";
+var MODE_SET_TOOL = "mode_set";
 var RUNTIME_TOOLS = new Set(["structured_output", "contact_supervisor", "intercom", "bg_wait"]);
 var MODE_MCP_SELECTORS = ["mcp:context7"];
 var CONTEXT7_TOOLS = new Set(["mcp__context7__resolve_library_id", "mcp__context7__query_docs"]);
@@ -2056,6 +2057,7 @@ var MODE_TOOL_LIST = [
   "subagent",
   "contact_supervisor",
   STATUS_TOOL,
+  MODE_SET_TOOL,
   ...LENS_READ_TOOLS,
   ...WEB_TOOLS,
   ...CONTEXT_TOOLS
@@ -2486,12 +2488,10 @@ ${text.trim()}`;
     pending = [];
     return { message: { customType: STATE_ENTRY, content, display: false } };
   });
-  const apply = (choice, ctx) => {
+  const switchTo = (choice) => {
     const next = switchMode(state, choice, pi.getActiveTools(), modes);
-    if (next === undefined) {
-      ctx.ui.notify(`Unknown mode "${choice}". Use /mode ${modeChoices(modes).join("|")}.`, "error");
-      return;
-    }
+    if (next === undefined)
+      return { ok: false, text: `Unknown mode "${choice}". Use /mode ${modeChoices(modes).join("|")}.` };
     if (next.tools !== undefined)
       pi.setActiveTools([...next.tools]);
     if (next.left !== undefined || next.entered !== undefined)
@@ -2499,8 +2499,28 @@ ${text.trim()}`;
     if (next.state !== state)
       pi.appendEntry(STATE_ENTRY, next.state);
     state = next.state;
-    ctx.ui.notify(next.notice, "info");
+    return { ok: true, text: next.notice };
   };
+  const apply = (choice, ctx) => {
+    const out = switchTo(choice);
+    ctx.ui.notify(out.text, out.ok ? "info" : "error");
+  };
+  pi.registerTool({
+    name: MODE_SET_TOOL,
+    label: "Set mode",
+    description: "Switch the session's mode when the user asks (/mode's action): a mode id, or off to leave. Empty mode reports the current one.",
+    parameters: {
+      type: "object",
+      properties: { mode: { type: "string", description: "A mode id, or off; empty to report" } },
+      required: ["mode"],
+      additionalProperties: false
+    },
+    async execute(_toolCallId, params) {
+      const choice = String(params.mode ?? "").trim();
+      const out = choice === "" ? { ok: true, text: state.mode === undefined ? `No mode is active. Choices: ${modeChoices(modes).join("|")}.` : `Mode: ${state.mode}.` } : switchTo(choice);
+      return { content: [{ type: "text", text: out.text }], details: {}, isError: out.ok ? undefined : true };
+    }
+  });
   pi.registerCommand("mode", {
     description: "Work in a mode (debug, refactor, concept, or one a package adds) with its tools and guard; /mode off leaves",
     getArgumentCompletions: (prefix) => {
@@ -2561,6 +2581,7 @@ export {
   MODE_CYCLE_SHORTCUT,
   MODE_MCP_SELECTORS,
   MODE_RULES,
+  MODE_SET_TOOL,
   MODE_TOOLS,
   PI_SCRATCH,
   RUNTIME_TOOLS,

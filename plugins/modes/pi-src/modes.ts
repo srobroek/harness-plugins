@@ -23,6 +23,7 @@ import {
   enterReminder,
   leaveReminder,
   MODE_CYCLE_SHORTCUT,
+  MODE_SET_TOOL,
   type ModeCatalog,
   type ModeSpec,
   type ModeState,
@@ -157,19 +158,41 @@ export function registerModes(pi: ExtensionAPI, overrides: Overrides = {}): void
   })
 
   /** Switch the main session to `choice` (a mode or `off`), as `/mode <choice>` does. */
-  const apply = (choice: string, ctx: ExtensionContext) => {
+  const switchTo = (choice: string): { ok: boolean; text: string } => {
     const next = switchMode(state, choice, pi.getActiveTools(), modes)
-    if (next === undefined) {
-      ctx.ui.notify(`Unknown mode "${choice}". Use /mode ${modeChoices(modes).join("|")}.`, "error")
-      return
-    }
+    if (next === undefined) return { ok: false, text: `Unknown mode "${choice}". Use /mode ${modeChoices(modes).join("|")}.` }
     if (next.tools !== undefined) pi.setActiveTools([...next.tools])
     // A no-op transition (the current mode again, or off with no mode) keeps the reminder still waiting for the next turn.
     if (next.left !== undefined || next.entered !== undefined) pending = [...(next.left === undefined ? [] : [leaveReminder(next.left)]), ...(next.entered === undefined ? [] : [entering(next.entered)])]
     if (next.state !== state) pi.appendEntry(STATE_ENTRY, next.state)
     state = next.state
-    ctx.ui.notify(next.notice, "info")
+    return { ok: true, text: next.notice }
   }
+  const apply = (choice: string, ctx: ExtensionContext) => {
+    const out = switchTo(choice)
+    ctx.ui.notify(out.text, out.ok ? "info" : "error")
+  }
+
+  // The same switch as `/mode <choice>`, for a host that cannot send pi a slash command (Kiro Crew sends none).
+  pi.registerTool({
+    name: MODE_SET_TOOL,
+    label: "Set mode",
+    description: "Switch the session's mode when the user asks (/mode's action): a mode id, or off to leave. Empty mode reports the current one.",
+    parameters: {
+      type: "object",
+      properties: { mode: { type: "string", description: "A mode id, or off; empty to report" } },
+      required: ["mode"],
+      additionalProperties: false,
+    } as unknown as TSchema,
+    async execute(_toolCallId, params) {
+      const choice = String((params as { mode?: string }).mode ?? "").trim()
+      const out =
+        choice === ""
+          ? { ok: true, text: state.mode === undefined ? `No mode is active. Choices: ${modeChoices(modes).join("|")}.` : `Mode: ${state.mode}.` }
+          : switchTo(choice)
+      return { content: [{ type: "text", text: out.text }], details: {}, isError: out.ok ? undefined : true }
+    },
+  })
 
   pi.registerCommand("mode", {
     description: "Work in a mode (debug, refactor, concept, or one a package adds) with its tools and guard; /mode off leaves",

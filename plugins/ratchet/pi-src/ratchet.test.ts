@@ -123,12 +123,13 @@ describe("tool registration", () => {
     const dir = repo("reg")
     const f = fakePi()
     createRatchet(f.pi as never, deps)
-    expect(f.tools.size).toBe(0)
+    expect([...f.tools.keys()]).toEqual(["ratchet_command"])
     expect(f.commands.has("ratchet")).toBe(true)
     await f.commands.get("ratchet")?.handler("goal", fakeCtx(dir, f.entries))
     expect([...f.tools.keys()].sort()).toEqual([
       "ratchet_approve",
       "ratchet_attempt",
+      "ratchet_command",
       "ratchet_finish",
       "ratchet_init",
       "ratchet_pilot",
@@ -136,6 +137,20 @@ describe("tool registration", () => {
       "ratchet_train_view",
     ])
     expect(f.userMessages.join(" ")).toContain("ratchet")
+  })
+  test("ratchet_command refuses a start the user did not ask for, then starts one", async () => {
+    const dir = repo("cmd")
+    const f = fakePi()
+    createRatchet(f.pi as never, deps)
+    const run = (params: object) => (f.tools.get("ratchet_command") as any).execute("id", params, undefined, undefined, fakeCtx(dir, f.entries))
+    const refused = await run({ args: "goal" })
+    expect(refused.isError).toBe(true)
+    expect(refused.content[0].text).toContain("user_asked")
+    expect(f.tools.has("ratchet_init")).toBe(false)
+    const started = await run({ args: "goal", user_asked: true })
+    expect(started.isError).toBeUndefined()
+    expect(f.tools.has("ratchet_init")).toBe(true)
+    expect((await run({ args: "status" })).isError).toBe(true) // no active run, and a control word needs no user_asked
   })
   test("a session that starts with an active run registers the tools", async () => {
     const a = await activate(repo("resume"), "resume1")
