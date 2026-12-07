@@ -614,48 +614,35 @@ function bareBdOperand(word: ShellWord): boolean {
   return !word.quoted && !word.expands && !word.value.includes("/") && commandName(word) === "bd"
 }
 
-/** An unquoted, unexpanded operand that is a path whose last component is `bd`. */
-function bdPathOperand(word: ShellWord): boolean {
-  return !word.quoted && !word.expands && word.value.includes("/") && commandName(word) === "bd"
+/**
+ * The launcher rule: a word whose basename is exactly `bd`, immediately followed by a verb the write
+ * planner counts as a write (`writesStore`), is a `bd` write. No launcher option is skipped or modelled,
+ * so `sudo --user root /usr/local/bin/bd close X` is a write and `taskset -c 0 ls /opt/bd` is not.
+ */
+function bdWriteAt(args: readonly ShellWord[], at: number): boolean {
+  const word = args[at]
+  const verb = args[at + 1]
+  if (word === undefined || word.quoted || word.expands || commandName(word) !== "bd") return false
+  if (verb === undefined || verb.expands || !/^[a-z][a-z0-9-]*$/u.test(verb.value)) return false
+  const rest = args.slice(at + 1)
+  const invocation = invocationFromArgv(rest.map((next) => next.value))
+  return invocation !== undefined && isWrite(invocation, rest)
 }
-
-/** Launcher options that take the next word as their value, so that word is not the command. */
-const LAUNCHER_VALUE_FLAGS: Record<string, readonly string[]> = {
-  doas: ["-u", "-C"],
-  env: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"],
-  exec: ["-a"],
-  flock: ["-w", "--timeout", "-E", "--conflict-exit-code"],
-  ionice: ["-c", "--class", "-n", "--classdata", "-p", "-P", "-u"],
-  nice: ["-n", "--adjustment"],
-  stdbuf: ["-i", "-o", "-e", "--input", "--output", "--error"],
-  sudo: ["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "-r", "-t"],
-  taskset: ["-c", "--cpu-list"],
-  timeout: ["-s", "--signal", "-k", "--kill-after"],
-  xargs: ["-n", "-P", "-L", "-I", "-d", "-a", "-s", "-E", "--max-args", "--max-procs", "--max-lines", "--replace", "--delimiter", "--arg-file", "--max-chars", "--eof"],
-}
-
-/** Positional operands a launcher takes before its command: `timeout 60`, `flock LOCKFILE`, `taskset MASK`. */
-const LAUNCHER_POSITIONALS: Record<string, number> = { chrt: 1, flock: 1, taskset: 1, timeout: 1 }
 
 /**
- * Whether the words before `at` are only a launcher's own: its options, the values those options
- * take, its fixed leading operands (a duration, a lock file) and assignments. Any other word
- * (`env -i ls /opt/bd`, `timeout 5 ls /opt/bd`) is a command, and the path after it is its operand.
+ * The `-c` string `flock` runs through a shell: its own `-c` or `--command`, which comes after at most
+ * the lock file. A `-c` after the launched command's word belongs to that command (`flock L grep -c X f`).
+ * A bare number is not counted, as it is an option's value (`-w 5`) or a lock descriptor.
  */
-function onlyLauncherOptionsBefore(launcher: string, args: readonly ShellWord[], at: number): boolean {
-  const valueFlags = LAUNCHER_VALUE_FLAGS[launcher] ?? []
-  let positionals = LAUNCHER_POSITIONALS[launcher] ?? 0
-  let options = true
-  for (let index = 0; index < at; index++) {
+function flockCommandString(args: readonly ShellWord[]): ShellWord | undefined {
+  let operands = 0
+  for (let index = 0; index < args.length; index++) {
     const value = args[index]?.value ?? ""
-    if (options && value === "--") options = false
-    else if (options && value.startsWith("-") && value.length > 1) {
-      if (valueFlags.includes(value)) index++
-    } else if (ASSIGNMENT.test(value)) continue
-    else if (positionals > 0) positionals--
-    else return false
+    if (value === "-c" || value === "--command") return operands <= 1 ? args[index + 1] : undefined
+    if (value === "--") return undefined
+    if (!value.startsWith("-") && !/^\d+$/u.test(value) && ++operands > 1) return undefined
   }
-  return true
+  return undefined
 }
 
 /** A `NAME=` or `NAME+=` assignment, matched on the word's source so the name is unquoted. */
@@ -1603,7 +1590,7 @@ function mainLaunchOf(shape: OtherShape, command: SimpleCommand, _source: string
     const words = [head, ...args, ...command.redirects]
     // `sh -c 'bd show X'` only reads: the lock serialises writes, so a `-c` string whose `bd` calls
     // are all reads passes. Anything else naming `bd` (a script, `eval`, stdin) is refused.
-    const flag = args.findIndex((word) => /^-[A-Za-z]*c[A-Za-z]*$/u.test(word.value))
+    const flag = args.findIndex((word, at) => at > args.indexOf(runner) && /^-[A-Za-z]*c[A-Za-z]*$/u.test(word.value))
     const string = SHELL_INTERPRETERS[commandName(runner)] === true && flag >= 0 ? args[flag + 1] : undefined
     // Inside the `-c` string `/usr/local/bin/bd close X` is a command, so it is read as source (`BD_WORD`).
     const mentioning = words.filter((word) => (word === string ? mentionsBd(word.value) : BD_COMMAND_WORD.test(word.value)))
@@ -1620,13 +1607,12 @@ function mainLaunchOf(shape: OtherShape, command: SimpleCommand, _source: string
   // Any unquoted `bd` operand counts, so `flock X bd create` and `taskset 0x1 bd create` fail closed
   // without modelling a wrapper's arity. A quoted word (`git diff -- 'bd'`) merely names it; the
   // foreign-ledger gate reads those through {@link wrapperNamesBd}.
-  // A launcher's executable operand may be a path (`timeout 60 /usr/local/bin/bd close X`); for
-  // anything else a path operand only names the binary as a file (`cp ~/bin/bd x`).
+  // A launcher's executable operand may be a path (`timeout 60 /usr/local/bin/bd close X`): see {@link bdWriteAt}.
   const launcher = LAUNCHERS[name] === true
   // `flock LOCK -c 'bd close X'` runs its string through a shell, as `sh -c` does.
-  const commandString = name === "flock" ? args[args.findIndex((word) => word.value === "-c" || word.value === "--command") + 1] : undefined
-  const hidden = commandString !== undefined && args.some((word) => word.value === "-c" || word.value === "--command") && !commandString.expands && mentionsBd(commandString.value) && runsBd(commandString.value, true)
-  if (!hidden && !args.some((word, at) => bareBdOperand(word) || (launcher && bdPathOperand(word) && onlyLauncherOptionsBefore(name, args, at)))) {
+  const commandString = name === "flock" ? flockCommandString(args) : undefined
+  const hidden = commandString !== undefined && !commandString.expands && mentionsBd(commandString.value) && runsBd(commandString.value, true)
+  if (!hidden && !args.some((word, at) => bareBdOperand(word) || (launcher && bdWriteAt(args, at)))) {
     return undefined
   }
   return {

@@ -1012,6 +1012,9 @@ describe("compound commands", () => {
     ["env -u FOO ls /opt/bd"],
     ["timeout 5 ls /opt/bd"],
     ["flock /tmp/l ls /opt/bd"],
+    // Round 3: `bd` is not immediately followed by a write verb, and `grep -c` is grep's own option.
+    ["taskset -c 0 ls /opt/bd"],
+    ["flock /tmp/l grep -c 'bd close x' f"],
   ])("%s passes: the path is a command's operand, not a launched bd", async (command) => {
     expect((await decide(command))?.kind).not.toBe("block")
   })
@@ -1031,6 +1034,9 @@ describe("compound commands", () => {
     ["flock /tmp/l -c '/usr/local/bin/bd close bd-1'"],
     ["timeout -s KILL 5 /usr/local/bin/bd close bd-1"],
     ["xargs -n 1 /usr/local/bin/bd close"],
+    // Round 3: no launcher option is skipped, so an option table cannot miss one.
+    ["sudo --user root /usr/local/bin/bd close"],
+    ["xargs -rn 1 /usr/local/bin/bd close"],
     ["env bd close bd-1"],
     ["echo bd-1 | xargs bd close"],
   ])("%s is still refused: an unlocked embedded write", async (command) => {
@@ -1075,6 +1081,8 @@ describe("compound commands", () => {
     ["pushd bd"],
     ["cd bd && git diff"],
     ["cd bd && git commit -m x"],
+    ["cd bd && sh ./install.sh"],
+    ["cd bd && command sh ./install.sh"],
     ["cd bd; ls"],
     ["cd bd || ls"],
     ["cd bd & ls"],

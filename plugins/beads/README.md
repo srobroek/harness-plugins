@@ -119,13 +119,13 @@ mistake it catches:
 | An unserialised `bd` write in an embedded store is wrapped in the runner | A plain `bd close X` run while another writer holds the store |
 | A `bd` write inside `$(...)`, backticks or `<(...)` is refused; a read there passes | `ID=$(bd create ... --silent)` |
 | A `bd` write inside `sh -c '...'` (bare or by path), `eval` or a here-document to a shell is refused; a `-c` string that only reads passes | `bash -c 'bd close X'` |
-| A `bd` operand behind a launcher, bare or by path (`/usr/local/bin/bd`) (`env`, `timeout`, `xargs`, `sudo`, `flock`) is refused | `timeout 60 bd close X` |
+| A bare `bd` operand behind a launcher (`env`, `timeout`, `xargs`, `sudo`, `flock`) is refused, and so is any word whose basename is `bd` immediately followed by a write verb; no launcher option is parsed | `timeout 60 bd close X` |
 | A script given to a shell that is named `bd`, or is handed `bd` as an argument, is refused | `sh bd close X` |
 | A write whose store the shell chooses at run time, or after a `cd` that may not run, is refused | `BEADS_DIR=$X bd close ...` |
 
 Dropped as bypass-only: matching `bd` as a path component outside a command position
-(`sh /opt/bd/install.sh`, `cp ~/.local/bin/bd x`, `cd /opt/bd && make`; a path to the binary as a
-launcher's operand or inside `sh -c` is still read as `bd`), refusing an expanded command word
+(`sh /opt/bd/install.sh`, `cp ~/.local/bin/bd x`, `cd /opt/bd && make`, `taskset -c 0 ls /opt/bd`; a path to
+the binary followed by a write verb behind a launcher or inside `sh -c` is still read as `bd`), refusing an expanded command word
 (`$B close x`), detecting quote-split or escaped names (`"b"d`), and refusing reads in
 `$(...)` or `sh -c`. The claim gate (`bd-claim-gate`) was retired in #294, so its
 claim-read race has no code left in this repository.
@@ -175,9 +175,10 @@ shell runner (`xargs`, `parallel`, `watch`, `source`, `eval`) or an expanded com
   shell, a build tool (`make`, `npm`), a path (`./x`, `/x/y`), an expansion or a variable assignment.
   `cd bd && ls` and `cd bd && git status` pass. A lone `cd bd`, `cd bd; ls`, `cd bd || ls`,
   `if true; then cd bd; fi`, `cd bd && bd close x`, `cd /missing/bd; bd close x`,
-  `cd /opt/bd && sh ./install.sh`, and
-  `cd /opt/bd && command sh ./install.sh` are still refused, because a skipped, failed or `CDPATH`-resolved `cd` leaves
-  the next command in another directory, where a script or program found there would run.
+  `cd bd && sh ./install.sh`, and
+  `cd bd && command sh ./install.sh` are still refused, because a skipped, failed or `CDPATH`-resolved `cd` leaves
+  the next command in another directory, where a script or program found there would run. A path such as
+  `cd /opt/bd && sh ./install.sh` is not a bare `bd` word, so it is never refused and needs no exemption.
 
 A script given a bare `bd` word is refused: `sh bd` and `sh ./x.sh bd close x`, because the lock
 cannot tell what the script runs; the refusal names the script form, not inline shell source, and says

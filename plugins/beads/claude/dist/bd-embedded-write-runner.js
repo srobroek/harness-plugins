@@ -2134,42 +2134,29 @@ function mentionsBd(source) {
 function bareBdOperand(word) {
   return !word.quoted && !word.expands && !word.value.includes("/") && commandName(word) === "bd";
 }
-function bdPathOperand(word) {
-  return !word.quoted && !word.expands && word.value.includes("/") && commandName(word) === "bd";
+function bdWriteAt(args, at) {
+  const word = args[at];
+  const verb = args[at + 1];
+  if (word === undefined || word.quoted || word.expands || commandName(word) !== "bd")
+    return false;
+  if (verb === undefined || verb.expands || !/^[a-z][a-z0-9-]*$/u.test(verb.value))
+    return false;
+  const rest = args.slice(at + 1);
+  const invocation = invocationFromArgv(rest.map((next) => next.value));
+  return invocation !== undefined && isWrite(invocation, rest);
 }
-var LAUNCHER_VALUE_FLAGS = {
-  doas: ["-u", "-C"],
-  env: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"],
-  exec: ["-a"],
-  flock: ["-w", "--timeout", "-E", "--conflict-exit-code"],
-  ionice: ["-c", "--class", "-n", "--classdata", "-p", "-P", "-u"],
-  nice: ["-n", "--adjustment"],
-  stdbuf: ["-i", "-o", "-e", "--input", "--output", "--error"],
-  sudo: ["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "-r", "-t"],
-  taskset: ["-c", "--cpu-list"],
-  timeout: ["-s", "--signal", "-k", "--kill-after"],
-  xargs: ["-n", "-P", "-L", "-I", "-d", "-a", "-s", "-E", "--max-args", "--max-procs", "--max-lines", "--replace", "--delimiter", "--arg-file", "--max-chars", "--eof"]
-};
-var LAUNCHER_POSITIONALS = { chrt: 1, flock: 1, taskset: 1, timeout: 1 };
-function onlyLauncherOptionsBefore(launcher, args, at) {
-  const valueFlags = LAUNCHER_VALUE_FLAGS[launcher] ?? [];
-  let positionals = LAUNCHER_POSITIONALS[launcher] ?? 0;
-  let options = true;
-  for (let index = 0;index < at; index++) {
+function flockCommandString(args) {
+  let operands = 0;
+  for (let index = 0;index < args.length; index++) {
     const value = args[index]?.value ?? "";
-    if (options && value === "--")
-      options = false;
-    else if (options && value.startsWith("-") && value.length > 1) {
-      if (valueFlags.includes(value))
-        index++;
-    } else if (ASSIGNMENT2.test(value))
-      continue;
-    else if (positionals > 0)
-      positionals--;
-    else
-      return false;
+    if (value === "-c" || value === "--command")
+      return operands <= 1 ? args[index + 1] : undefined;
+    if (value === "--")
+      return;
+    if (!value.startsWith("-") && !/^\d+$/u.test(value) && ++operands > 1)
+      return;
   }
-  return true;
+  return;
 }
 var ASSIGNMENT2 = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 var DB_VARIABLE = /BEADS_DB|BD_DB/;
@@ -2807,7 +2794,7 @@ function mainLaunchOf(shape, command, _source) {
   const runner = sourceRunner(shape);
   if (runner !== undefined) {
     const words = [head, ...args, ...command.redirects];
-    const flag = args.findIndex((word) => /^-[A-Za-z]*c[A-Za-z]*$/u.test(word.value));
+    const flag = args.findIndex((word, at) => at > args.indexOf(runner) && /^-[A-Za-z]*c[A-Za-z]*$/u.test(word.value));
     const string = SHELL_INTERPRETERS[commandName(runner)] === true && flag >= 0 ? args[flag + 1] : undefined;
     const mentioning = words.filter((word) => word === string ? mentionsBd(word.value) : BD_COMMAND_WORD.test(word.value));
     const readsOnly = string !== undefined && !string.expands && mentioning.every((word) => word === string) && !runsBd(string.value, true);
@@ -2822,9 +2809,9 @@ function mainLaunchOf(shape, command, _source) {
   if (NAME_ONLY[name] === true || name === "command" && commandLooksUp(args))
     return;
   const launcher = LAUNCHERS[name] === true;
-  const commandString = name === "flock" ? args[args.findIndex((word) => word.value === "-c" || word.value === "--command") + 1] : undefined;
-  const hidden = commandString !== undefined && args.some((word) => word.value === "-c" || word.value === "--command") && !commandString.expands && mentionsBd(commandString.value) && runsBd(commandString.value, true);
-  if (!hidden && !args.some((word, at) => bareBdOperand(word) || launcher && bdPathOperand(word) && onlyLauncherOptionsBefore(name, args, at))) {
+  const commandString = name === "flock" ? flockCommandString(args) : undefined;
+  const hidden = commandString !== undefined && !commandString.expands && mentionsBd(commandString.value) && runsBd(commandString.value, true);
+  if (!hidden && !args.some((word, at) => bareBdOperand(word) || launcher && bdWriteAt(args, at))) {
     return;
   }
   return {
