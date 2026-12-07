@@ -1,3 +1,9 @@
+## beads [2.7.0](https://github.com/srobroek/harness-plugins/compare/beads--v2.6.9...beads--v2.7.0) (2026-12-07)
+
+### Features
+
+* **beads:** new ledgers turn on the events journal ([#404](https://github.com/srobroek/harness-plugins/issues/404)) ([7e61eaa](https://github.com/srobroek/harness-plugins/commit/7e61eaaf51b194af218996ee50554788853c22f0))
+
 ## beads [2.6.9](https://github.com/srobroek/harness-plugins/compare/beads--v2.6.8...beads--v2.6.9) (2026-12-06)
 
 ### Bug Fixes
