@@ -1,3 +1,9 @@
+## speckit-beads [3.3.1](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v3.3.0...speckit-beads--v3.3.1) (2026-12-07)
+
+### Bug Fixes
+
+* **beads:** hold the write lock to the honest-mistake standard ([6566592](https://github.com/srobroek/harness-plugins/commit/6566592308e1ff2f1b73074b20a163d16bb99ea6))
+
 ## speckit-beads [3.3.0](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v3.2.7...speckit-beads--v3.3.0) (2026-12-06)
 
 ### Features
