@@ -1,15 +1,53 @@
 """Behaviour tests for the journey-campaign workflow, driven by a stub ctx."""
 
+import ast
 import asyncio
+import builtins
+import glob
 import os
+import random
+import symtable
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-SRC = os.path.join(ROOT, "plugins", "journeys", "common", "workflows", "journey-campaign.pi.py")
+SRC = os.environ.get("JOURNEY_CAMPAIGN_SRC") or os.path.join(
+    ROOT, "plugins", "journeys", "common", "workflows", "journey-campaign.pi.py")
+SHIPPED = sorted(glob.glob(os.path.join(ROOT, "plugins", "journeys", "*", "workflows", "journey-campaign*.py")))
+
+# Kiro Crew's workflow sandbox exposes only these builtins (kiro_crew/workflows/validate.py,
+# SAFE_BUILTINS and SAFE_EXCEPTIONS, 0.14.2.6); any other builtin raises NameError at run time.
+SANDBOX_BUILTINS = frozenset(
+    "abs all any bool dict enumerate filter float frozenset int isinstance issubclass len list "
+    "map max min range repr reversed round set sorted str sum tuple zip "
+    "Exception BaseException ValueError TypeError KeyError IndexError RuntimeError StopIteration "
+    "StopAsyncIteration ArithmeticError ZeroDivisionError AttributeError LookupError "
+    "AssertionError NotImplementedError OverflowError RecursionError TimeoutError".split()
+)
+
+
+def free_builtins(path):
+    """Builtin names a script uses that it does not define itself."""
+    with open(path, encoding="utf-8") as fh:
+        source = fh.read()
+    tree = ast.parse(source)
+    defined = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    defined |= {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    used = set()
+
+    def scan(table):
+        for sym in table.get_symbols():
+            if sym.is_global() or (table.get_type() == "module" and sym.is_referenced()):
+                used.add(sym.get_name())
+        for child in table.get_children():
+            scan(child)
+
+    scan(symtable.symtable(source, path, "exec"))
+    return {n for n in used - defined if hasattr(builtins, n)}
 
 
 def load():
-    ns = {}
+    # Run with only the sandbox's builtins, as Crew does, so a stray builtin fails here too.
+    ns: dict = {"__builtins__": {n: getattr(builtins, n) for n in SANDBOX_BUILTINS | {"__build_class__"}}}
     with open(SRC, encoding="utf-8") as fh:
         exec(compile(fh.read(), SRC, "exec"), ns)
     return ns["workflow"]
@@ -67,6 +105,16 @@ def dedupe(*regs):
     return {"regressions": list(regs), "product_questions": [], "environment_spike": False}
 
 
+def once(*regs):
+    """Dedupe that returns regs on its first call and nothing after, as a fix that held would."""
+    calls = []
+
+    def dd(_label, _prompt):
+        calls.append(1)
+        return dedupe(*regs) if len(calls) == 1 else dedupe()
+    return dd
+
+
 def run(ctx):
     return asyncio.run(load()(ctx))
 
@@ -111,7 +159,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
 
     def test_land_prompt_names_the_branch_and_review_path(self):
         ctx = Ctx(args(), {
-            "validate": FAILED, "dedupe": dedupe(R1),
+            "validate": FAILED, "dedupe": once(R1),
             "fix": FIXED,
             "land": LANDED,
             "revalidate": PASSED, "report": {},
@@ -343,6 +391,92 @@ class JourneyCampaignWorkflow(unittest.TestCase):
         del a["max_iter"]
         ctx = Ctx(a, {"validate": PASSED, "dedupe": dedupe(), "report": {}})
         self.assertEqual(run(ctx)["iterations"], 0)
+
+    # Invariant 5: the workflow uses only names Crew's sandbox provides.
+
+    def test_shipped_copies_use_only_sandbox_builtins(self):
+        self.assertEqual(len(SHIPPED), 2)
+        for path in SHIPPED:
+            self.assertEqual(free_builtins(path) - SANDBOX_BUILTINS, set(), path)
+
+    def test_unpinned_build_is_taken_from_the_validators_under_sandbox_builtins(self):
+        ctx = Ctx(args(), {"validate": FAILED, "dedupe": once(R1), "fix": FIXED, "land": LANDED,
+                           "revalidate": PASSED, "report": {}})
+        out = run(ctx)
+        self.assertIsNone(out["hard_stop"])
+        self.assertEqual([f["id"] for f in out["findings"]["fixed"]], ["R1"])
+
+    # Invariant 6: a defect's state follows the latest build that observed it.
+
+    def test_fixed_defect_seen_again_on_a_newer_build_is_reopened(self):
+        b, c1, c2 = "b" * 40, "c" * 40, "d" * 40
+        r2 = {"id": "R2", "affected": [{"journey": "j1", "steps": ["s2"]}]}
+        dds = iter([dedupe(R1), dedupe(r2), dedupe(R1)])
+        lands = iter([{**LANDED, "commit": c1}, {**LANDED, "landed": ["R2"], "commit": c2}])
+        reval = {
+            "revalidate:1": {"state": "fail", "commit": c1, "findings": [{"id": "y"}],
+                             "steps": [{"id": "s1", "state": "pass"}, {"id": "s2", "state": "fail"}]},
+            "revalidate:2": {"state": "fail", "commit": c2, "findings": [{"id": "z"}],
+                             "steps": [{"id": "s1", "state": "fail"}, {"id": "s2", "state": "pass"}]},
+        }
+        ctx = Ctx(args(), {
+            "validate": {**FAILED, "commit": b}, "dedupe": lambda *_: next(dds), "fix": FIXED,
+            "land": lambda *_: next(lands), "revalidate": lambda label, _p: reval[label.rsplit(":", 1)[0]],
+            "report": {},
+        })
+        out = run(ctx)
+        self.assertEqual([f["id"] for f in out["findings"]["fixed"]], ["R2"])
+        self.assertIn("R1", out["findings"]["open"])
+        self.assertEqual(out["findings"]["reopened"], [{"id": "R1", "fixed_on": c1, "seen_on": c2}])
+        self.assertEqual(sum(1 for label, _ in ctx.calls if label == "fix:R1"), 1)
+        report = next(p for label, p in ctx.calls if label == "report")
+        self.assertIn("reopened", report)
+
+    def test_random_build_sequences_keep_state_on_the_latest_sighting(self):
+        # Property: an id reported fixed was not returned by any dedupe after the round that credited it;
+        # every id a dedupe returned after its credit is open and listed as reopened. Also runs every
+        # path under sandbox builtins.
+        pool = ["R1", "R2", "R3", "R4"]
+        for seed in range(300):
+            rng = random.Random(seed)
+            sightings = []
+            land_round = {}
+
+            def reg(i):
+                return {"id": i, "affected": [{"journey": "j1", "steps": [f"s{i}"]}]}
+
+            def dd(_label, _prompt, rng=rng, sightings=sightings):
+                ids = sorted(rng.sample(pool, rng.randint(0, len(pool))))
+                sightings.append(ids)
+                return dedupe(*[reg(i) for i in ids])
+
+            def land(label, prompt, land_round=land_round):
+                k = int(label.split(":")[1])
+                sha = f"{k:040x}"
+                land_round[sha] = k
+                ids = [i for i in pool if f"'id': '{i}'" in prompt]
+                return {"landed": ids, "not_landed": [], "gates": "pass", "commit": sha}
+
+            def reval(label, _prompt, rng=rng):
+                k = int(label.split(":")[1])
+                return {"state": "fail", "commit": f"{k:040x}", "findings": [],
+                        "steps": [{"id": f"s{i}", "state": rng.choice(["pass", "fail"])} for i in pool]}
+
+            ctx = Ctx(args(max_iter=rng.randint(0, 4)), {
+                "validate": {**FAILED, "commit": "e" * 40}, "dedupe": dd, "fix": FIXED,
+                "land": land, "revalidate": reval, "report": {},
+            })
+            out = run(ctx)["findings"]
+            fixed = {f["id"]: land_round[f["commit"]] for f in out["fixed"]}
+            for i, k in fixed.items():
+                # dedupe call n (0-based) runs after iteration n's revalidation.
+                self.assertFalse(any(i in s for s in sightings[k:]), (seed, i, k, sightings))
+            for r in out.get("reopened", []):
+                k = land_round[r["fixed_on"]]
+                self.assertTrue(any(r["id"] in s for s in sightings[k:]), (seed, r))
+                self.assertIn(r["id"], out["open"], seed)
+                self.assertNotIn(r["id"], fixed, seed)
+            self.assertFalse(set(fixed) & set(out["open"]), seed)
 
 
 if __name__ == "__main__":

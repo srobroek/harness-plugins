@@ -233,13 +233,17 @@ async def workflow(ctx):
     build = build_sha
     if not build:
         # Without a pinned build, the current build is the one every validator reports.
-        build = seen.pop() if len(seen) == 1 and _sha(next(iter(seen))) else None
+        # Sandbox builtins only: Crew's workflow sandbox has no next() or iter().
+        only = list(seen)
+        build = only[0] if len(only) == 1 and _sha(only[0]) else None
     results = bind(results, build)
 
     iteration, hard_stop = 0, None
     if not build and seen:
         hard_stop = "no single build: validators ran different or unnamed builds; nothing acted on"
     fixed, parked, product_questions, attempted = [], [], [], []
+    # Fixed defects a later build showed again: {id, fixed_on, seen_on}. They count as open.
+    reopened = []
     # Every deduped regression, recorded before any exit, so an early stop cannot drop one.
     known = []
     land_commit = ""
@@ -271,6 +275,13 @@ async def workflow(ctx):
         for f in dd.get("regressions") or []:
             if f.get("id") and f.get("id") not in known:
                 known.append(f.get("id"))
+        # A defect's state follows the latest build that observed it. dd deduped runs on the current
+        # build only, so a fixed id it returns was seen again after its fix: withdraw the credit. The
+        # no-retry rule (attempted) still holds, so it ends the run open.
+        again_ids = [f.get("id") for f in dd.get("regressions") or [] if f.get("id")]
+        for f in [f for f in fixed if f.get("id") in again_ids]:
+            fixed.remove(f)
+            reopened.append({"id": f.get("id"), "fixed_on": f.get("commit"), "seen_on": build})
         if stop_after_dedupe:
             hard_stop = stop_after_dedupe
             break
@@ -392,6 +403,7 @@ async def workflow(ctx):
             stop_after_dedupe = f"environment: every journey blocked in lane(s) {dead}"
         # Re-triage: only findings from runs on the landed build feed the next dedupe.
         results = on_build
+        build = land_commit
 
     ctx.phase("Report")
     done_ids = [f.get("id") for f in fixed] + [p.get("id") for p in parked]
@@ -399,6 +411,7 @@ async def workflow(ctx):
     rep = await ctx.agent(
         f"Write the single campaign report per the 'Report' section of {skill} to {report_path}. "
         f"Per-journey final state {per_journey}; fixed {fixed}; parked {parked}; still open {open_ids}; "
+        f"reopened after a fix, because a later build showed them again {reopened}; "
         f"product questions needing a decision {product_questions}; iterations used {iteration}; hard stop "
         f"{hard_stop}; every raw validator finding, with its journey and build {raw}; stale findings from "
         f"runs on another build, not acted on {stale}. Account for each raw "
@@ -409,7 +422,8 @@ async def workflow(ctx):
     return {
         "per_journey": per_journey,
         "findings": {
-            "fixed": fixed, "open": open_ids, "parked": parked, "product_questions": product_questions, "raw": raw,
+            "fixed": fixed, "open": open_ids, "parked": parked, "reopened": reopened,
+            "product_questions": product_questions, "raw": raw,
             "stale": stale,
         },
         "iterations": iteration,

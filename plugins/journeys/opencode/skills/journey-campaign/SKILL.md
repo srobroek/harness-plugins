@@ -58,8 +58,10 @@ every validator reports, and a finding on any other build is only recorded),
 branch fixes land on through the repo's reviewed landing path; required
 for `dispatch-coder`) and `models`
 (`{strong, cheap}`). The run asks no one: decide `product-question`
-findings, coverage proposals and promotions from its result. Without the
-tool, or with `fix-direct`, follow the steps below.
+findings, coverage proposals and promotions from its result. A defect's
+state follows the latest build that saw it: a fixed defect that a later
+build shows again is listed in `reopened` and counted open, and it is not
+retried. Without the tool, or with `fix-direct`, follow the steps below.
 
 Launch one `journey-validator` subagent per journey with: journey path,
 journeys-dir path, mode (full or the scoped step set), and the resolved
