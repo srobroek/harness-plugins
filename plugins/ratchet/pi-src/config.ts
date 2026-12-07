@@ -106,6 +106,9 @@ export function validateConfig(raw: unknown): ConfigResult {
   const command = typeof r.command === "string" ? r.command.trim() : ""
   if (command === "") errors.push("command must be a non-empty shell command")
   const goal = typeof r.goal === "string" ? r.goal : ""
+  // A NUL byte cannot be a process argument: the goal becomes the pull request title and the command runs through a shell.
+  if (goal.includes("\0")) errors.push("goal must not contain a NUL byte")
+  if (command.includes("\0")) errors.push("command must not contain a NUL byte")
 
   const cases = r.cases === undefined ? ["default"] : r.cases
   if (!isStringList(cases) || cases.length === 0) errors.push("cases must be a non-empty list of ids")

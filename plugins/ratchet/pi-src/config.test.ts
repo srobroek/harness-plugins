@@ -14,6 +14,14 @@ const errorsOf = (over: Record<string, unknown>): string[] => {
   return r.errors
 }
 
+describe("validateConfig NUL bytes", () => {
+  test("726b.2#13: refuses a NUL byte in the goal or the command, which would throw at spawn", () => {
+    expect(errorsOf({ goal: "make it\0faster" }).join()).toContain("goal")
+    expect(errorsOf({ command: "echo \0" }).join()).toContain("command")
+    expect(validateConfig(raw({ goal: "make it faster" })).ok).toBe(true)
+  })
+})
+
 describe("validateConfig timeout_s", () => {
   test("accepts the largest delay a timer can hold", () => {
     const r = validateConfig(raw({ timeout_s: MAX_TIMEOUT_S }))

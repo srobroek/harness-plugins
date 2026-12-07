@@ -1558,6 +1558,10 @@ function validateConfig(raw) {
   if (command === "")
     errors.push("command must be a non-empty shell command");
   const goal = typeof r.goal === "string" ? r.goal : "";
+  if (goal.includes("\x00"))
+    errors.push("goal must not contain a NUL byte");
+  if (command.includes("\x00"))
+    errors.push("command must not contain a NUL byte");
   const cases = r.cases === undefined ? ["default"] : r.cases;
   if (!isStringList(cases) || cases.length === 0)
     errors.push("cases must be a non-empty list of ids");
