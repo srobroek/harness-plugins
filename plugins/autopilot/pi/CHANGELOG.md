@@ -1,3 +1,9 @@
+## autopilot [2.1.8](https://github.com/srobroek/harness-plugins/compare/autopilot--v2.1.7...autopilot--v2.1.8) (2026-12-07)
+
+### Bug Fixes
+
+* **beads:** hold the write lock to the honest-mistake standard ([6566592](https://github.com/srobroek/harness-plugins/commit/6566592308e1ff2f1b73074b20a163d16bb99ea6))
+
 ## autopilot [2.1.7](https://github.com/srobroek/harness-plugins/compare/autopilot--v2.1.6...autopilot--v2.1.7) (2026-12-06)
 
 ### Bug Fixes
