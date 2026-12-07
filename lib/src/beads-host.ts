@@ -122,6 +122,37 @@ function jsonErrors(output: string): string[] {
   return errors
 }
 
+/**
+ * `bd update --claim` / `bd claim` refusing a bead another actor holds: `... issue already claimed by <holder>`, the
+ * holder running to the end of the line. The text names the bead after `updating`/`claiming` when it names one; with
+ * `--json` each refusal is a `failed[]` entry of `{ id, error }`.
+ */
+const CLAIM_REFUSAL = /issue already claimed by (.+?)\s*$/
+const CLAIM_REFUSAL_ID = /(?:updating|claiming|claim)\s+(?:issue\s+)?(\S+?):/
+
+/** The `(id, holder)` pairs a refused `bd update --claim` or `bd claim` printed; `fallback` names the bead when a line names none. */
+function claimRefusals(output: string, fallback: string[]): Array<[string | undefined, string]> {
+  const found: Array<[string | undefined, string]> = []
+  for (const entry of output.matchAll(/\{[^{}]*?"id"\s*:\s*("(?:[^"\\]|\\.)*")\s*,\s*"error"\s*:\s*("(?:[^"\\]|\\.)*")/g)) {
+    try {
+      const id: unknown = JSON.parse(entry[1] as string)
+      const error: unknown = JSON.parse(entry[2] as string)
+      const holder = typeof error === "string" ? CLAIM_REFUSAL.exec(error)?.[1] : undefined
+      if (typeof id === "string" && holder !== undefined) found.push([id, holder])
+    } catch {
+      // not a JSON string: nothing to decode
+    }
+  }
+  if (found.length > 0) return found
+  for (const line of output.split("\n")) {
+    const holder = CLAIM_REFUSAL.exec(line)?.[1]
+    if (holder === undefined) continue
+    const id = CLAIM_REFUSAL_ID.exec(line)?.[1] ?? (fallback.length === 1 ? fallback[0] : undefined)
+    found.push([id, holder])
+  }
+  return found
+}
+
 const SAFE_WORD = /^[A-Za-z0-9._/][A-Za-z0-9._/:@+=-]*$/
 
 const shellWord = (word: string): string => (SAFE_WORD.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`)
@@ -165,25 +196,38 @@ function refusedCommand(command: string): RefusedCommand | undefined {
   if (program === undefined || program.quoted || program.value !== "bd") return undefined
   at++
   const flags: string[] = []
-  while (at < words.length && words[at]?.value.startsWith("-") === true) {
-    const flag = words[at] as ShellWord
+  /** Read the global flag at `words[from]`: how many words it takes, or `undefined` when the command cannot be copied. */
+  const readFlag = (from: number, skipUnknownValue: boolean): number | undefined => {
+    const flag = words[from] as ShellWord
     const [name = ""] = flag.value.split("=", 1)
     const joined = flag.value.includes("=")
-    const value = joined ? undefined : words[at + 1]
+    const value = joined ? undefined : words[from + 1]
     if (name === "--actor" || (name.startsWith("--dolt-") && name !== "--dolt-auto-commit")) return undefined
     if (LEDGER_FLAGS.has(name)) {
       if (flag.expands || (joined ? false : value === undefined || value.expands)) return undefined
       flags.push(joined ? `${name}=${shellWord(flag.value.slice(name.length + 1))}` : `${name} ${shellWord((value as ShellWord).value)}`)
     } else if (name === "--global") flags.push(name)
-    at += GLOBAL_VALUE_FLAGS.has(name) && !joined ? 2 : 1
+    return skipUnknownValue && GLOBAL_VALUE_FLAGS.has(name) && !joined ? 2 : 1
+  }
+  while (at < words.length && words[at]?.value.startsWith("-") === true) {
+    const step = readFlag(at, true)
+    if (step === undefined) return undefined
+    at += step
   }
   const verb = words[at]
   if (verb === undefined || verb.quoted) return undefined
+  // The global flags are also valid after the verb: they choose the ledger and the actor all the same.
+  for (let i = at + 1; i < words.length; i++) {
+    if (words[i]?.value.startsWith("-") !== true) continue
+    const step = readFlag(i, true)
+    if (step === undefined) return undefined
+    i += step - 1
+  }
   return { verb: verb.value, words: words.slice(at + 1).map((word) => word.value), ledger: { env, flags } }
 }
 
 /**
- * What to show the agent when `bd close` or `bd heartbeat` refused a bead held by this session's own
+ * What to show the agent when `bd close`, `bd heartbeat`, `bd update --claim` or `bd claim` refused a bead held by this session's own
  * legacy actor (`legacyActor(actor, host)`): the guarded command that moves the claim, and what to do
  * with it. It needs all of:
  * - `failed`: the command exited with an error;
@@ -206,16 +250,22 @@ export function legacyReassignHint(input: {
   const legacy = legacyActor(actor, input.host ?? actorHost())
   if (legacy === undefined) return undefined
   const refused = refusedCommand(command)
-  if (refused === undefined || (refused.verb !== "close" && refused.verb !== "heartbeat")) return undefined
+  if (refused === undefined) return undefined
+  const claims = refused.verb === "claim" || (refused.verb === "update" && refused.words.includes("--claim"))
+  if (refused.verb !== "close" && refused.verb !== "heartbeat" && !claims) return undefined
   const ids = new Set<string>()
-  const named = (id: string | undefined): id is string => id !== undefined && refused.words.includes(id)
+  const isNamed = (id: string | undefined): id is string => id !== undefined && refused.words.includes(id)
   if (refused.verb === "close")
     for (const [, id, holder, caller] of output.matchAll(CLOSE_REFUSAL)) {
-      if (named(id) && holder === legacy && caller === actor) ids.add(id)
+      if (isNamed(id) && holder === legacy && caller === actor) ids.add(id)
     }
-  else
+  else if (claims) {
+    const named = refused.words.filter((word) => !word.startsWith("-"))
+    for (const [id, holder] of claimRefusals(output, named.slice(0, 1)))
+      if (id !== undefined && refused.words.includes(id) && holder === legacy) ids.add(id)
+  } else
     for (const text of [...jsonErrors(output), output])
-      for (const [, id, holder] of text.matchAll(HEARTBEAT_REFUSAL)) if (named(id) && holder === legacy) ids.add(id)
+      for (const [, id, holder] of text.matchAll(HEARTBEAT_REFUSAL)) if (isNamed(id) && holder === legacy) ids.add(id)
   if (ids.size === 0) return undefined
   const bd = [...refused.ledger.env, "bd", ...refused.ledger.flags].join(" ")
   const commands = [...ids].map(

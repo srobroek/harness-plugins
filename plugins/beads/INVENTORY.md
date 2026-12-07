@@ -9,7 +9,7 @@ Beads issue tracking: bd prime session context, shell gates on bd, git and gh co
 | agents | ledger-auditor, ledger-auditor-fast, ledger-auditor-high | ledger-auditor, ledger-auditor-fast, ledger-auditor-high | ledger-auditor |
 | commands | - | beads-overview | beads-overview |
 | rules | - | - | - |
-| hooks | - | PreToolUse, SessionStart | - |
+| hooks | - | PostToolUseFailure, PreToolUse, SessionStart | - |
 | tools | - | - | - |
 | extensions | index | - | bd-embedded-write-runner, beads |
 | mcp | - | - | - |
