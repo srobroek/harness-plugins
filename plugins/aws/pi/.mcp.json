@@ -3,6 +3,7 @@
   "mcpServers": {
     "aws-mcp": {
       "command": "uvx",
+      "harnesses": ["opencode", "claude", "omp"],
       "args": [
         "mcp-proxy-for-aws-cli@2.0.0",
         "https://aws-mcp.us-east-1.api.aws/mcp",
@@ -12,6 +13,7 @@
     },
     "aws-pricing": {
       "command": "uvx",
+      "harnesses": ["opencode", "claude", "omp"],
       "args": [
         "--with",
         "botocore[crt]",

@@ -245,7 +245,8 @@ export function mcpCopies(dir: string, harnesses: readonly string[]): Output[] {
   const source = path.join(dir, "common", ".mcp.json")
   if (!existsSync(source)) return []
   const contents = readFileSync(source, "utf8")
-  return harnesses.map((harness) => ({ file: path.join(dir, harness, ".mcp.json"), contents }))
+  // harness-kit writes claude/.mcp.json itself, without authoring fields such as `harnesses`.
+  return harnesses.filter((harness) => harness !== "claude").map((harness) => ({ file: path.join(dir, harness, ".mcp.json"), contents }))
 }
 
 const AGENT_SOURCES = "agents.src"

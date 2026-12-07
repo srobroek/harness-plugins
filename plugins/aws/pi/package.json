@@ -15,7 +15,6 @@
     "CHANGELOG.md",
     "LICENSE",
     "README.md",
-    "mcp-servers.ts",
     "skills"
   ],
   "publishConfig": {
@@ -23,9 +22,6 @@
     "provenance": true
   },
   "pi": {
-    "extensions": [
-      "./mcp-servers.ts"
-    ],
     "skills": [
       "./skills"
     ]
