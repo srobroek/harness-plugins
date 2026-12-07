@@ -32,11 +32,14 @@ upgrade commands, and `dep_apply`. OpenCode installs an evaluation hook for this
 agent. It denies wrapped installers such as `sudo npm i`, commands inside
 `bash -c` or substitutions, and manifest paths in any letter case.
 
-The Pi extension registers a `tool_call` gate. pi-subagents prefixes native child
-system prompts with `<active_agent name="whats-new"/>` and names child sessions from
-the agent. The gate checks that prompt marker and, when Pi identifies a child by its
-`parentSession` header, its session name. This limits the gate to the whats-new
-researcher without disabling writes in parent sessions or other agents.
+The Pi extension registers a `tool_call` gate keyed on the skill. It turns on for the
+rest of the session once the session loads the `whats-new` skill (a `read` of its
+`SKILL.md`, or `/skill:whats-new`), or when `WHATS_NEW_READONLY=1` is set. So the skill
+runs report-only in place in any Pi session, a Kiro Crew-run one included, and a Crew
+`spawn_run(backend="pi")` child that loads the skill is gated too. A pi-subagents
+`whats-new` child still turns it on through its `<active_agent name="whats-new"/>`
+prompt marker or, with a `parentSession` header, its session name. Sessions that never
+load the skill keep their writes.
 
 Pi foreground children do not load ambient parent extensions. The shipped `whats-new`
 agent loads this package's extension and `pi-web-access` through

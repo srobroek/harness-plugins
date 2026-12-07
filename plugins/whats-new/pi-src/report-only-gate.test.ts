@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { blocksWhatsNewToolCall, isWhatsNewWorkflow, REPORT_ONLY_REASON, reportOnlyBlockReason } from "./report-only-gate.js"
+import registerReportOnlyGate, { blocksWhatsNewToolCall, isWhatsNewWorkflow, loadsWhatsNewSkill, REPORT_ONLY_REASON, readonlyByEnv, reportOnlyBlockReason, runsWhatsNewSkillCommand } from "./report-only-gate.js"
 
 const activePrompt = '<active_agent name="whats-new"/>\nReport only.'
 
@@ -25,5 +25,62 @@ describe("report-only pi gate", () => {
 
   test("returns a clear denial reason for blocked calls", () => {
     expect(reportOnlyBlockReason({ toolName: "write", input: { path: "package.json" } })).toBe(REPORT_ONLY_REASON)
+  })
+})
+
+describe("skill-keyed gate", () => {
+  type Handler = (event: unknown, ctx: unknown) => unknown
+  const mount = () => {
+    const handlers = new Map<string, Handler>()
+    registerReportOnlyGate({
+      on(event: string, handler: Handler) { handlers.set(event, handler) },
+      getSessionName() { return "pi session" },
+    } as never)
+    const parentCtx = { getSystemPrompt: () => "ordinary prompt", sessionManager: { getHeader: () => ({}) } }
+    const call = (toolName: string, input: unknown) => handlers.get("tool_call")?.({ toolName, input }, parentCtx)
+    return { handlers, call }
+  }
+  const manifestWrite = { path: "/repo/package.json" }
+
+  test("a parent session without the skill keeps manifest writes", () => {
+    const { call } = mount()
+    expect(call("write", manifestWrite)).toBeUndefined()
+  })
+
+  test("reading the skill's SKILL.md turns the gate on for the session", () => {
+    const { call } = mount()
+    expect(call("read", { path: "/home/u/.pi/agent/npm/node_modules/@srobroek/pi-whats-new/skills/whats-new/SKILL.md" })).toBeUndefined()
+    expect(call("write", manifestWrite)).toMatchObject({ block: true, reason: REPORT_ONLY_REASON })
+    expect(call("bash", { command: "npm install left-pad" })).toMatchObject({ block: true })
+    expect(call("write", { path: "/repo/notes.md" })).toBeUndefined()
+  })
+
+  test("/skill:whats-new turns the gate on, and a new session resets it", () => {
+    const { handlers, call } = mount()
+    expect(handlers.get("input")?.({ text: "/skill:whats-new react 18 to 19" }, {})).toEqual({ action: "continue" })
+    expect(call("edit", manifestWrite)).toMatchObject({ block: true })
+    handlers.get("session_start")?.({ reason: "new" }, {})
+    expect(call("edit", manifestWrite)).toBeUndefined()
+  })
+
+  test("WHATS_NEW_READONLY=1 turns the gate on", () => {
+    const { call } = mount()
+    process.env.WHATS_NEW_READONLY = "1"
+    try {
+      expect(call("write", manifestWrite)).toMatchObject({ block: true })
+    } finally {
+      delete process.env.WHATS_NEW_READONLY
+    }
+  })
+
+  test("skill detection helpers", () => {
+    expect(loadsWhatsNewSkill({ toolName: "read", input: { path: "skills/whats-new/SKILL.md" } })).toBe(true)
+    expect(loadsWhatsNewSkill({ toolName: "read", input: { path: "skills/whats-new-extra/SKILL.md" } })).toBe(false)
+    expect(loadsWhatsNewSkill({ toolName: "read", input: { path: "skills/whats-new/references/recipes.md" } })).toBe(false)
+    expect(loadsWhatsNewSkill({ toolName: "write", input: { path: "skills/whats-new/SKILL.md" } })).toBe(false)
+    expect(runsWhatsNewSkillCommand("/skill:whats-new")).toBe(true)
+    expect(runsWhatsNewSkillCommand("/skill:whats-newer")).toBe(false)
+    expect(readonlyByEnv({ WHATS_NEW_READONLY: "1" })).toBe(true)
+    expect(readonlyByEnv({})).toBe(false)
   })
 })

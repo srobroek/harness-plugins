@@ -544,6 +544,19 @@ var REPORT_ONLY_REASON = "blocked by whats-new (report-only): this agent reports
 function isWhatsNewWorkflow(systemPrompt, sessionName, isChild) {
   return isPiChildAgent("whats-new", systemPrompt, sessionName, isChild);
 }
+function loadsWhatsNewSkill(event) {
+  if (event.toolName !== "read")
+    return false;
+  const input = event.input && typeof event.input === "object" ? event.input : {};
+  const target = [input.path, input.file_path].find((value) => typeof value === "string");
+  return target !== undefined && /(^|[\\/])whats-new[\\/]SKILL\.md$/.test(target.trim());
+}
+function runsWhatsNewSkillCommand(text) {
+  return /^\/skill:whats-new(\s|$)/.test(text.trimStart());
+}
+function readonlyByEnv(env = process.env) {
+  return env.WHATS_NEW_READONLY === "1";
+}
 function reportOnlyBlockReason(event) {
   const input = event.input && typeof event.input === "object" ? event.input : {};
   const target = [input.path, input.file_path].find((value) => typeof value === "string");
@@ -561,11 +574,24 @@ function blocksWhatsNewToolCall(event, systemPrompt, sessionName, isChild) {
   return isWhatsNewWorkflow(systemPrompt, sessionName, isChild) && reportOnlyBlockReason(event) !== undefined;
 }
 function registerReportOnlyGate(pi) {
+  let skillLoaded = false;
+  pi.on("session_start", () => {
+    skillLoaded = false;
+  });
+  pi.on("input", (event) => {
+    if (runsWhatsNewSkillCommand(event.text))
+      skillLoaded = true;
+    return { action: "continue" };
+  });
   pi.on("tool_call", (event, ctx) => {
+    if (loadsWhatsNewSkill(event)) {
+      skillLoaded = true;
+      return;
+    }
     const header = ctx.sessionManager.getHeader();
     const child = typeof header?.parentSession === "string";
     const prompt = ctx.getSystemPrompt() ?? "";
-    if (!isWhatsNewWorkflow(prompt, pi.getSessionName(), child))
+    if (!skillLoaded && !readonlyByEnv() && !isWhatsNewWorkflow(prompt, pi.getSessionName(), child))
       return;
     const reason = reportOnlyBlockReason(event);
     return reason ? { block: true, reason } : undefined;
@@ -1975,7 +2001,10 @@ export {
   blocksWhatsNewToolCall,
   registerWhatsNew as default,
   isWhatsNewWorkflow,
+  loadsWhatsNewSkill,
+  readonlyByEnv,
   reportOnlyBlockReason,
+  runsWhatsNewSkillCommand,
   scanVersionGaps,
   versionGapScanParameters
 };
