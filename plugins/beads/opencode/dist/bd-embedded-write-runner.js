@@ -2398,6 +2398,17 @@ function mentionsBd(source) {
 function bareBdOperand(word) {
   return !word.quoted && !word.expands && !word.value.includes("/") && commandName(word) === "bd";
 }
+function bdPathOperand(word) {
+  return !word.quoted && !word.expands && word.value.includes("/") && commandName(word) === "bd";
+}
+function onlyLauncherOptionsBefore(args, at) {
+  return args.slice(0, at).every((word, index) => {
+    const value = word.value;
+    if (value.startsWith("-") || /^[\d.]+[smhd]?$/u.test(value) || ASSIGNMENT3.test(value))
+      return true;
+    return index > 0 && args[index - 1]?.value.startsWith("-") === true;
+  });
+}
 var ASSIGNMENT3 = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 var DB_VARIABLE = /BEADS_DB|BD_DB/;
 var SKIPS_STORE_INIT = new Set([
@@ -3025,7 +3036,7 @@ function launchOf(shape, command, source, context) {
   const runsScript = head !== undefined && bare(head) && SCRIPT_SHELLS[basename3(head.value)] === true && !args.some((word) => /^-[A-Za-z]*[cs][A-Za-z]*$/u.test(word.value)) && args.some((word) => !word.value.startsWith("-"));
   return runsScript && "part" in problem ? { part: `the script given to \`${head.value}\` may run \`bd\`, and the lock cannot see what a script runs`, fix: SCRIPT_FIX } : problem;
 }
-function mainLaunchOf(shape, command, source) {
+function mainLaunchOf(shape, command, _source) {
   const { head, args } = shape;
   if (head === undefined)
     return;
@@ -3034,9 +3045,9 @@ function mainLaunchOf(shape, command, source) {
   const runner = sourceRunner(shape);
   if (runner !== undefined) {
     const words = [head, ...args, ...command.redirects];
-    const mentioning = words.filter((word) => BD_COMMAND_WORD.test(word.value));
     const flag = args.findIndex((word) => /^-[A-Za-z]*c[A-Za-z]*$/u.test(word.value));
     const string = SHELL_INTERPRETERS[commandName(runner)] === true && flag >= 0 ? args[flag + 1] : undefined;
+    const mentioning = words.filter((word) => word === string ? mentionsBd(word.value) : BD_COMMAND_WORD.test(word.value));
     const readsOnly = string !== undefined && !string.expands && mentioning.every((word) => word === string) && !runsBd(string.value, true);
     if (mentioning.length > 0 && !readsOnly) {
       return {
@@ -3048,8 +3059,10 @@ function mainLaunchOf(shape, command, source) {
   const name = commandName(head);
   if (NAME_ONLY[name] === true || name === "command" && commandLooksUp(args))
     return;
-  if (!args.some(bareBdOperand))
+  const launcher = LAUNCHERS[name] === true;
+  if (!args.some((word, at) => bareBdOperand(word) || launcher && bdPathOperand(word) && onlyLauncherOptionsBefore(args, at))) {
     return;
+  }
   return {
     part: `\`bd\` is launched through \`${head.value}\`, which hides the invocation from the lock`,
     fix: 'Call `bd` directly as its own simple command instead of through a launcher such as `env`, `xargs`, `timeout` or `find -exec`; to act on a list of ids, pass them to one `bd` call or loop with `while read -r id; do bd ... "$id"; done`.'

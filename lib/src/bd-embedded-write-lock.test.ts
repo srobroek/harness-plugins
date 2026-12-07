@@ -1013,6 +1013,8 @@ describe("compound commands", () => {
     ["X=$(bd create 'T' --silent)"],
     ["echo $(bd update bd-1 --claim)"],
     ["timeout 60 bd close bd-1"],
+    ["sh -c '/usr/local/bin/bd close bd-1'"],
+    ["timeout 60 /usr/local/bin/bd close bd-1"],
     ["env bd close bd-1"],
     ["echo bd-1 | xargs bd close"],
   ])("%s is still refused: an unlocked embedded write", async (command) => {

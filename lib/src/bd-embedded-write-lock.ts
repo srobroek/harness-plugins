@@ -614,6 +614,23 @@ function bareBdOperand(word: ShellWord): boolean {
   return !word.quoted && !word.expands && !word.value.includes("/") && commandName(word) === "bd"
 }
 
+/** An unquoted, unexpanded operand that is a path whose last component is `bd`. */
+function bdPathOperand(word: ShellWord): boolean {
+  return !word.quoted && !word.expands && word.value.includes("/") && commandName(word) === "bd"
+}
+
+/**
+ * Whether the words before `at` are only a launcher's own: options, an option's value, a number
+ * (`timeout 60`) or an assignment. A command word before it (`timeout 5 ls /opt/bd`) makes the path its operand.
+ */
+function onlyLauncherOptionsBefore(args: readonly ShellWord[], at: number): boolean {
+  return args.slice(0, at).every((word, index) => {
+    const value = word.value
+    if (value.startsWith("-") || /^[\d.]+[smhd]?$/u.test(value) || ASSIGNMENT.test(value)) return true
+    return index > 0 && args[index - 1]?.value.startsWith("-") === true
+  })
+}
+
 /** A `NAME=` or `NAME+=` assignment, matched on the word's source so the name is unquoted. */
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/
 
@@ -1548,7 +1565,7 @@ function launchOf(shape: OtherShape, command: SimpleCommand, source: string, con
 }
 
 /** The lock's own decision on a non-`bd` command, before any exemption. */
-function mainLaunchOf(shape: OtherShape, command: SimpleCommand, source: string): Problem | undefined {
+function mainLaunchOf(shape: OtherShape, command: SimpleCommand, _source: string): Problem | undefined {
   const { head, args } = shape
   if (head === undefined) return undefined
   // A command word the shell expands (`$TOOL ...`) is not second-guessed: a write spelled that way
@@ -1557,11 +1574,12 @@ function mainLaunchOf(shape: OtherShape, command: SimpleCommand, source: string)
   const runner = sourceRunner(shape)
   if (runner !== undefined) {
     const words = [head, ...args, ...command.redirects]
-    const mentioning = words.filter((word) => BD_COMMAND_WORD.test(word.value))
     // `sh -c 'bd show X'` only reads: the lock serialises writes, so a `-c` string whose `bd` calls
     // are all reads passes. Anything else naming `bd` (a script, `eval`, stdin) is refused.
     const flag = args.findIndex((word) => /^-[A-Za-z]*c[A-Za-z]*$/u.test(word.value))
     const string = SHELL_INTERPRETERS[commandName(runner)] === true && flag >= 0 ? args[flag + 1] : undefined
+    // Inside the `-c` string `/usr/local/bin/bd close X` is a command, so it is read as source (`BD_WORD`).
+    const mentioning = words.filter((word) => (word === string ? mentionsBd(word.value) : BD_COMMAND_WORD.test(word.value)))
     const readsOnly = string !== undefined && !string.expands && mentioning.every((word) => word === string) && !runsBd(string.value, true)
     if (mentioning.length > 0 && !readsOnly) {
       return {
@@ -1575,7 +1593,12 @@ function mainLaunchOf(shape: OtherShape, command: SimpleCommand, source: string)
   // Any unquoted `bd` operand counts, so `flock X bd create` and `taskset 0x1 bd create` fail closed
   // without modelling a wrapper's arity. A quoted word (`git diff -- 'bd'`) merely names it; the
   // foreign-ledger gate reads those through {@link wrapperNamesBd}.
-  if (!args.some(bareBdOperand)) return undefined
+  // A launcher's executable operand may be a path (`timeout 60 /usr/local/bin/bd close X`); for
+  // anything else a path operand only names the binary as a file (`cp ~/bin/bd x`).
+  const launcher = LAUNCHERS[name] === true
+  if (!args.some((word, at) => bareBdOperand(word) || (launcher && bdPathOperand(word) && onlyLauncherOptionsBefore(args, at)))) {
+    return undefined
+  }
   return {
     part: `\`bd\` is launched through \`${head.value}\`, which hides the invocation from the lock`,
     fix: 'Call `bd` directly as its own simple command instead of through a launcher such as `env`, `xargs`, `timeout` or `find -exec`; to act on a list of ids, pass them to one `bd` call or loop with `while read -r id; do bd ... "$id"; done`.',
