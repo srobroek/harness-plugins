@@ -24,7 +24,7 @@
 | debate | 1.3.2 | productivity | global | opencode, claude, omp, pi |
 | delivery | 1.3.1 | development | global | opencode, pi |
 | dep-update | 1.0.1 | development | global | opencode, pi |
-| design | 0.15.0 | development | project | opencode, claude, pi |
+| design | 0.15.1 | development | project | opencode, claude, pi |
 | docs | 0.5.3 | development | global | opencode, omp, pi |
 | eli5 | 0.9.0 | productivity | global | opencode, claude, omp, pi |
 | find-tools | 1.0.2 | development | global | opencode, omp, pi |

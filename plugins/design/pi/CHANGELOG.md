@@ -1,3 +1,9 @@
+## design [0.15.1](https://github.com/srobroek/harness-plugins/compare/design--v0.15.0...design--v0.15.1) (2026-12-07)
+
+### Bug Fixes
+
+* **design:** launch design children with Kiro Crew tools beside pi-subagents ([ede7231](https://github.com/srobroek/harness-plugins/commit/ede7231a69181a59f5fcf31b05ec1e62a75ba716)), closes [#415](https://github.com/srobroek/harness-plugins/issues/415)
+
 ## design [0.15.0](https://github.com/srobroek/harness-plugins/compare/design--v0.14.5...design--v0.15.0) (2026-12-06)
 
 ### Features
