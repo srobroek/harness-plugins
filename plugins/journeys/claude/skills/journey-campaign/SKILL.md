@@ -51,7 +51,9 @@ args are `pkg_root` (the package root, two levels above this file),
 `journeys_dir`, `repo_dir`, `lanes` (`[{profile, exclusive, journeys}]`,
 a journey is a path or `{path, mode}`), `mode`, `fix_loop`, `max_iter`,
 `coder_md` (the coder agent's `.md` file), `commit_convention`,
-`report_path` (`<journeys_dir>/campaigns/<UTC>.md`) and `models`
+`report_path` (`<journeys_dir>/campaigns/<UTC>.md`), `land_branch` (the
+branch fixes land on through the repo's reviewed landing path; required
+for `dispatch-coder`) and `models`
 (`{strong, cheap}`). The run asks no one: decide `product-question`
 findings, coverage proposals and promotions from its result. Without the
 tool, or with `fix-direct`, follow the steps below.

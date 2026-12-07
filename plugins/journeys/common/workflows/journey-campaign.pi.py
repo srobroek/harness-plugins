@@ -61,9 +61,27 @@ LAND = {
         "landed": {"type": "array", "items": {"type": "string"}},
         "not_landed": {"type": "array", "items": {"type": "string"}},
         "gates": {"type": "string"},
+        "commit": {"type": "string"},
     },
     "required": ["landed", "not_landed", "gates"],
 }
+
+
+def _affected(f):
+    # The journeys and steps a deduped regression broke: [(journey, [step ids])].
+    # A regression with no journey or no step ids cannot be re-verified, so it yields [].
+    rows = f.get("affected")
+    if not isinstance(rows, list):
+        rows = [{"journey": f.get("journey"), "steps": f.get("steps")}]
+    out = []
+    for row in rows:
+        if not isinstance(row, dict):
+            return []
+        j, steps = row.get("journey"), row.get("steps")
+        if not j or not isinstance(steps, list) or not steps:
+            return []
+        out.append((str(j), [str(s) for s in steps]))
+    return out
 
 
 def _journey_entry(entry, default_mode):
@@ -88,6 +106,7 @@ async def workflow(ctx):
     default_mode = str(a.get("mode") or "full")
     coder_md = str(a.get("coder_md") or "")
     report_path = str(a.get("report_path") or "")
+    land_branch = str(a.get("land_branch") or "")
 
     missing = [k for k in ("pkg_root", "journeys_dir", "repo_dir", "lanes", "report_path") if not a.get(k)]
     if missing:
@@ -98,6 +117,8 @@ async def workflow(ctx):
         return {"error": f"unknown fix_loop {fix_loop}"}
     if fix_loop == "dispatch-coder" and not coder_md:
         return {"error": "dispatch-coder needs args.coder_md, the coder agent's .md path"}
+    if fix_loop == "dispatch-coder" and not land_branch:
+        return {"error": "dispatch-coder needs args.land_branch, the branch fixes land on"}
 
     skill = f"{root}/skills/journey-campaign/SKILL.md"
     convention = a.get("commit_convention") or "journey-verify's convention"
@@ -168,6 +189,9 @@ async def workflow(ctx):
 
     iteration, hard_stop = 0, None
     fixed, parked, product_questions, attempted = [], [], [], []
+    # Every deduped regression, recorded before any exit, so an early stop cannot drop one.
+    known = []
+    land_commit = ""
     if dead:
         hard_stop = f"environment: every journey blocked in lane(s) {dead}"
 
@@ -178,8 +202,9 @@ async def workflow(ctx):
             f"Journeys dir {jd}. Dedupe these findings across journeys: one product defect in several journeys is "
             "one finding. Append them to TRACKER.md in one pass, reference each from every affected run file, "
             f"reindex once with journeys_index, commit the journeys dir once per {convention}. Return every unique "
-            "suspected-regression as {id, journey, steps, expected, observed, evidence, repro}, the ids of "
-            "product-question findings, and environment_spike true when environment findings dominate. "
+            "suspected-regression as {id, affected: [{journey, steps}], expected, observed, evidence, repro}, "
+            "where affected lists every journey the defect broke with the ids of its failed steps; the ids of "
+            "product-question findings; and environment_spike true when environment findings dominate. "
             f"Validator results: {results}",
             label=f"dedupe:{iteration}", model=m.get("strong"), cwd=repo, schema=DEDUPE,
         )
@@ -189,10 +214,21 @@ async def workflow(ctx):
         for q in dd.get("product_questions") or []:
             if q not in product_questions:
                 product_questions.append(q)
+        for f in dd.get("regressions") or []:
+            if f.get("id") and f.get("id") not in known:
+                known.append(f.get("id"))
         if dd.get("environment_spike"):
             hard_stop = "environment: environment findings spiked"
             break
-        todo = [f for f in (dd.get("regressions") or []) if f.get("id") and f.get("id") not in attempted]
+        todo = []
+        for f in dd.get("regressions") or []:
+            if not f.get("id") or f.get("id") in attempted:
+                continue
+            if fix_loop != "report-only" and not _affected(f):
+                attempted.append(f.get("id"))
+                parked.append({"id": f.get("id"), "why": "no affected journey steps recorded; cannot re-verify"})
+                continue
+            todo.append(f)
         if fix_loop == "report-only" or not todo:
             break
         if iteration >= max_iter:
@@ -229,13 +265,24 @@ async def workflow(ctx):
 
         ctx.phase("Land")
         land = await ctx.agent(
-            f"Coordinator for {repo}: merge these fix branches one at a time into the branch checked out in "
-            "the repo, in the order given; skip a branch that conflicts. Run the repo's gates once after the "
-            "last merge and revert any merge that broke them. Return the landed and not-landed finding ids. "
+            f"Coordinator for {repo}: land these fix branches on {land_branch} through the repo's own reviewed "
+            "landing path (its AGENTS.md, CONTRIBUTING and branch protection). Work in an isolated git worktree "
+            f"of {land_branch}, never the canonical checkout or whatever branch it has checked out. Integrate the "
+            "branches one at a time in the order given and skip a branch that conflicts. Where the repo requires "
+            "a review before a change reaches that branch, open the review and report the fix not landed; never "
+            "bypass a review or branch protection. Run the repo's gates once on the combined result and revert "
+            "any branch that broke them; return gates 'pass' only when they pass on the final commit, and that "
+            "commit. Return the landed and not-landed finding ids. "
             f"Fixes: {[{'id': r.get('id'), 'fix': r.get('fix')} for r in ready]}",
             label=f"land:{iteration}", model=m.get("strong"), cwd=repo, schema=LAND,
         )
         landed_ids = (land or {}).get("landed") or []
+        if (land or {}).get("gates") != "pass":
+            for r in ready:
+                parked.append({"id": r.get("id"), "why": "post-land gates did not pass"})
+            hard_stop = f"post-land gates did not pass on {land_branch}"
+            break
+        land_commit = str(land.get("commit") or land_branch)
         landed = [r for r in ready if r.get("id") in landed_ids]
         for r in ready:
             if r.get("id") not in landed_ids:
@@ -248,14 +295,16 @@ async def workflow(ctx):
         # One validator per journey, scoped to the union of the failed steps of its landed fixes.
         steps_of = {}
         for r in landed:
-            j = str(r.get("journey"))
-            steps_of.setdefault(j, [])
-            for s in r.get("steps") or []:
-                if s not in steps_of[j]:
-                    steps_of[j].append(s)
+            for j, steps in _affected(r):
+                steps_of.setdefault(j, [])
+                for s in steps:
+                    if s not in steps_of[j]:
+                        steps_of[j].append(s)
         groups = {}
         for j, steps in steps_of.items():
-            groups.setdefault(profile_of.get(j, "default"), []).append((j, f"changed-only({steps})"))
+            groups.setdefault(profile_of.get(j, "default"), []).append(
+                (j, f"changed-only({steps}) against {land_commit}")
+            )
         again, dead = await run_lanes(groups, f"revalidate:{iteration}")
         note(again)
         state_of = {}
@@ -263,11 +312,11 @@ async def workflow(ctx):
             for s in r.get("steps") or []:
                 state_of[(str(r.get("journey")), str(s.get("id")))] = s.get("state")
         for r in landed:
-            j = str(r.get("journey"))
-            if all(state_of.get((j, str(s))) == "pass" for s in (r.get("steps") or [])):
+            pairs = [(j, s) for j, steps in _affected(r) for s in steps]
+            if pairs and all(state_of.get(p) == "pass" for p in pairs):
                 fixed.append({"id": r.get("id"), "fix": r.get("fix")})
             else:
-                parked.append({"id": r.get("id"), "why": "failed again after a fix"})
+                parked.append({"id": r.get("id"), "why": "no passing evidence for every affected step after the fix"})
         if dead:
             hard_stop = f"environment: every journey blocked in lane(s) {dead}"
             break
@@ -275,7 +324,8 @@ async def workflow(ctx):
         results = again
 
     ctx.phase("Report")
-    open_ids = [i for i in attempted if i not in [f.get("id") for f in fixed] and i not in [p.get("id") for p in parked]]
+    done_ids = [f.get("id") for f in fixed] + [p.get("id") for p in parked]
+    open_ids = [i for i in known if i not in done_ids]
     rep = await ctx.agent(
         f"Write the single campaign report per the 'Report' section of {skill} to {report_path}. "
         f"Per-journey final state {per_journey}; fixed {fixed}; parked {parked}; still open {open_ids}; "
