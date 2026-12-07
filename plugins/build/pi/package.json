@@ -1,6 +1,6 @@
 {
   "name": "@srobroek/pi-external-repo-worker",
-  "version": "0.13.4",
+  "version": "0.13.5",
   "description": "External-repository worker subagent: clone, follow the target's conventions, edit, verify, and publish only when delegated.",
   "keywords": [
     "pi-package"
