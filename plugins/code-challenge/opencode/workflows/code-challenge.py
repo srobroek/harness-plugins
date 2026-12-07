@@ -131,6 +131,57 @@ WRITE_SCHEMA = {
 REFUTE_BATCH = 10
 
 
+def is_number(text):
+    # str.isdigit also accepts non-ASCII digits such as "²", which the schema's [0-9] does not.
+    return text != "" and all(c in "0123456789" for c in text)
+
+
+def is_finding_id(value):
+    # findings.json and decisions.schema.json require ^F[0-9]+$.
+    return isinstance(value, str) and value.startswith("F") and is_number(value[1:])
+
+
+def number_findings(findings):
+    """Give every finding a unique schema-valid id, once, before research, refute and write.
+
+    A valid id seen for the first time is kept; a missing, invalid or repeated id gets the
+    lowest free F<n>. Returns the renumbered findings and one gap per changed id.
+    """
+    taken = set()
+    keep = []
+    for f in findings:
+        fid = f.get("id") if isinstance(f, dict) else None
+        ok = is_finding_id(fid) and fid not in taken
+        keep.append(ok)
+        if ok:
+            taken.add(fid)
+    out = []
+    notes = []
+    n = 1
+    for f, ok in zip(findings, keep):
+        f = f if isinstance(f, dict) else {"claim": str(f)}
+        if ok:
+            out.append(f)
+            continue
+        while f"F{n}" in taken:
+            n += 1
+        new = f"F{n}"
+        taken.add(new)
+        notes.append(f"merge: finding id {f.get('id')!r} missing, invalid or repeated; renumbered {new}")
+        out.append({**f, "id": new})
+    return out, notes
+
+
+def verdict_owner(vid, ids):
+    """The finding id a verdict answers: the exact id, or a split part <id>.<n> with n >= 1."""
+    if vid in ids:
+        return vid
+    head, dot, part = vid.partition(".")
+    if dot and head in ids and is_number(part) and part[0] != "0":
+        return head
+    return None
+
+
 def act_as(root, name):
     return (
         f"Act as the agent defined in {root}/agents/{name}.md. Read that file first and "
@@ -246,7 +297,7 @@ async def workflow(ctx):
         "Merge these code-challenge lens replies into one findings list per "
         f"{ref}schemas.md (findings.json): collapse one root cause into one finding, keep "
         "each finding's lens, locator, impact, blast radius, evidence tier and test "
-        "protection, and give each an id. A finding from a lens with unread references "
+        "protection, and give each a unique id F1, F2, ... . A finding from a lens with unread references "
         f"is marked read_without_reference. {earlier}Replies: {replies}",
         label="merge",
         model=strong,
@@ -259,6 +310,8 @@ async def workflow(ctx):
         findings = [f for r in replies for f in (r.get("findings") or [])]
     else:
         gaps.extend(merged.get("gaps") or [])
+    findings, renumbered = number_findings(findings)
+    gaps.extend(renumbered)
 
     research = []
     verdicts = []
@@ -273,14 +326,17 @@ async def workflow(ctx):
                 f"Follow {ref}library-scoring.md for this finding (depth {depth}): gather facts "
                 "with challenge_lib_facts, score 2 to 4 candidates, apply the gates and keep "
                 f"the 'keep what exists' baseline. Finding: {f}",
-                label=f"research:{f.get('id')}",
+                label=f"research:{f['id']}",
                 model=cheap,
                 cwd=repo,
                 schema=RESEARCH_SCHEMA,
             )
             if not r:
                 raise ValueError("research: no reply")
-            return r
+            # One call per finding: the reply belongs to the finding it was sent, whatever id it names.
+            if r.get("finding_id") != f["id"]:
+                gaps.append(f"research: reply for {f['id']} named {r.get('finding_id')!r}; filed under {f['id']}")
+            return {**r, "finding_id": f["id"]}
 
         research = [r for r in (await ctx.pipeline(lib, research_one) or []) if r]
         if len(research) < len(lib):
@@ -289,21 +345,14 @@ async def workflow(ctx):
         # --- REFUTE: refactor-challenger per batch, another model family ---
         ctx.phase("Refute")
         to_refute = findings if depth == "deep" else [f for f in findings if f.get("impact") != "low"]
-        # Verdicts are matched to finding ids, so every finding sent out needs one.
-        to_refute = [
-            f if f.get("id") else {**f, "id": f"finding-{i + 1}"} for i, f in enumerate(to_refute)
-        ]
         batches = [to_refute[i : i + REFUTE_BATCH] for i in range(0, len(to_refute), REFUTE_BATCH)]
-
-        def covers(vid, fid):
-            # A split finding answers as <id>.1, <id>.2, ...
-            return vid == fid or vid.startswith(fid + ".")
 
         def refute_task(n, batch):
             async def run():
                 pending = list(batch)
                 accepted = []
                 notes = []
+                seen = set()
                 for attempt in range(2):
                     brief = (
                         act_as(root, "refactor-challenger") + READ_ONLY + "\n"
@@ -322,14 +371,18 @@ async def workflow(ctx):
                         cwd=repo,
                         schema=VERDICTS_SCHEMA,
                     )
-                    ids = [str(f["id"]) for f in pending]
+                    ids = set(str(f["id"]) for f in pending)
                     answered = set()
                     for v in (r or {}).get("verdicts") or []:
                         vid = str(v.get("finding_id", ""))
-                        owner = next((fid for fid in ids if covers(vid, fid)), None)
+                        owner = verdict_owner(vid, ids)
                         if owner is None:
                             notes.append(f"refute batch {n}: rejected verdict for unknown id {vid!r}")
                             continue
+                        if vid in seen:
+                            notes.append(f"refute batch {n}: rejected repeated verdict for {vid!r}")
+                            continue
+                        seen.add(vid)
                         accepted.append(v)
                         answered.add(owner)
                     pending = [f for f in pending if str(f["id"]) not in answered]

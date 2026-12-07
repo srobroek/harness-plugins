@@ -1,15 +1,54 @@
 """Behaviour tests for the code-challenge workflow, driven by a stub ctx."""
 
+import ast
 import asyncio
+import builtins
+import glob
 import os
+import symtable
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SRC = os.path.join(ROOT, "plugins", "code-challenge", "common", "workflows", "code-challenge.py")
+SHIPPED = sorted(glob.glob(os.path.join(ROOT, "plugins", "code-challenge", "*", "workflows", "code-challenge.py")))
+
+# Kiro Crew's workflow sandbox exposes only these builtins (kiro_crew/workflows/validate.py,
+# SAFE_BUILTINS and SAFE_EXCEPTIONS, 0.14.2.6); any other builtin raises NameError at run time.
+SANDBOX_BUILTINS = frozenset(
+    "abs all any bool dict enumerate filter float frozenset int isinstance issubclass len list "
+    "map max min range repr reversed round set sorted str sum tuple zip "
+    "Exception BaseException ValueError TypeError KeyError IndexError RuntimeError StopIteration "
+    "StopAsyncIteration ArithmeticError ZeroDivisionError AttributeError LookupError "
+    "AssertionError NotImplementedError OverflowError RecursionError TimeoutError".split()
+)
+
+
+def free_builtins(path):
+    """Builtin names a script uses that it does not define itself."""
+    with open(path, encoding="utf-8") as fh:
+        source = fh.read()
+    defined = {
+        n.id for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+    }
+    defined |= {
+        n.name for n in ast.walk(ast.parse(source)) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    used = set()
+
+    def scan(table):
+        for sym in table.get_symbols():
+            if sym.is_global() or (table.get_type() == "module" and sym.is_referenced()):
+                used.add(sym.get_name())
+        for child in table.get_children():
+            scan(child)
+
+    scan(symtable.symtable(source, path, "exec"))
+    return {n for n in used - defined if hasattr(builtins, n)}
 
 
 def load():
-    ns = {}
+    # Run with only the sandbox's builtins, as Crew does, so a stray builtin fails here too.
+    ns = {"__builtins__": {n: getattr(builtins, n) for n in SANDBOX_BUILTINS | {"__build_class__"}}}
     with open(SRC, encoding="utf-8") as fh:
         exec(compile(fh.read(), SRC, "exec"), ns)
     return ns["workflow"]
@@ -119,6 +158,56 @@ class CodeChallengeWorkflow(unittest.TestCase):
         missing = [g for g in out["gaps"] if "no verdict after one retry" in g]
         self.assertEqual(len(missing), 8)
         self.assertTrue(any("unknown id 'X9'" in g for g in out["gaps"]))
+
+    def test_shipped_copies_use_only_sandbox_builtins(self):
+        # Invariant: every shipped copy passes Crew's validator, which allows only sandbox builtins.
+        self.assertEqual(len(SHIPPED), 4)
+        for path in SHIPPED:
+            self.assertEqual(free_builtins(path) - SANDBOX_BUILTINS, set(), path)
+
+    def test_repeated_id_needs_its_own_verdict(self):
+        # Invariant: one verdict answers exactly one finding; findings get unique ids once.
+        dup = [{"id": "F1", "lens": "scope", "impact": "high"} for _ in range(2)]
+        ctx = Ctx(args(), dict(answers({"verdicts": [verdict("F1")]}), merge={"findings": dup}))
+        out = run(ctx)
+        self.assertEqual(out["refuted"], 1)
+        self.assertTrue(any("finding F2 has no verdict" in g for g in out["gaps"]))
+        self.assertTrue(any("renumbered F2" in g for g in out["gaps"]))
+
+    def test_missing_and_invalid_ids_are_numbered_for_every_step(self):
+        # Invariant: research, refute and write all see the same schema-valid ids.
+        found = [
+            {"id": "F2", "lens": "scope", "impact": "high"},
+            {"lens": "scope", "impact": "high"},
+            {"id": "finding-9", "lens": "hand-rolled-library", "impact": "high"},
+        ]
+        a = dict(answers({"verdicts": [verdict("F2"), verdict("F1"), verdict("F3")]}))
+        a.update(merge={"findings": found}, research={"finding_id": "finding-9", "candidates": []})
+        ctx = Ctx(args(), a)
+        out = run(ctx)
+        self.assertEqual(out["refuted"], 3)
+        self.assertFalse([g for g in out["gaps"] if g.startswith("refute")])
+        labels = [label for label, _ in ctx.calls]
+        self.assertIn("research:F3", labels)
+        write = [p for label, p in ctx.calls if label == "write"][0]
+        self.assertIn("'finding_id': 'F3'", write.split("Research:")[1].split("Verdicts:")[0])
+        sent = write.split("Findings:")[1].split("Research:")[0]
+        for fid in ("'F1'", "'F2'", "'F3'"):
+            self.assertIn(fid, sent)
+        self.assertNotIn("finding-", sent)
+
+    def test_unknown_split_and_repeated_verdicts_do_not_count(self):
+        # Invariant: only <id> or <id>.<n>, n >= 1, answers a finding, and each id once.
+        one = [{"id": "F1", "lens": "scope", "impact": "high"}]
+        for bad in ("F1.typo", "F1.", "F1.0", "F1.1.2", "F10"):
+            ctx = Ctx(args(), dict(answers({"verdicts": [verdict(bad)]}), merge={"findings": one}))
+            out = run(ctx)
+            self.assertEqual(out["refuted"], 0, bad)
+            self.assertTrue(any("finding F1 has no verdict" in g for g in out["gaps"]), bad)
+        ctx = Ctx(args(), dict(answers({"verdicts": [verdict("F1"), verdict("F1")]}), merge={"findings": one}))
+        out = run(ctx)
+        self.assertEqual(out["refuted"], 1)
+        self.assertTrue(any("repeated verdict" in g for g in out["gaps"]))
 
     def test_split_verdicts_cover_their_parent(self):
         vs = [verdict(f"F{i}") for i in range(2, 11)] + [verdict("F1.1"), verdict("F1.2")]
