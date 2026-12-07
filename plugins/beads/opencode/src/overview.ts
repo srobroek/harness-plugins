@@ -14,8 +14,7 @@ export const OVERVIEW_DESCRIPTION =
   "Read-only overview of the Beads ledger: needs-you gates, agents at work, blocked beads and feature cards.\n" +
   "Returns compact JSON (at most `limit` entries per list; `more` counts the rest): read it and summarise, never paste it. " +
   "Narrow with scope (current, the default; epics; all; a bead id), type or label before raising limit. " +
-  "format markdown returns the Mermaid map; ask for it only when the user wants the map. " +
-  "Post to the Plannotator Inbox only when the user asked or ran /beads-overview."
+  "format markdown returns the Mermaid map; ask for it only when the user wants the map."
 
 export const OVERVIEW_INPUT = {
   type: "object",
@@ -192,9 +191,6 @@ export const OVERVIEW_POSTING = [
   "- one line for the rest (counts, recently done).",
   "When `more` shows entries were left out, say so and offer a narrower scope, a type or label filter, or `limit: 0`.",
   "When the user asked for the map (`--map`), show the Markdown as it is, with its Mermaid blocks, unchanged.",
-  "If you have the Plannotator Inbox (a `plannotator_inbox` tool or the `plannotator-inbox` MCP server), also send what you showed there with `send_message`:",
-  "- when this conversation came from an Inbox thread, reply into that thread (`reply_to` its latest message id);",
-  '- otherwise post to the thread named "Beads overview · <repo>", with the repo name from the overview\'s `repo` field.',
   "If the tool reports no current epic, show its list of open epics and ask which one to use, or suggest `epics` or `all`.",
 ].join("\n")
 

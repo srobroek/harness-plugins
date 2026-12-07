@@ -108,11 +108,11 @@ describe("runOverview", () => {
 })
 
 describe("overviewCommandPrompt", () => {
-  test("names the tool and the Inbox rule", () => {
+  test("names the tool and posts nowhere but the reply", () => {
     const prompt = overviewCommandPrompt("epics --type task")
     expect(prompt).toContain("`beads_overview`")
     expect(prompt).toContain("Arguments: epics --type task")
-    expect(prompt).toContain("Beads overview · <repo>")
+    expect(prompt).not.toContain("Inbox")
     expect(prompt).toContain("write the user a short summary")
     expect(prompt).toContain("`--map` sets `format: \"markdown\"`")
   })

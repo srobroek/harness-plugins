@@ -465,7 +465,7 @@ A claim's freshness comes from its lease when this machine granted the lease (`b
 
 The script reads `bd --readonly export` and git refs. When in-progress beads have agent branches, it also looks up open PRs. It runs one `gh pr list` call for a GitHub `origin`, or `glab mr list` for GitLab, with a 5-second timeout. When the CLI is missing, fails or times out, the overview leaves out PR numbers and says so in a note. The script writes nothing.
 
-An agent's own call returns the JSON only, for its own orientation. A `/beads-overview` run shows the user a summary, or the Markdown with `--map`. When the session has the Plannotator Inbox, the run also posts what it showed there. The post goes into the Inbox thread the conversation came from, or else into a thread named "Beads overview · <repo>".
+An agent's own call returns the JSON only, for its own orientation. A `/beads-overview` run shows the user a summary, or the Markdown with `--map`.
 
 ## Options
 

@@ -22,8 +22,3 @@ Read the compact JSON and write the user a short summary, at most about 30 lines
 When `more` shows entries were left out, say so and offer a narrower scope, a type or label filter, or `--limit 0`.
 
 When the user passed `--map`, the script prints Markdown instead: show it as it is, with its Mermaid blocks, unchanged.
-
-If you have the Plannotator Inbox (a `plannotator_inbox` tool or the `plannotator-inbox` MCP server), also send what you showed there with `send_message`:
-
-- when this conversation came from an Inbox thread, reply into that thread (`reply_to` its latest message id);
-- otherwise post to the thread named "Beads overview · <repo>", with the repo name from the overview's `repo` field.
