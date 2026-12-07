@@ -11,7 +11,7 @@
 | agent-seance | 1.0.4 | development | global | opencode |
 | architecture | 0.15.3 | development | global | opencode, claude, omp, pi |
 | ast-grep | 1.4.1 | development | global | opencode, claude |
-| authoring | 1.0.1 | development | global | claude, pi |
+| authoring | 1.0.2 | development | global | claude, pi |
 | autopilot | 2.1.8 | development | global | opencode, pi |
 | aws | 0.11.1 | development | global | opencode, claude, omp, pi |
 | beads | 2.7.2 | development | project | opencode, claude, pi |
