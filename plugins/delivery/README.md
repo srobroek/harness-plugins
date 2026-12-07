@@ -276,13 +276,19 @@ lane claims, holds and bead ledger can't be read from this session. Run
 `delivery_cleanup` from a session in that repository instead.
 
 Before it removes the worktree, cleanup asks the operating system which processes still use it (a
-detached descendant such as `setsid` or `nohup` outlives its job). A process with its working
-directory in the worktree, or a file open there, refuses the removal (`worktree.busy`). Linux reads
-`/proc` for every thread, within 200,000 entries and 20 seconds; macOS runs `lsof`. A probe that
-cannot answer, or runs past its budget, also defers the removal. Limits: a process of your user that
-is non-dumpable (`ssh-agent` and `gpg-agent` are) cannot be inspected. It is skipped, and the
-result notes its pid, so such a process that uses the worktree is not seen. Processes of another
-user, and processes that only hold a path in memory, are not seen either.
+process started with `setsid` can outlive its job; `nohup` only ignores `SIGHUP` and stays in the job's process
+group). A process with its working directory in the worktree, or a file open there, refuses the removal
+(`worktree.busy`). Linux reads `/proc` for every thread of every process except the cleanup process itself, within 200,000 entries and 20 seconds; macOS runs
+`lsof`, ignoring the cleanup process; `lsof` shows only processes the user may inspect, so another user's
+processes are not seen. A probe that cannot answer, or runs past its budget, also defers the removal. Limits on Linux: the
+scan reads each task's `cwd` and `fd` first and checks the owner only when a read fails unexpectedly, so a
+process of another user that it can read still blocks the removal. A task of your user whose `cwd` or
+`fd` read is denied (`EACCES`, as for non-dumpable `ssh-agent` and `gpg-agent`) is skipped; a readable `cwd`
+outside the worktree does not rule out an open file there. Another task of the same process can still block the
+removal. When the cleanup goes on, the result notes how many processes had a skipped task and no blocking task, with
+at most ten pids, so such a process that uses the worktree may not be seen. A denied
+`task` listing of a process of your user makes the probe unknown, and the removal refuses. Processes that only
+hold a path in memory are not seen. The pi and OMP tool runs the same probe.
 
 A `repo` also narrows the receipt in the session's own repository: it must equal the
 receipt's `repo.nameWithOwner`, whether the receipt is named by `receipt`, `pr`, `branch`
