@@ -60,9 +60,11 @@ and `impeccable` disagree, the overrides win.
    children get the same JSON. With impeccable installed it runs without a prompt; without
    it the tool refuses in a subagent, so record the missing prerequisite and continue
    without detector output. `detect` is a CLI command, not one of the impeccable skill's
-   routes. Then launch `design-critic` and `a11y-auditor` in ONE parallel `subagent` call
-   with `async: true`, briefing each with the route to drive, the changed paths, the
-   viewport widths, the token paths, and that JSON. Their reports come back when both finish.
+   routes. Then launch `design-critic` and `a11y-auditor` together, in one launch (see
+   Launch tools), briefing each with the route to drive, the changed paths, the viewport
+   widths, the token paths, and that JSON. Their reports come back when both finish. Under
+   Kiro Crew, also tell `design-critic` to apply the Crew `design-critique` skill's four
+   categories and NN/g 0-4 severity; `a11y-auditor` still measures.
 7. RECONCILE. Reproduce each finding yourself, fix what reproduces, then re-run only the
    assertion that changed.
 8. GATE ACCEPT. Return the evidence and both verdicts to your caller, asking whether the
@@ -82,6 +84,25 @@ selected.
 
 Answer an external design, library, or platform question yourself with `web_search` and
 `fetch_content`, and cite the source.
+
+## Launch tools
+
+Use the launch tool of the harness you run on. Set a model on every launch; review runs
+on a different model family than the build.
+
+| Need | Kiro Crew (`spawn_run` in your tool list) | Standalone pi |
+| --- | --- | --- |
+| `design-critic` and `a11y-auditor` together | one `spawn_run` with two `tasks`, `model` per task | one parallel pi-subagents launch, `async: true` |
+| a review of many surfaces, with reruns | `workflow_run` of a saved `design-review` workflow | a pi-subagents workflow |
+| `scout` or `worker` | `spawn_run`, `light: true` for recon | a pi-subagents launch |
+| ask your supervisor | `work_report` with `question` | `contact_supervisor` |
+
+Under Kiro Crew the children are not in the `spawn_run` roster: open each brief with
+`Act as the agent defined in <package>/agents/<name>.md`, where `<package>` is this
+package's install directory. They drive the Crew `browser` tool. The phase order above
+follows the Crew `frontend-design-workflow` skill: offer mockups before code, then build,
+evidence and review. A tweak the user points at on a live preview can go through the Crew
+`design-tweak` app.
 
 ## Browser
 
