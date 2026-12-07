@@ -7,7 +7,42 @@ description: User-only unattended-run rules for /autopilot; never load it yourse
 
 The user started `/autopilot` and left. This skill holds the rules for the run.
 Load it only when an `/autopilot` command, a tick or the compaction notice tells
-you to.
+you to, or when the user asks for an autopilot run in a Kiro Crew chat.
+
+## Under Kiro Crew
+
+Kiro Crew opens every turn itself, so the plugin's in-process tick cannot run
+there, and its `subagent` children skip Crew's approval gate. When this session
+has Crew's work tools (`work_ledger_record`, `monitor_start`, `ask_question`),
+run the autopilot as a goal-conductor run instead. Do not call
+`autopilot_status` with `action: "arm"`. Load the `goal-conductor` skill, then:
+
+1. Setup: ask the setup values below in ONE `ask_question` card (up to four
+   questions; put two values in one question where needed), with your
+   recommendation as the first option. After that card, ask nothing else.
+2. Goal: `work_ledger_record` with `action: "goal"`, naming the scope, the
+   budget, the stop condition and the grants. One item per bead or lane
+   (`action: "create"`), its bar a `pr_checks` or `pr_merged` acceptance.
+3. Lanes: bind each item to a worker session (`session_create`, then
+   `action: "bind"` before you seed it), or start a quick lane with
+   `spawn_run` and `isolate: "worktree"`. Set `model` on every launch.
+   Write lanes are capped at the lane count from setup.
+4. Patrol: `monitor_start` with `watch: "work-ledger"` replaces the tick.
+   Each patrol turn applies the decision policy, the permissions and the stop
+   rules below. Six patrol turns without progress stop the run.
+5. Journal: log each decision, blocker and progress unit with
+   `session_ledger_record` (`event`, `event_kind`). Park an item by closing it
+   `abandoned` with the reason in `decision`.
+6. Review: run the reviewer with `spawn_run` on a model of another family, and
+   give it the export from `autopilot_export_review` when that tool works here.
+7. Merge: only with the `merge` grant from setup, through `delivery_land` with
+   `expectHeadSha`, `requireApproval` and `requireGreenChecks`.
+8. Stop: post one final report (what landed, what is parked, links), close
+   the open items, then call `monitor_stop` in a later step.
+
+A tool approval that waits in the dashboard is a blocker: nobody is there to
+press it. Park the item and move on. The rest of this skill applies as written,
+except the parts about the tick and pi-subagents lanes.
 
 ## Setup (the only time you ask)
 
@@ -118,7 +153,8 @@ SHA. The approval is one of these:
 
 When the PR author's account is the only account, do these steps:
 
-1. Review the head with a `code-reviewer` subagent.
+1. Review the head with a code reviewer on another model family: the
+   `code-reviewer` agent on standalone pi, `spawn_run` under Kiro Crew.
 2. Fix what it finds.
 3. Review the new head again.
 4. Post the verdict for the head that it approved:
@@ -153,7 +189,9 @@ tool re-reads the PR to confirm the merge. A deployment (stack create, update or
 
 ## Lanes
 
-- Lanes are pi-subagents children: start each with the `subagent` tool. The
+- On standalone pi, lanes are pi-subagents children: start each with the
+  `subagent` tool. Under Kiro Crew, lanes are work-ledger items (see "Under
+  Kiro Crew"). The
   number of write lanes is the count chosen at setup, with no upper limit.
   Read-only agents take no lane. These agents are read-only:
   - `explore` and `researcher`
