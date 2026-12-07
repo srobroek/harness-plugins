@@ -167,7 +167,7 @@ test("ui-ux-specialist routes its intent questions through the launch table", ()
 // agents/ (so `Act as <package>/agents/<name>.md` resolves) or gets a
 // self-contained brief.
 test("every child the Crew launch tables name ships here or has a self-contained brief", () => {
-  const tables = [
+  const tables: [string, string][] = [
     ["../pi/agents/ui-ux-specialist.md", "## Launch tools"],
     ["../pi/skills/design-guide/SKILL.md", "## Under Kiro Crew"],
   ]
@@ -177,7 +177,7 @@ test("every child the Crew launch tables name ships here or has a self-contained
     const end = text.indexOf("\n## ", start + 1)
     const section = text.slice(start, end === -1 ? undefined : end)
     for (const row of section.split("\n").filter((line) => line.startsWith("| ") && !line.startsWith("| ---"))) {
-      const need = row.split("|")[1]
+      const need = row.split("|")[1] ?? ""
       for (const [, name] of need.matchAll(/`([a-z0-9-]+)`/g)) {
         if (existsSync(new URL(`../pi/agents/${name}.md`, import.meta.url))) continue
         expect(`${name}: ${row}`).toContain("self-contained brief")
