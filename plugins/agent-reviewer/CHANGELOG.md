@@ -1,3 +1,9 @@
+## agent-reviewer [0.21.0](https://github.com/srobroek/harness-plugins/compare/agent-reviewer--v0.20.0...agent-reviewer--v0.21.0) (2026-12-07)
+
+### Features
+
+* **agent-reviewer:** add Sage-style review depth to reviewers ([#419](https://github.com/srobroek/harness-plugins/issues/419)) ([3cf9c81](https://github.com/srobroek/harness-plugins/commit/3cf9c814259752478d205b563af9b08cc9d146e9))
+
 ## agent-reviewer [0.20.0](https://github.com/srobroek/harness-plugins/compare/agent-reviewer--v0.19.7...agent-reviewer--v0.20.0) (2026-12-06)
 
 ### Features
