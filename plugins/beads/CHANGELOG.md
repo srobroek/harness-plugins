@@ -1,3 +1,9 @@
+## beads [2.7.1](https://github.com/srobroek/harness-plugins/compare/beads--v2.7.0...beads--v2.7.1) (2026-12-07)
+
+### Bug Fixes
+
+* **beads:** hold the write lock to the honest-mistake standard ([6566592](https://github.com/srobroek/harness-plugins/commit/6566592308e1ff2f1b73074b20a163d16bb99ea6))
+
 ## beads [2.7.0](https://github.com/srobroek/harness-plugins/compare/beads--v2.6.9...beads--v2.7.0) (2026-12-07)
 
 ### Features
