@@ -125,7 +125,9 @@ mistake it catches:
 
 Dropped as bypass-only: matching `bd` as a path component outside a command position
 (`sh /opt/bd/install.sh`, `cp ~/.local/bin/bd x`, `cd /opt/bd && make`, `taskset -c 0 ls /opt/bd`; a path to
-the binary followed by a write verb behind a launcher or inside `sh -c` is still read as `bd`), refusing an expanded command word
+the binary followed by a write verb behind a launcher or inside `sh -c` is still read as `bd`; a path whose
+basename is `bd` followed by a verb-shaped word is read as `bd` too, so `timeout 5 cp /opt/bd tmpcopy` is refused
+and `timeout 5 cp /opt/bd ./tmpcopy` passes), refusing an expanded command word
 (`$B close x`), detecting quote-split or escaped names (`"b"d`), and refusing reads in
 `$(...)` or `sh -c`. The claim gate (`bd-claim-gate`) was retired in #294, so its
 claim-read race has no code left in this repository.
@@ -147,7 +149,6 @@ substitution, another tool or a subagent; use the safe form, or ask the user for
 | `bd` inside `$(...)`, backticks or `<(...)` | A write the lock cannot see, often an id captured with `bd create --silent`. |
 | `bd` in `sh -c`, `eval` or a here-document fed to a shell | A write in shell source that runs outside the lock. |
 | `bd` after a launcher | A write that `env`, `xargs`, `timeout` or `flock` starts where the lock cannot wrap it. |
-| A command word that expands at run time, such as `$B`, in a command that mentions `bd` | A `bd` call the planner cannot identify. The lock cannot see a call with no `bd` in its text. |
 | A write in a condition, behind `!` or under `time` | A write whose result the condition would misread. |
 
 Two exact shapes pass although a `bd` word appears in them, because the word is a path or a

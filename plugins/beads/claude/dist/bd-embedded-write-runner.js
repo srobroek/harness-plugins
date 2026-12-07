@@ -2153,7 +2153,7 @@ function flockCommandString(args) {
       return operands <= 1 ? args[index + 1] : undefined;
     if (value === "--")
       return;
-    if (!value.startsWith("-") && !/^\d+$/u.test(value) && ++operands > 1)
+    if (!value.startsWith("-") && !/^\d+(?:\.\d+)?$/u.test(value) && ++operands > 1)
       return;
   }
   return;

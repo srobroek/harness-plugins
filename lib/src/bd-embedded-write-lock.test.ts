@@ -1015,6 +1015,8 @@ describe("compound commands", () => {
     // Round 3: `bd` is not immediately followed by a write verb, and `grep -c` is grep's own option.
     ["taskset -c 0 ls /opt/bd"],
     ["flock /tmp/l grep -c 'bd close x' f"],
+    // Round 4: a target that does not look like a bd verb is not read as one.
+    ["timeout 5 cp /opt/bd ./tmpcopy"],
   ])("%s passes: the path is a command's operand, not a launched bd", async (command) => {
     expect((await decide(command))?.kind).not.toBe("block")
   })
@@ -1032,6 +1034,8 @@ describe("compound commands", () => {
     ["flock -w 5 /tmp/l /usr/local/bin/bd close bd-1"],
     ["flock /tmp/l -c 'bd close bd-1'"],
     ["flock /tmp/l -c '/usr/local/bin/bd close bd-1'"],
+    // Round 4: a fractional flock wait is an option value, not an operand.
+    ["flock -w 0.5 /tmp/l -c 'bd close bd-1'"],
     ["timeout -s KILL 5 /usr/local/bin/bd close bd-1"],
     ["xargs -n 1 /usr/local/bin/bd close"],
     // Round 3: no launcher option is skipped, so an option table cannot miss one.

@@ -632,7 +632,7 @@ function bdWriteAt(args: readonly ShellWord[], at: number): boolean {
 /**
  * The `-c` string `flock` runs through a shell: its own `-c` or `--command`, which comes after at most
  * the lock file. A `-c` after the launched command's word belongs to that command (`flock L grep -c X f`).
- * A bare number is not counted, as it is an option's value (`-w 5`) or a lock descriptor.
+ * A bare number, fractional included, is not counted, as it is an option's value (`-w 5`, `-w 0.5`) or a lock descriptor.
  */
 function flockCommandString(args: readonly ShellWord[]): ShellWord | undefined {
   let operands = 0
@@ -640,7 +640,7 @@ function flockCommandString(args: readonly ShellWord[]): ShellWord | undefined {
     const value = args[index]?.value ?? ""
     if (value === "-c" || value === "--command") return operands <= 1 ? args[index + 1] : undefined
     if (value === "--") return undefined
-    if (!value.startsWith("-") && !/^\d+$/u.test(value) && ++operands > 1) return undefined
+    if (!value.startsWith("-") && !/^\d+(?:\.\d+)?$/u.test(value) && ++operands > 1) return undefined
   }
   return undefined
 }
