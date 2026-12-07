@@ -1,3 +1,9 @@
+## delivery [1.3.0](https://github.com/srobroek/harness-plugins/compare/delivery--v1.2.9...delivery--v1.3.0) (2026-12-07)
+
+### Features
+
+* **agent-reviewer:** add Sage-style review depth to reviewers ([#419](https://github.com/srobroek/harness-plugins/issues/419)) ([3cf9c81](https://github.com/srobroek/harness-plugins/commit/3cf9c814259752478d205b563af9b08cc9d146e9))
+
 ## delivery [1.2.9](https://github.com/srobroek/harness-plugins/compare/delivery--v1.2.8...delivery--v1.2.9) (2026-12-07)
 
 ### Bug Fixes
