@@ -596,39 +596,55 @@ function blocksWhatsNewToolCall(event, systemPrompt, sessionName, isChild) {
   return isWhatsNewWorkflow(systemPrompt, sessionName, isChild) && reportOnlyBlockReason(event) !== undefined;
 }
 var ACTIVE_ENTRY = "whats-new-report-only";
+function deliveredBody(isError, content) {
+  return isError !== true && resultText(content).trim() !== "";
+}
 function activeInEntries(entries) {
-  return entries.some((entry) => entry.type === "custom" && entry.customType === ACTIVE_ENTRY);
+  return entries.some((entry) => {
+    if (entry.type !== "custom" || entry.customType !== ACTIVE_ENTRY)
+      return false;
+    const data = entry.data ?? {};
+    if (data.via === "prompt")
+      return true;
+    if (typeof data.toolCallId !== "string")
+      return false;
+    return entries.some((other) => {
+      const message = other.type === "message" ? other.message : undefined;
+      return message?.role === "toolResult" && message.toolCallId === data.toolCallId && deliveredBody(message.isError, message.content);
+    });
+  });
 }
 function registerReportOnlyGate(pi) {
   let skillLoaded = false;
-  const activate = () => {
+  const activate = (data) => {
     if (skillLoaded)
       return;
     skillLoaded = true;
-    pi.appendEntry(ACTIVE_ENTRY, { active: true });
+    pi.appendEntry(ACTIVE_ENTRY, { active: true, ...data });
   };
   pi.on("session_start", (_event, ctx) => {
     skillLoaded = activeInEntries(ctx.sessionManager.getEntries());
   });
   pi.on("input", (event) => {
     if (carriesWhatsNewSkill(event.text))
-      activate();
+      activate({ via: "prompt" });
     return { action: "continue" };
   });
   pi.on("before_agent_start", (event) => {
     const prompt = "prompt" in event ? event.prompt : undefined;
     if (typeof prompt === "string" && carriesWhatsNewSkill(prompt))
-      activate();
+      activate({ via: "prompt" });
     return;
   });
   pi.on("tool_result", (event) => {
-    if (/(^|__)skill_search$/.test(event.toolName) && carriesWhatsNewSkill(resultText(event.content)))
-      activate();
+    if (!deliveredBody(event.isError, event.content))
+      return;
+    const loads = loadsWhatsNewSkill(event) || /(^|__)skill_search$/.test(event.toolName) && carriesWhatsNewSkill(resultText(event.content));
+    if (loads)
+      activate({ toolCallId: event.toolCallId });
     return;
   });
   pi.on("tool_call", (event, ctx) => {
-    if (loadsWhatsNewSkill(event))
-      activate();
     const header = ctx.sessionManager.getHeader();
     const child = typeof header?.parentSession === "string";
     const prompt = ctx.getSystemPrompt() ?? "";

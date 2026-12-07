@@ -30,7 +30,8 @@ describe("report-only pi gate", () => {
 
 describe("skill-keyed gate", () => {
   type Handler = (event: unknown, ctx: unknown) => unknown
-  const mount = (sessionFile: { type: string; customType: string; data: unknown }[] = []) => {
+  type Entry = { type: string; customType?: string; data?: unknown; message?: unknown }
+  const mount = (sessionFile: Entry[] = []) => {
     const handlers = new Map<string, Handler>()
     registerReportOnlyGate({
       on(event: string, handler: Handler) { handlers.set(event, handler) },
@@ -41,9 +42,23 @@ describe("skill-keyed gate", () => {
       getSystemPrompt: () => "ordinary prompt",
       sessionManager: { getHeader: () => ({}), getEntries: () => sessionFile },
     }
+    let ids = 0
     const call = (toolName: string, input: unknown) => handlers.get("tool_call")?.({ toolName, input }, parentCtx)
+    // Runs a tool the way pi does: tool_call, then tool_result, then the result message is saved to the session.
+    const run = (toolName: string, input: unknown, result: { text?: string; isError?: boolean } = {}) => {
+      const toolCallId = `call-${++ids}`
+      const blocked = handlers.get("tool_call")?.({ toolName, toolCallId, input }, parentCtx)
+      if (blocked) return blocked
+      const content = result.text === undefined ? [] : [{ type: "text", text: result.text }]
+      const isError = result.isError ?? false
+      handlers.get("tool_result")?.({ toolName, toolCallId, input, content, isError }, parentCtx)
+      sessionFile.push({ type: "message", message: { role: "toolResult", toolCallId, toolName, content, isError } })
+      return undefined
+    }
+    const skillBody = "---\nname: whats-new\n---\n# What's new\n"
+    const load = (toolName: string, input: unknown) => run(toolName, input, { text: skillBody })
     const start = (reason: string) => handlers.get("session_start")?.({ reason }, parentCtx)
-    return { handlers, call, start, sessionFile }
+    return { handlers, call, run, load, start, sessionFile }
   }
   const manifestWrite = { path: "/repo/package.json" }
 
@@ -53,8 +68,8 @@ describe("skill-keyed gate", () => {
   })
 
   test("reading the skill's SKILL.md turns the gate on for the session", () => {
-    const { call } = mount()
-    expect(call("read", { path: "/home/u/.pi/agent/npm/node_modules/@srobroek/pi-whats-new/skills/whats-new/SKILL.md" })).toBeUndefined()
+    const { load, call } = mount()
+    expect(load("read", { path: "/home/u/.pi/agent/npm/node_modules/@srobroek/pi-whats-new/skills/whats-new/SKILL.md" })).toBeUndefined()
     expect(call("write", manifestWrite)).toMatchObject({ block: true, reason: REPORT_ONLY_REASON })
     expect(call("bash", { command: "npm install left-pad" })).toMatchObject({ block: true })
     expect(call("write", { path: "/repo/notes.md" })).toBeUndefined()
@@ -71,16 +86,54 @@ describe("skill-keyed gate", () => {
   })
 
   test("activation is written to the session file once", () => {
-    const { call, sessionFile } = mount()
-    call("read", { path: "skills/whats-new/SKILL.md" })
-    call("read", { path: "skills/whats-new/SKILL.md" })
-    expect(sessionFile).toEqual([{ type: "custom", customType: ACTIVE_ENTRY, data: { active: true } }])
+    const { load, sessionFile } = mount()
+    load("read", { path: "skills/whats-new/SKILL.md" })
+    load("read", { path: "skills/whats-new/SKILL.md" })
+    expect(sessionFile.filter((entry) => entry.type === "custom")).toEqual([
+      { type: "custom", customType: ACTIVE_ENTRY, data: { active: true, toolCallId: "call-1" } },
+    ])
+  })
+
+  // Invariant: the gate arms only after a load that succeeded. An error result, a missing file, or an empty body
+  // leaves it off, now and after a reload; a saved marker is checked again against the saved result on reload.
+  const skillPath = "skills/whats-new/SKILL.md"
+  const failedLoads: [string, string, unknown, { text?: string; isError?: boolean }][] = [
+    ["a read of a missing SKILL.md", "read", { path: skillPath }, { text: `ENOENT: no such file or directory, open '${skillPath}'`, isError: true }],
+    ["a bash reader that fails", "bash", { command: `cat ${skillPath}` }, { text: "cat: No such file or directory\n\nCommand exited with code 1", isError: true }],
+    ["a bash reader that prints nothing", "bash", { command: `test -f ${skillPath} && cat ${skillPath}` }, { text: "" }],
+    ["a read that returns no content", "read", { path: skillPath }, {}],
+    ["a skill_search read that errors", "skill_search", { action: "read", key: "whats-new" }, { text: "skill not found", isError: true }],
+  ]
+  for (const [label, toolName, input, result] of failedLoads) {
+    test(`${label} keeps the gate off, also after a reload`, () => {
+      const first = mount()
+      first.run(toolName, input, result)
+      expect(first.sessionFile.filter((entry) => entry.type === "custom")).toHaveLength(0)
+      expect(first.call("write", manifestWrite)).toBeUndefined()
+      const again = mount(first.sessionFile)
+      again.start("reload")
+      expect(again.call("write", manifestWrite)).toBeUndefined()
+    })
+  }
+
+  test("a reload drops a saved marker whose tool result failed or is missing", () => {
+    const failed = { type: "message", message: { role: "toolResult", toolCallId: "c1", toolName: "read", isError: true, content: [{ type: "text", text: "ENOENT" }] } }
+    for (const sessionFile of [
+      // What the round-4 head saved at tool_call, before the read failed.
+      [{ type: "custom", customType: ACTIVE_ENTRY, data: { active: true } }, failed],
+      [{ type: "custom", customType: ACTIVE_ENTRY, data: { active: true, toolCallId: "c1" } }, failed],
+      [{ type: "custom", customType: ACTIVE_ENTRY, data: { active: true, toolCallId: "c9" } }],
+    ]) {
+      const { start, call } = mount(sessionFile)
+      start("reload")
+      expect(call("write", manifestWrite)).toBeUndefined()
+    }
   })
 
   for (const reason of ["reload", "resume"]) {
     test(`a ${reason} of an active session keeps the gate on`, () => {
       const first = mount()
-      first.call("read", { path: "skills/whats-new/SKILL.md" })
+      first.load("read", { path: "skills/whats-new/SKILL.md" })
       // pi rebinds a fresh extension instance over the same session file, then emits session_start.
       const again = mount(first.sessionFile)
       again.start(reason)
@@ -98,8 +151,8 @@ describe("skill-keyed gate", () => {
   })
 
   test("Kiro Crew's native skill_search read turns the gate on", () => {
-    const { call } = mount()
-    expect(call("mcp__kirocrew_core__skill_search", { action: "read", key: "whats-new" })).toBeUndefined()
+    const { load, call } = mount()
+    expect(load("mcp__kirocrew_core__skill_search", { action: "read", key: "whats-new" })).toBeUndefined()
     expect(call("write", manifestWrite)).toMatchObject({ block: true })
   })
 
@@ -141,13 +194,13 @@ describe("skill-keyed gate", () => {
   })
 
   test("reading SKILL.md through another tool turns the gate on", () => {
-    const { call } = mount()
-    expect(call("bash", { command: "cat ~/.pi/agent/npm/node_modules/@srobroek/pi-whats-new/skills/whats-new/SKILL.md" })).toBeUndefined()
+    const { load, call } = mount()
+    expect(load("bash", { command: "cat ~/.pi/agent/npm/node_modules/@srobroek/pi-whats-new/skills/whats-new/SKILL.md" })).toBeUndefined()
     expect(call("write", manifestWrite)).toMatchObject({ block: true })
   })
 
   test("finding, listing or naming SKILL.md keeps the gate off", () => {
-    const { call, sessionFile, start } = mount()
+    const { load, call, sessionFile, start } = mount()
     const path = "plugins/whats-new/pi/skills/whats-new/SKILL.md"
     for (const [toolName, input] of [
       ["find", { pattern: path }],
@@ -161,9 +214,9 @@ describe("skill-keyed gate", () => {
       ["bash", { command: `echo see ${path} | wc -l` }],
       ["subagent", { task: `Review ${path}` }],
     ] as const) {
-      call(toolName, input)
+      load(toolName, input)
     }
-    expect(sessionFile).toHaveLength(0)
+    expect(sessionFile.filter((entry) => entry.type === "custom")).toHaveLength(0)
     expect(call("write", manifestWrite)).toBeUndefined()
     start("reload")
     expect(call("write", manifestWrite)).toBeUndefined()
@@ -175,8 +228,8 @@ describe("skill-keyed gate", () => {
       "sed -n 1,80p skills/whats-new/SKILL.md | less",
       "ls skills; tail skills/whats-new/SKILL.md",
     ]) {
-      const { call } = mount()
-      call("bash", { command })
+      const { load, call } = mount()
+      load("bash", { command })
       expect(call("write", manifestWrite)).toMatchObject({ block: true })
     }
   })

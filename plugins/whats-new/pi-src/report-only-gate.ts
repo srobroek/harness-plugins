@@ -12,7 +12,7 @@ export function isWhatsNewWorkflow(systemPrompt: string, sessionName: string | u
 }
 
 /**
- * True when a tool call loads the whats-new skill: pi loads a skill by reading its SKILL.md, and Kiro Crew
+ * True when a tool call asks for the whats-new skill body: pi loads a skill by reading its SKILL.md, and Kiro Crew
  * loads it natively with `skill_search` action `read` on the skill's key. Only a body read counts: a read tool
  * (`read`, `read_file`, `fs_read`, MCP-prefixed or not) whose path ends `whats-new/SKILL.md`, or a bash command
  * that runs a file reader (`cat`, `head`, `tail`, `less`, `more`, `bat`, `nl`, `sed`) on that path. Finding,
@@ -103,11 +103,33 @@ export function blocksWhatsNewToolCall(
 /** The session entry that records the gate turned on, so a reload or resume keeps it on. */
 export const ACTIVE_ENTRY = "whats-new-report-only"
 
-type EntryLike = { type: string; customType?: string }
+type EntryLike = { type: string; customType?: string; data?: unknown; message?: unknown }
+type ActiveData = { active?: unknown; via?: unknown; toolCallId?: unknown }
+type ToolResultLike = { role?: unknown; toolCallId?: unknown; isError?: unknown; content?: unknown }
 
-/** True when the session file already records the gate as on. */
+/** True when a tool result delivered something: not an error, and some text in it. */
+export function deliveredBody(isError: unknown, content: unknown): boolean {
+  return isError !== true && resultText(content).trim() !== ""
+}
+
+/**
+ * True when the session file records the gate as on and the record still holds. A marker from a tool load
+ * names its call, and counts only when the saved result of that call delivered a body. A marker from a prompt
+ * (`via: "prompt"`) counts as is. A marker with neither, as written at `tool_call` before the result was known,
+ * is dropped: it may record a read that failed.
+ */
 export function activeInEntries(entries: readonly EntryLike[]): boolean {
-  return entries.some((entry) => entry.type === "custom" && entry.customType === ACTIVE_ENTRY)
+  return entries.some((entry) => {
+    if (entry.type !== "custom" || entry.customType !== ACTIVE_ENTRY) return false
+    const data = (entry.data ?? {}) as ActiveData
+    if (data.via === "prompt") return true
+    if (typeof data.toolCallId !== "string") return false
+    return entries.some((other) => {
+      const message = (other.type === "message" ? other.message : undefined) as ToolResultLike | undefined
+      return message?.role === "toolResult" && message.toolCallId === data.toolCallId &&
+        deliveredBody(message.isError, message.content)
+    })
+  })
 }
 
 /**
@@ -115,34 +137,38 @@ export function activeInEntries(entries: readonly EntryLike[]): boolean {
  * its SKILL.md, Crew's `skill_search` read or a search that inlines it, `/skill:whats-new`, Crew's
  * `$whats-new` expansion, trigger or session-start delivery), when `WHATS_NEW_READONLY=1` is set, or in a
  * pi-subagents whats-new child. So the skill runs report-only in place in any pi session, a Kiro Crew-run one
- * included. Once on, it stays on for the rest of the session: the activation is written to the session file
- * and read back on every `session_start`, so a reload or resume keeps it and a new session starts without it.
+ * included. A tool load counts only at `tool_result`, once the tool delivered a body: a failed or empty read of
+ * SKILL.md leaves the gate off. Once on, it stays on for the rest of the session: the activation is written to
+ * the session file and checked again on every `session_start`, so a reload or resume keeps it and a new
+ * session starts without it.
  */
 export default function registerReportOnlyGate(pi: ExtensionAPI): void {
   let skillLoaded = false
-  const activate = () => {
+  const activate = (data: { via: "prompt" } | { toolCallId: string }) => {
     if (skillLoaded) return
     skillLoaded = true
-    pi.appendEntry(ACTIVE_ENTRY, { active: true })
+    pi.appendEntry(ACTIVE_ENTRY, { active: true, ...data })
   }
   pi.on("session_start", (_event, ctx) => {
     skillLoaded = activeInEntries(ctx.sessionManager.getEntries() as readonly EntryLike[])
   })
   pi.on("input", (event) => {
-    if (carriesWhatsNewSkill(event.text)) activate()
+    if (carriesWhatsNewSkill(event.text)) activate({ via: "prompt" })
     return { action: "continue" as const }
   })
   pi.on("before_agent_start", (event) => {
     const prompt = "prompt" in event ? event.prompt : undefined
-    if (typeof prompt === "string" && carriesWhatsNewSkill(prompt)) activate()
+    if (typeof prompt === "string" && carriesWhatsNewSkill(prompt)) activate({ via: "prompt" })
     return undefined
   })
   pi.on("tool_result", (event) => {
-    if (/(^|__)skill_search$/.test(event.toolName) && carriesWhatsNewSkill(resultText(event.content))) activate()
+    if (!deliveredBody(event.isError, event.content)) return undefined
+    const loads = loadsWhatsNewSkill(event) ||
+      (/(^|__)skill_search$/.test(event.toolName) && carriesWhatsNewSkill(resultText(event.content)))
+    if (loads) activate({ toolCallId: event.toolCallId })
     return undefined
   })
   pi.on("tool_call", (event, ctx) => {
-    if (loadsWhatsNewSkill(event)) activate()
     const header = ctx.sessionManager.getHeader() as { parentSession?: unknown } | undefined
     const child = typeof header?.parentSession === "string"
     const prompt = ctx.getSystemPrompt() ?? ""
