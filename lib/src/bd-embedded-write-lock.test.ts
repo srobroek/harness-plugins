@@ -976,18 +976,78 @@ describe("compound commands", () => {
   })
 
   test("a script run by a shell is refused with the safe form for a script", async () => {
-    for (const command of ["sh /opt/bd/install.sh", `bash -e ${root}/scripts/bd/x.sh`, "zsh ./bd", "/bin/sh /opt/bd/install.sh", "/usr/bin/bash ./bd"]) {
-      const reason = await refusal(command)
-      expect(reason, command).toContain(SCRIPT_FIX)
-      expect(reason, command).toContain("the lock cannot see what a script runs")
-      expect(reason, command).not.toContain("passed as shell source")
-      expect(reason, command).toContain("bash -c")
-    }
+    // The script word is a bare `bd`, or `bd` is handed to the script as an argument: the honest "run bd through a shell" slip.
+    for (const command of ["sh bd", "zsh bd", "sh ./x.sh bd close x"]) expect(await refusal(command), command).toContain(SCRIPT_FIX)
     expect(await refusal("sh -c 'bd close x'")).not.toContain(SCRIPT_FIX)
     expect(await refusal("sh -c 'bd close x'")).toContain("passed as shell source")
     const inline = await refusal("/bin/sh -c 'bd close x'")
     expect(inline).toContain("passed as shell source")
     expect(inline).not.toContain(SCRIPT_FIX)
+  })
+
+  // Bead harness-plugins-66c: the honest-mistake standard. A path that merely contains `bd`, a read behind a
+  // shell string or substitution, and an expanded command word are no honest unserialised write.
+  test.each([
+    ["sh /opt/bd/install.sh"],
+    ["sh ./bd"],
+    ["sh ~/.local/bin/bd --version"],
+    ["bash -e ./fifos/bd/stdin"],
+    ["/bin/sh /opt/bd/install.sh"],
+    ["cp ~/.local/bin/bd /tmp/bd.bak"],
+    ["cd /opt/bd && make"],
+    ["cd /opt/bd && sh ./install.sh"],
+    ["cd /x/bd; ls"],
+    ["timeout 5 ls /opt/bd"],
+    ["sh -c 'bd show bd-1 --json'"],
+    ['bash -c "bd list --json | jq length"'],
+    ["echo \"$(bd show bd-1 --json | jq -r .[0].id)\""],
+    ["X=`bd ready --json`; echo $X"],
+    ["B=bd; $B close x"],
+  ])("%s passes: no honest unserialised write", async (command) => {
+    expect((await decide(command))?.kind).not.toBe("block")
+  })
+
+  test.each([
+    ["env -i ls /opt/bd"],
+    ["env -u FOO ls /opt/bd"],
+    ["timeout 5 ls /opt/bd"],
+    ["flock /tmp/l ls /opt/bd"],
+    // Round 3: `bd` is not immediately followed by a write verb, and `grep -c` is grep's own option.
+    ["taskset -c 0 ls /opt/bd"],
+    ["flock /tmp/l grep -c 'bd close x' f"],
+    // Round 5: a lockfile that looks like a number is still the lockfile.
+    ["flock 1.2 grep -c 'bd close x' f"],
+    // Round 4: a target that does not look like a bd verb is not read as one.
+    ["timeout 5 cp /opt/bd ./tmpcopy"],
+  ])("%s passes: the path is a command's operand, not a launched bd", async (command) => {
+    expect((await decide(command))?.kind).not.toBe("block")
+  })
+
+  test.each([
+    ["sh -c 'bd close bd-1'"],
+    ["bash -c 'bd show bd-1; bd close bd-1'"],
+    ["X=$(bd create 'T' --silent)"],
+    ["echo $(bd update bd-1 --claim)"],
+    ["timeout 60 bd close bd-1"],
+    ["sh -c '/usr/local/bin/bd close bd-1'"],
+    ["timeout 60 /usr/local/bin/bd close bd-1"],
+    ["flock /tmp/l /usr/local/bin/bd close bd-1"],
+    ["flock -w 5 /tmp/l bd close bd-1"],
+    ["flock -w 5 /tmp/l /usr/local/bin/bd close bd-1"],
+    ["flock /tmp/l -c 'bd close bd-1'"],
+    ["flock /tmp/l -c '/usr/local/bin/bd close bd-1'"],
+    // Round 4: a fractional flock wait is an option value, not an operand.
+    ["flock -w 0.5 /tmp/l -c 'bd close bd-1'"],
+    ["flock -sw 0.5 /tmp/l -c 'bd close bd-1'"],
+    ["timeout -s KILL 5 /usr/local/bin/bd close bd-1"],
+    ["xargs -n 1 /usr/local/bin/bd close"],
+    // Round 3: no launcher option is skipped, so an option table cannot miss one.
+    ["sudo --user root /usr/local/bin/bd close"],
+    ["xargs -rn 1 /usr/local/bin/bd close"],
+    ["env bd close bd-1"],
+    ["echo bd-1 | xargs bd close"],
+  ])("%s is still refused: an unlocked embedded write", async (command) => {
+    expect(await decide(command)).toMatchObject({ kind: "block" })
   })
 
   test("a plain unlocked embedded write is still serialised beside an exempt shape", async () => {
@@ -1008,13 +1068,6 @@ describe("compound commands", () => {
     ["source /dev/stdin <<EOF\nbd close x\nEOF"],
     ["sh ./bd <<< 'bd close x'"],
     ["sh bd"],
-    ["sh -x ./bd"],
-    ["sh ./fifos/bd/pipe"],
-    ["sh ./fifos/bd/stdin"],
-    ["bash -e ./fifos/bd/stdin"],
-    ["sh ./missing/bd/x.sh"],
-    ["sh ./opt/bd"],
-    ["sh /opt/bd/install.sh"],
     ["git grep foo -- bd"],
     // review 7
     ["git diff --ext-diff -- bd"],
@@ -1028,29 +1081,16 @@ describe("compound commands", () => {
     ["{ git log -- bd; } | sh"],
     ["cd /missing/bd; bd close x"],
     ["for d in a b; do cd bd; ls; done"],
-    ["while true; do pushd /x/bd; done"],
     ["until false; do cd bd; done"],
-    ["sh ./bd"],
     // scripts are not exempt
-    [`sh ${root}/opt/bd/install.sh`],
-    [`bash -e ${root}/scripts/bd/x.sh`],
-    [`dash ${root}/links/bd`],
     // cd passes only in a plain && list
     ["cd bd"],
     ["pushd bd"],
-    ["cd /opt/bd && sh ./install.sh"],
-    ["cd /opt/bd && ./install.sh"],
-    ["cd /opt/bd && source ./env.sh"],
-    ["cd /opt/bd && command sh ./install.sh"],
-    ["cd /opt/bd && sudo ./install.sh"],
-    ["cd /opt/bd && env sh install.sh"],
-    ["cd /opt/bd && make"],
-    ["cd /opt/bd && rg --pre sh x"],
     ["cd bd && git diff"],
     ["cd bd && git commit -m x"],
-    ["cd /opt/bd && ls && bash x/install.sh"],
+    ["cd bd && sh ./install.sh"],
+    ["cd bd && command sh ./install.sh"],
     ["cd bd; ls"],
-    ["cd /x/bd; ls"],
     ["cd bd || ls"],
     ["cd bd & ls"],
     ["if true; then cd bd; fi"],
@@ -1058,9 +1098,6 @@ describe("compound commands", () => {
     ["(cd bd && ls)"],
     ["cd bd | cat"],
     ["! cd bd && ls"],
-    ["sh ./opt/bd/install.sh"],
-    ["sh ./opt/../bd"],
-    ["sh /opt/bd/install.sh"],
     ["git grep -O sh foo -- bd"],
     ["git log -- bd | sh"],
     ["git log -- bd | bash -s"],
@@ -1081,8 +1118,6 @@ describe("compound commands", () => {
     ["parallel 'bd close {}' ::: a b"],
     ["runuser -u build -- bd close x"],
     ["install -s --strip-program bd ./x /tmp/x"],
-    ['B=$(command -v bd); "$B" close x'],
-    ["B=bd; $B close x"],
     ["cat <<'EOF' | xargs -0 sh -c 'sh -c \"$0\"'\nbd close x\nEOF"],
     ["env bd close x"],
     ['timeout "-s" KILL 60 bd close x'],
@@ -1098,7 +1133,7 @@ describe("compound commands", () => {
     for (const [command, part] of [
       ['echo "$(bd close bd-1)"', "command substitution"],
       ["ID=$(bd create 'Task' --silent) && echo $ID", "command substitution"],
-      ["jq . <<< `bd show bd-1 --json`", "command substitution"],
+      ["jq . <<< `bd close bd-1`", "command substitution"],
       ["echo ${X:- #$(bd close bd-1)}", "command substitution"],
       ["echo ${X:-'<('$(bd close bd-1)')'}", "command substitution"],
       ["eval 'bd close bd-1'", "shell source to `eval`"],
@@ -1106,7 +1141,6 @@ describe("compound commands", () => {
       ['git status && sh -c "bd update bd-1 --claim"', "shell source to `sh`"],
       ["echo bd-1 | xargs bd close", "launched through `xargs`"],
       ["timeout 60 bd close bd-1", "launched through `timeout`"],
-      ["B=bd; $B close bd-1", "`$B` is expanded at run time"],
       ["bash <<'EOF'\nbd close bd-1\nEOF", "here-document fed to `bash`"],
       ["BEADS_DIR=$X bd close bd-1", "set by `BEADS_DIR=$X`"],
       ['export BEADS_DIR="$HOME/.beads"; bd close bd-1', 'set by `BEADS_DIR="$HOME/.beads"`'],
@@ -1657,21 +1691,6 @@ describe("who chose the ledger a write lands in", () => {
     })
     return { reasons, writes }
   }
-
-  test.each([['"b"d create --title t'], ["b''d create --title t"], ["\\bd create --title t"]])(
-    "a quote-split or escaped bd (%s) is placed as a bd write even though the text holds no bare bd word",
-    (command) => {
-      expect(plan(command).writes.map((w) => w.verb)).toEqual(["create"])
-    },
-  )
-
-  test('exec "b"d create is reported as a wrapper followed by bd even though the text holds no bare bd word', () => {
-    expect(plan('exec "b"d create --title t').reasons.join("\n")).toContain("follows the wrapper")
-  })
-
-  test.each([['"b"d list'], ["b''d list"], ["\\bd list"]])("%s is reported as an obfuscated command name", (command) => {
-    expect(plan(command).reasons.join("\n")).toContain("quote-split or escaped")
-  })
 
   test.each([["bd create --title t"], ["'bd' create --title t"], ['"bd" create --title t']])(
     "%s, a bd whose quotes wrap the whole name, is placed normally",

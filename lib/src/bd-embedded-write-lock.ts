@@ -595,11 +595,63 @@ const STORE_FLAGS = ["-C", "--directory", "--db", "--database"]
 const BD_WORD = /(?<![\w.-])bd(?![\w-]|\.\w)/
 
 /**
- * Whether shell source can run `bd`. Quotes and backslashes are removed first, because the
- * shell removes them from a command name: `"b"d`, `b''d` and `\bd` all run `bd`.
+ * `bd` as a command word: `BD_WORD` minus a path component. `/usr/local/bin/bd`, `./bd` and
+ * `~/.local/bin/bd` name the binary as a file (`sh /opt/bd/install.sh`, `cp ~/bin/bd x`), the
+ * honest reading, so an interpreter or launcher given one is not taken to run `bd`.
+ */
+const BD_COMMAND_WORD = /(?<![\w.\-/~])bd(?![\w\-/]|\.\w)/
+
+/**
+ * Whether shell source can run `bd`, spelled as written. A quote-split or escaped name
+ * (`"b"d`, `\bd`) is not looked for: that is a deliberate disguise, not an honest mistake.
  */
 function mentionsBd(source: string): boolean {
-  return BD_WORD.test(source) || BD_WORD.test(source.replace(/["'\\]/g, ""))
+  return BD_WORD.test(source)
+}
+
+/** An unquoted, unexpanded operand that is the bare name `bd`, not a path to the binary. */
+function bareBdOperand(word: ShellWord): boolean {
+  return !word.quoted && !word.expands && !word.value.includes("/") && commandName(word) === "bd"
+}
+
+/**
+ * The launcher rule: a word whose basename is exactly `bd`, immediately followed by a verb the write
+ * planner counts as a write (`writesStore`), is a `bd` write. No launcher option is skipped or modelled,
+ * so `sudo --user root /usr/local/bin/bd close X` is a write and `taskset -c 0 ls /opt/bd` is not.
+ */
+function bdWriteAt(args: readonly ShellWord[], at: number): boolean {
+  const word = args[at]
+  const verb = args[at + 1]
+  if (word === undefined || word.quoted || word.expands || commandName(word) !== "bd") return false
+  if (verb === undefined || verb.expands || !/^[a-z][a-z0-9-]*$/u.test(verb.value)) return false
+  const rest = args.slice(at + 1)
+  const invocation = invocationFromArgv(rest.map((next) => next.value))
+  return invocation !== undefined && isWrite(invocation, rest)
+}
+
+/** `flock` options whose value is the next word. */
+const FLOCK_VALUE_OPTIONS = new Set(["-w", "--wait", "--timeout", "-E", "--conflict-exit-code"])
+
+/**
+ * The `-c` string `flock` runs through a shell: its own `-c` or `--command`, which comes after at most
+ * the lock file. A `-c` after the launched command's word belongs to that command (`flock L grep -c X f`).
+ * The value after `-w`, `--wait`, `--timeout`, `-E` or `--conflict-exit-code`, or a short-option group ending in
+ * `w` or `E` (`-sw 0.5`), is skipped, and a bare
+ * integer is not counted, as it is a lock descriptor.
+ */
+function flockCommandString(args: readonly ShellWord[]): ShellWord | undefined {
+  let operands = 0
+  for (let index = 0; index < args.length; index++) {
+    const value = args[index]?.value ?? ""
+    if (value === "-c" || value === "--command") return operands <= 1 ? args[index + 1] : undefined
+    if (value === "--") return undefined
+    if (FLOCK_VALUE_OPTIONS.has(value) || /^-[A-Za-z]*[wE]$/u.test(value)) {
+      index++
+      continue
+    }
+    if (!value.startsWith("-") && !/^\d+$/u.test(value) && ++operands > 1) return undefined
+  }
+  return undefined
 }
 
 /** A `NAME=` or `NAME+=` assignment, matched on the word's source so the name is unquoted. */
@@ -971,7 +1023,7 @@ export function planEmbeddedWrites(
       part: "it leaves a quote, command substitution or here-document open, so its `bd` invocations cannot be located",
       fix: "Close it and retry.",
     })
-  if (scan.substitutions.some(runsBd)) {
+  if (scan.substitutions.some((inner) => runsBd(inner, true))) {
     refuse({
       part: "`bd` runs inside a command substitution (`$(...)`, backticks or `<(...)`), which the lock cannot rewrite",
       fix: "Run that `bd` at the top level of the command instead: pipe its output on (`bd show X --json | jq ...`), or redirect it to a file and read the file.",
@@ -1170,7 +1222,7 @@ export function scannedBdLaunches(command: string): ScannedBdCall[] | undefined 
     if (NAME_ONLY[commandName(shape.head)] === true) continue
     // `command -v bd`, `command -pV bd` and the like only look the name up, as the planner's launcher check reads them.
     if (commandName(shape.head) === "command" && commandLooksUp(shape.args)) continue
-    const at = shape.args.findIndex((word) => !word.quoted && !word.expands && commandName(word) === "bd")
+    const at = shape.args.findIndex(bareBdOperand)
     if (at < 0) continue
     const assignments = [...shape.assignments, ...shape.args.slice(0, at).filter((word) => ASSIGNMENT.test(word.value))]
     calls.push({ argv: shape.args.slice(at + 1), assignments })
@@ -1226,14 +1278,22 @@ function isWrite(invocation: BdInvocation, args: ShellWord[]): boolean {
   return writesStore(invocation) || (WRITE_FLAGS[invocation.verb] !== undefined && args.some((word) => word.expands))
 }
 
-/** Shell source a substitution runs: does it run `bd` anywhere the scan can see? */
-function runsBd(source: string): boolean {
+/**
+ * Shell source a substitution or `sh -c` string runs: does it run `bd` anywhere the scan can see?
+ * With `writesOnly`, a plain `bd` call that only reads (`$(bd show X --json)`) does not count: the
+ * lock only has to serialise writes, and a read cannot corrupt the journal.
+ */
+function runsBd(source: string, writesOnly = false): boolean {
   if (!mentionsBd(source)) return false
   const scan = scanShell(source)
-  if (!scan.complete || scan.substitutions.some(runsBd)) return true
+  if (!scan.complete || scan.substitutions.some((inner) => runsBd(inner, writesOnly))) return true
   return scan.items.some((item, index) => {
     if (item.kind !== "command") return false
     const shape = shapeOf(item, source)
+    if (writesOnly && shape.kind === "bd") {
+      const invocation = invocationFromArgv(shape.args.map((word) => word.value))
+      return invocation !== undefined && isWrite(invocation, shape.args)
+    }
     if (shape.kind !== "other" || launchOf(shape, item, source, { items: scan.items, index }) !== undefined)
       return true
     return (
@@ -1528,21 +1588,27 @@ function launchOf(shape: OtherShape, command: SimpleCommand, source: string, con
 }
 
 /** The lock's own decision on a non-`bd` command, before any exemption. */
-function mainLaunchOf(shape: OtherShape, command: SimpleCommand, source: string): Problem | undefined {
+function mainLaunchOf(shape: OtherShape, command: SimpleCommand, _source: string): Problem | undefined {
   const { head, args } = shape
   if (head === undefined) return undefined
-  if (head.expands) {
-    if (!mentionsBd(source)) return undefined
-    return {
-      part: `its command word \`${source.slice(head.start, head.end)}\` is expanded at run time, so whether it runs \`bd\` is unknown`,
-      fix: "Spell `bd` literally as the command word.",
-    }
-  }
+  // A command word the shell expands (`$TOOL ...`) is not second-guessed: a write spelled that way
+  // is a deliberate indirection, and an honest `bd` call names `bd`.
+  if (head.expands) return undefined
   const runner = sourceRunner(shape)
-  if (runner !== undefined && [head, ...args, ...command.redirects].some((word) => BD_WORD.test(word.value))) {
-    return {
-      part: `\`bd\` is passed as shell source to \`${runner.value}\`, which runs it where the lock cannot see it`,
-      fix: SOURCE_FIX,
+  if (runner !== undefined) {
+    const words = [head, ...args, ...command.redirects]
+    // `sh -c 'bd show X'` only reads: the lock serialises writes, so a `-c` string whose `bd` calls
+    // are all reads passes. Anything else naming `bd` (a script, `eval`, stdin) is refused.
+    const flag = args.findIndex((word, at) => at > args.indexOf(runner) && /^-[A-Za-z]*c[A-Za-z]*$/u.test(word.value))
+    const string = SHELL_INTERPRETERS[commandName(runner)] === true && flag >= 0 ? args[flag + 1] : undefined
+    // Inside the `-c` string `/usr/local/bin/bd close X` is a command, so it is read as source (`BD_WORD`).
+    const mentioning = words.filter((word) => (word === string ? mentionsBd(word.value) : BD_COMMAND_WORD.test(word.value)))
+    const readsOnly = string !== undefined && !string.expands && mentioning.every((word) => word === string) && !runsBd(string.value, true)
+    if (mentioning.length > 0 && !readsOnly) {
+      return {
+        part: `\`bd\` is passed as shell source to \`${runner.value}\`, which runs it where the lock cannot see it`,
+        fix: SOURCE_FIX,
+      }
     }
   }
   const name = commandName(head)
@@ -1550,7 +1616,14 @@ function mainLaunchOf(shape: OtherShape, command: SimpleCommand, source: string)
   // Any unquoted `bd` operand counts, so `flock X bd create` and `taskset 0x1 bd create` fail closed
   // without modelling a wrapper's arity. A quoted word (`git diff -- 'bd'`) merely names it; the
   // foreign-ledger gate reads those through {@link wrapperNamesBd}.
-  if (!args.some((word) => !word.quoted && !word.expands && commandName(word) === "bd")) return undefined
+  // A launcher's executable operand may be a path (`timeout 60 /usr/local/bin/bd close X`): see {@link bdWriteAt}.
+  const launcher = LAUNCHERS[name] === true
+  // `flock LOCK -c 'bd close X'` runs its string through a shell, as `sh -c` does.
+  const commandString = name === "flock" ? flockCommandString(args) : undefined
+  const hidden = commandString !== undefined && !commandString.expands && mentionsBd(commandString.value) && runsBd(commandString.value, true)
+  if (!hidden && !args.some((word, at) => bareBdOperand(word) || (launcher && bdWriteAt(args, at)))) {
+    return undefined
+  }
   return {
     part: `\`bd\` is launched through \`${head.value}\`, which hides the invocation from the lock`,
     fix: 'Call `bd` directly as its own simple command instead of through a launcher such as `env`, `xargs`, `timeout` or `find -exec`; to act on a list of ids, pass them to one `bd` call or loop with `while read -r id; do bd ... "$id"; done`.',

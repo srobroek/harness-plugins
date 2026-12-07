@@ -2245,8 +2245,41 @@ function embeddedStoreFor(cwd, env = process.env) {
 var DEFERRED_VALUE = /[$`~*?[\]]/;
 var STORE_FLAGS = ["-C", "--directory", "--db", "--database"];
 var BD_WORD = /(?<![\w.-])bd(?![\w-]|\.\w)/;
+var BD_COMMAND_WORD = /(?<![\w.\-/~])bd(?![\w\-/]|\.\w)/;
 function mentionsBd(source) {
-  return BD_WORD.test(source) || BD_WORD.test(source.replace(/["'\\]/g, ""));
+  return BD_WORD.test(source);
+}
+function bareBdOperand(word) {
+  return !word.quoted && !word.expands && !word.value.includes("/") && commandName(word) === "bd";
+}
+function bdWriteAt(args, at) {
+  const word = args[at];
+  const verb = args[at + 1];
+  if (word === undefined || word.quoted || word.expands || commandName(word) !== "bd")
+    return false;
+  if (verb === undefined || verb.expands || !/^[a-z][a-z0-9-]*$/u.test(verb.value))
+    return false;
+  const rest = args.slice(at + 1);
+  const invocation = invocationFromArgv(rest.map((next) => next.value));
+  return invocation !== undefined && isWrite(invocation, rest);
+}
+var FLOCK_VALUE_OPTIONS = new Set(["-w", "--wait", "--timeout", "-E", "--conflict-exit-code"]);
+function flockCommandString(args) {
+  let operands = 0;
+  for (let index = 0;index < args.length; index++) {
+    const value = args[index]?.value ?? "";
+    if (value === "-c" || value === "--command")
+      return operands <= 1 ? args[index + 1] : undefined;
+    if (value === "--")
+      return;
+    if (FLOCK_VALUE_OPTIONS.has(value) || /^-[A-Za-z]*[wE]$/u.test(value)) {
+      index++;
+      continue;
+    }
+    if (!value.startsWith("-") && !/^\d+$/u.test(value) && ++operands > 1)
+      return;
+  }
+  return;
 }
 var ASSIGNMENT2 = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 var DB_VARIABLE = /BEADS_DB|BD_DB/;
@@ -2434,7 +2467,7 @@ function planEmbeddedWrites(command, cwd, env, options = {}) {
       part: "it leaves a quote, command substitution or here-document open, so its `bd` invocations cannot be located",
       fix: "Close it and retry."
     });
-  if (scan.substitutions.some(runsBd)) {
+  if (scan.substitutions.some((inner) => runsBd(inner, true))) {
     refuse({
       part: "`bd` runs inside a command substitution (`$(...)`, backticks or `<(...)`), which the lock cannot rewrite",
       fix: "Run that `bd` at the top level of the command instead: pipe its output on (`bd show X --json | jq ...`), or redirect it to a file and read the file."
@@ -2644,16 +2677,20 @@ function runnerShape(args) {
 function isWrite(invocation, args) {
   return writesStore(invocation) || WRITE_FLAGS[invocation.verb] !== undefined && args.some((word) => word.expands);
 }
-function runsBd(source) {
+function runsBd(source, writesOnly = false) {
   if (!mentionsBd(source))
     return false;
   const scan = scanShell(source);
-  if (!scan.complete || scan.substitutions.some(runsBd))
+  if (!scan.complete || scan.substitutions.some((inner) => runsBd(inner, writesOnly)))
     return true;
   return scan.items.some((item, index) => {
     if (item.kind !== "command")
       return false;
     const shape = shapeOf(item, source);
+    if (writesOnly && shape.kind === "bd") {
+      const invocation = invocationFromArgv(shape.args.map((word) => word.value));
+      return invocation !== undefined && isWrite(invocation, shape.args);
+    }
     if (shape.kind !== "other" || launchOf(shape, item, source, { items: scan.items, index }) !== undefined)
       return true;
     return item.hereDocuments.some((document) => mentionsBd(document.body)) && pipelineSourceRunner(scan.items, index, source) !== undefined;
@@ -2871,30 +2908,35 @@ function launchOf(shape, command, source, context) {
   const runsScript = head !== undefined && bare(head) && SCRIPT_SHELLS[basename3(head.value)] === true && !args.some((word) => /^-[A-Za-z]*[cs][A-Za-z]*$/u.test(word.value)) && args.some((word) => !word.value.startsWith("-"));
   return runsScript && "part" in problem ? { part: `the script given to \`${head.value}\` may run \`bd\`, and the lock cannot see what a script runs`, fix: SCRIPT_FIX } : problem;
 }
-function mainLaunchOf(shape, command, source) {
+function mainLaunchOf(shape, command, _source) {
   const { head, args } = shape;
   if (head === undefined)
     return;
-  if (head.expands) {
-    if (!mentionsBd(source))
-      return;
-    return {
-      part: `its command word \`${source.slice(head.start, head.end)}\` is expanded at run time, so whether it runs \`bd\` is unknown`,
-      fix: "Spell `bd` literally as the command word."
-    };
-  }
+  if (head.expands)
+    return;
   const runner = sourceRunner(shape);
-  if (runner !== undefined && [head, ...args, ...command.redirects].some((word) => BD_WORD.test(word.value))) {
-    return {
-      part: `\`bd\` is passed as shell source to \`${runner.value}\`, which runs it where the lock cannot see it`,
-      fix: SOURCE_FIX
-    };
+  if (runner !== undefined) {
+    const words = [head, ...args, ...command.redirects];
+    const flag = args.findIndex((word, at) => at > args.indexOf(runner) && /^-[A-Za-z]*c[A-Za-z]*$/u.test(word.value));
+    const string = SHELL_INTERPRETERS[commandName(runner)] === true && flag >= 0 ? args[flag + 1] : undefined;
+    const mentioning = words.filter((word) => word === string ? mentionsBd(word.value) : BD_COMMAND_WORD.test(word.value));
+    const readsOnly = string !== undefined && !string.expands && mentioning.every((word) => word === string) && !runsBd(string.value, true);
+    if (mentioning.length > 0 && !readsOnly) {
+      return {
+        part: `\`bd\` is passed as shell source to \`${runner.value}\`, which runs it where the lock cannot see it`,
+        fix: SOURCE_FIX
+      };
+    }
   }
   const name = commandName(head);
   if (NAME_ONLY[name] === true || name === "command" && commandLooksUp(args))
     return;
-  if (!args.some((word) => !word.quoted && !word.expands && commandName(word) === "bd"))
+  const launcher = LAUNCHERS[name] === true;
+  const commandString = name === "flock" ? flockCommandString(args) : undefined;
+  const hidden = commandString !== undefined && !commandString.expands && mentionsBd(commandString.value) && runsBd(commandString.value, true);
+  if (!hidden && !args.some((word, at) => bareBdOperand(word) || launcher && bdWriteAt(args, at))) {
     return;
+  }
   return {
     part: `\`bd\` is launched through \`${head.value}\`, which hides the invocation from the lock`,
     fix: 'Call `bd` directly as its own simple command instead of through a launcher such as `env`, `xargs`, `timeout` or `find -exec`; to act on a list of ids, pass them to one `bd` call or loop with `while read -r id; do bd ... "$id"; done`.'
