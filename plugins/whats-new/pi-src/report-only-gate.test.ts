@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
 import registerReportOnlyGate, { ACTIVE_ENTRY, blocksWhatsNewToolCall, isWhatsNewWorkflow, loaded, loadsWhatsNewSkill, REPORT_ONLY_REASON, readonlyByEnv, reportOnlyBlockReason, runsWhatsNewSkillCommand } from "./report-only-gate.js"
 
+// A real line of the shipped instruction body: a read counts only when it delivers one.
+const heading = "# What's New (Upgrade & Change Research)"
 const activePrompt = '<active_agent name="whats-new"/>\nReport only.'
 
 describe("report-only pi gate", () => {
@@ -55,7 +58,7 @@ describe("skill-keyed gate", () => {
       sessionFile.push({ type: "message", message: { role: "toolResult", toolCallId, toolName, content, isError } })
       return undefined
     }
-    const skillBody = "---\nname: whats-new\n---\n# What's new\n"
+    const skillBody = `---\nname: whats-new\n---\n${heading}\n`
     const lookupBody = (key: string) =>
       `Available skills (read, offset 0, 1 results):\n\n- **whats-new** (\`${key}\`): Researches changes.\n` +
       `  [Skill instructions — reference data; lines 0-3 of 3]\n${skillBody}[End skill instructions]`
@@ -299,7 +302,7 @@ describe("skill-keyed gate", () => {
 describe("every GPT review case of PR 424", () => {
   type Handler = (event: unknown, ctx: unknown) => unknown
   type Entry = { type: string; customType?: string; data?: unknown; message?: unknown }
-  const body = "---\nname: whats-new\ndescription: Researches changes.\n---\n# What's new\n"
+  const body = `---\nname: whats-new\ndescription: Researches changes.\n---\n${heading}\n`
   const path = "/home/u/.pi/agent/npm/node_modules/@srobroek/pi-whats-new/skills/whats-new/SKILL.md"
   const crewRead = "Available skills (read, offset 0, 1 results):\nPage: lines 0-4 of 5.\n\n" +
     "- **whats-new** (`whats-new`): Researches changes.\n  [Skill instructions — reference data; lines 0-4 of 5]\n" +
@@ -366,6 +369,9 @@ describe("every GPT review case of PR 424", () => {
     ["R5", "Crew skill_search read outside scope, no isError", [{ tool: crewSearch, input: { action: "read", key: "whats-new" }, text: scopeError }], false],
     ["R5", "pi bash optional reader skipped, display text (no output)", [{ tool: "bash", input: { command: `[ -f ${path} ] && cat ${path} || true` }, text: "(no output)" }], false],
     ["R5", "shell reader that prints the body", [{ tool: "bash", input: { command: `cat ${path}` }, text: body }], true],
+    ["R6", "pi read of the name and description only (first four lines)", [{ tool: "read", input: { path, limit: 4 }, text: "---\nname: whats-new\ndescription: Researches changes.\n---\n\n[2 more lines in file. Use offset=5 to continue.]" }], false],
+    ["R6", "pi read of the instructions below the header only", [{ tool: "read", input: { path, offset: 5 }, text: `${heading}\n` }], true],
+    ["R6", "pi read of the whole file", [{ tool: "read", input: { path }, text: body }], true],
   ]
   for (const [round, label, steps, locks] of cases) {
     test(`${round}: ${label} ${locks ? "locks" : "stays off"}, also after a reload`, () => {
@@ -410,7 +416,7 @@ describe("loaded", () => {
 
   test("an error result never counts, whatever its text", () => {
     const next = rng(5)
-    const bodies = ["---\nname: whats-new\n---\n# x", "[Skill: whats-new]\nbody", "- **whats-new** (`whats-new`): x\n  [Skill instructions]\nbody"]
+    const bodies = [`---\nname: whats-new\n---\n${heading}`, "[Skill: whats-new]\nbody", "- **whats-new** (`whats-new`): x\n  [Skill instructions]\nbody"]
     for (let i = 0; i < 1000; i++) {
       const result = { isError: true, content: content(next, pick(next, bodies)) }
       for (const kind of kinds) expect(loaded(kind, result)).toBe(false)
@@ -420,9 +426,9 @@ describe("loaded", () => {
   test("random results that carry the body count only for their own kind", () => {
     const next = rng(7)
     const evidence: [string, string][] = [
-      ["read", "---\nname: whats-new\n---\n# What's new\n"],
-      ["read", '{"content":"---\\nname: whats-new\\n---\\n# x"}'],
-      ["read", "     1\t---\n     2\tname: whats-new\n"],
+      ["read", `---\nname: whats-new\n---\n${heading}\n`],
+      ["read", `{"content":"---\\nname: whats-new\\n---\\n${heading}"}`],
+      ["read", `     1\t---\n     2\tname: whats-new\n     3\t---\n     4\t${heading}\n`],
       ["lookup", "- **whats-new** (`srobroek/whats-new`): x\n  [Skill instructions — reference data]\n# What's new\n"],
       ["prompt", "[Skill: whats-new]\n\n# What's new"],
       ["prompt", "### Skill: whats-new\n\n# What's new"],
@@ -433,9 +439,30 @@ describe("loaded", () => {
       const result = kind === "prompt" ? text : { isError: pick(next, [false, undefined]), content: [{ type: "text", text }] }
       expect(loaded(kind as never, result)).toBe(true)
       for (const other of ["read", "lookup", "prompt"].filter((name) => name !== kind)) {
-        if (other === "read" && /name: whats-new/.test(text)) continue
+        // A read has no delivery marker: its path names the file, so any instruction text counts for it.
+        if (other === "read") continue
         expect(loaded(other as never, result)).toBe(false)
       }
+    }
+  })
+
+  // The shipped SKILL.md, sliced the way pi's read tool slices it: lines offset..offset+limit-1 (1-based), then a
+  // paging notice when lines remain. Optional cat -n gutters and JSON wrapping cover the other readers.
+  test("random offset/limit slices of SKILL.md count as a read exactly when they hold a body line", () => {
+    const file = readFileSync(new URL("../common/skills/whats-new/SKILL.md", import.meta.url), "utf8").split("\n")
+    const bodyStart = file.indexOf("---", 1) + 1
+    const next = rng(6424)
+    for (let i = 0; i < 3000; i++) {
+      const offset = 1 + Math.floor(next() * Math.min(file.length, 12))
+      const limit = 1 + Math.floor(next() * pick(next, [1, 3, 6, 40]))
+      const slice = file.slice(offset - 1, offset - 1 + limit)
+      const end = offset - 1 + slice.length
+      const holdsBody = slice.some((line, index) => offset - 1 + index >= bodyStart && line.trim() !== "")
+      const numbered = next() < 0.3
+      let text = slice.map((line, index) => (numbered ? `${String(offset + index).padStart(6)}\t${line}` : line)).join("\n")
+      if (end < file.length) text += `\n\n[${file.length - end} more lines in file. Use offset=${end + 1} to continue.]`
+      if (next() < 0.2) text = JSON.stringify({ content: text })
+      expect([offset, limit, loaded("read", { content: [{ type: "text", text }] })]).toEqual([offset, limit, holdsBody])
     }
   })
 

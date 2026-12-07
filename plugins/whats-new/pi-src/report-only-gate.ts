@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { isPiChildAgent } from "@srobroek/opencode-lib/pi-child-agent"
+import skillFile from "../common/skills/whats-new/SKILL.md" with { type: "text" }
 import { commandMutates, isDependencyFile } from "../shared/report-only.js"
 
 export const REPORT_ONLY_REASON =
@@ -74,8 +75,34 @@ export function runsWhatsNewSkillCommand(text: string): boolean {
  */
 export type LoadKind = "read" | "lookup" | "prompt"
 
-// The skill's frontmatter name line, as a read returns it: raw, after a line-number prefix, or JSON-escaped.
-const FRONTMATTER_NAME = /(?:^|\n|\\n)[ \t]*(?:\d+[ \t]*[:|\t→][ \t]*)?name:[ \t]*["']?whats-new["']?[ \t]*(?=\r?\n|\\n|$)/
+// One line of a read result: an optional line-number prefix (`cat -n`, a `N:` or `N|` gutter), then the text.
+const LINE_NUMBER = /^[ \t]*\d+[ \t]*[:|\t→][ \t]?/
+// The instruction body of the SKILL.md this package ships: its lines after the frontmatter's closing `---` that
+// hold a letter, trimmed. Frontmatter lines, blank lines and pure punctuation (a fence, a rule) are not in it.
+const BODY_LINES = new Set(
+  skillFile.split(/\r?\n/).slice(skillFile.split(/\r?\n/).indexOf("---", 1) + 1).map((line) => line.trim())
+    .filter((line) => /\p{L}/u.test(line)),
+)
+
+/**
+ * True when a read of SKILL.md delivered part of the instruction body: a line of content after the frontmatter's
+ * closing `---`. The read was already tied to the file by its path, so this looks only at what came back: each
+ * line as the reader shows it (a line-number gutter removed, JSON-wrapped or JSON-escaped text unwrapped) is
+ * checked against the shipped body. So a slice of the frontmatter alone, the reader's paging notice, or display
+ * text such as `(no output)` does not count, and any offset or limit slice that holds a body line does.
+ */
+function deliversBody(text: string): boolean {
+  let source = text
+  try {
+    const parsed: unknown = JSON.parse(text)
+    if (parsed && typeof parsed === "object" && typeof (parsed as { content?: unknown }).content === "string") {
+      source = (parsed as { content: string }).content
+    }
+  } catch {
+    // not JSON: the text is the file content as the reader shows it
+  }
+  return source.split(/\r?\n|\\n/).some((line) => BODY_LINES.has(line.replace(LINE_NUMBER, "").trim()))
+}
 // Crew skill_search's success block for the skill, on read and on a search that inlines the body.
 const CREW_LOOKUP_BODY = /(^|\n)- \*\*whats-new\*\* \(`(?:[^`\n]*\/)?whats-new`\):[^\n]*\n[ \t]*\[Skill instructions[^\n]*\n[ \t]*\S/
 const PROMPT_BODIES = [
@@ -86,7 +113,7 @@ const PROMPT_BODIES = [
 
 /**
  * The one success predicate for every load path: true only when `result` shows the whats-new SKILL.md body was
- * delivered. A read needs a non-empty body carrying the skill's frontmatter name; a Crew lookup needs
+ * delivered. A read needs part of the instruction body after the frontmatter (`deliversBody`); a Crew lookup needs
  * skill_search's success block for the skill; a prompt needs a delivery header followed by a body. An error
  * result, an empty body, display text such as `Error: ...` or `(no output)`, or a shape it does not know is
  * false. `result` is a tool result (`{ isError, content }`) or, for a prompt, the text itself.
@@ -103,7 +130,7 @@ export function loaded(kind: LoadKind, result: unknown): boolean {
     return false
   }
   if (text.trim() === "" || /^\s*Error\b/.test(text)) return false
-  if (kind === "read") return FRONTMATTER_NAME.test(text)
+  if (kind === "read") return deliversBody(text)
   if (kind === "lookup") return CREW_LOOKUP_BODY.test(text)
   if (kind === "prompt") return PROMPT_BODIES.some((shape) => shape.test(text))
   return false
