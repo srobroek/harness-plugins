@@ -129,6 +129,32 @@ WRITE_SCHEMA = {
 }
 
 REFUTE_BATCH = 10
+VERDICTS = ("KEEP", "DOWNGRADE", "DROP")
+
+
+def verdict_value(v):
+    """The report's verdict (KEEP, DOWNGRADE or DROP) of a well-formed reply item, else None.
+
+    report.schema.json accepts only those three, with a rationale; anything else, UNSURE
+    included, leaves its finding open.
+    """
+    if not isinstance(v, dict):
+        return None
+    value = v.get("verdict")
+    value = value.strip().upper() if isinstance(value, str) else ""
+    rationale = v.get("rationale")
+    if value not in VERDICTS or not isinstance(rationale, str) or not rationale.strip():
+        return None
+    return value
+
+
+def as_list(value):
+    return value if isinstance(value, list) else []
+
+
+def nth(items, i):
+    # ctx.parallel returns one result per thunk; a short list must not drop a lens or batch.
+    return items[i] if isinstance(items, list) and i < len(items) else None
 
 
 def is_number(text):
@@ -235,7 +261,7 @@ async def workflow(ctx):
             schema=SCAN_SCHEMA,
         )
         if scan:
-            gaps.extend(scan.get("gaps") or [])
+            gaps.extend(as_list(scan.get("gaps")))
         else:
             gaps.append("scan: no result; lenses read the code without scan hits")
 
@@ -253,6 +279,7 @@ async def workflow(ctx):
                 f"{scan_json}; design sources {design or []}. Read these references first: "
                 f"{', '.join(refs)}. List every reference you read in references_read."
             )
+            last = None
             for attempt in range(2):
                 r = await ctx.agent(
                     brief,
@@ -263,13 +290,17 @@ async def workflow(ctx):
                     schema=LENS_SCHEMA,
                 )
                 if r:
-                    read = [str(x) for x in (r.get("references_read") or [])]
+                    last = r
+                    read = [str(x) for x in as_list(r.get("references_read"))]
                     missing = [p for p in refs if not any(p.split("/")[-1] in x for x in read)]
                     if not missing:
                         return {"lens": lens, "unread": [], **r}
                     if attempt == 1:
                         return {"lens": lens, "unread": missing, **r}
                     brief = brief + f"\nYour last reply did not read: {', '.join(missing)}. Read them now."
+            if last:
+                # The retry for unread references got no reply: keep the first reply's findings.
+                return {"lens": lens, "unread": missing, **last}
             raise ValueError(f"lens {lens}: no reply")
 
         return run
@@ -277,11 +308,13 @@ async def workflow(ctx):
     lens_out = await ctx.parallel([lens_task(lens) for lens in run_lenses])
     replies = []
     failed = []
-    for lens, r in zip(run_lenses, lens_out or []):
+    for i, lens in enumerate(run_lenses):
+        r = nth(lens_out, i)
         if r:
             replies.append(r)
             if r.get("unread"):
                 gaps.append(f"lens {lens}: references not read: {', '.join(r.get('unread'))}")
+            gaps.extend(f"lens {lens}: {g}" for g in as_list(r.get("gaps")))
         else:
             failed.append(lens)
             gaps.append(f"lens {lens}: no reply after one retry")
@@ -304,12 +337,13 @@ async def workflow(ctx):
         cwd=repo,
         schema=FINDINGS_SCHEMA,
     )
-    findings = (merged or {}).get("findings") or []
+    findings = as_list((merged or {}).get("findings"))
     if not merged:
-        gaps.append("merge: no result; findings are the raw lens replies")
-        findings = [f for r in replies for f in (r.get("findings") or [])]
+        lost = f"; earlier lenses outside {only} are not included" if only else ""
+        gaps.append(f"merge: no result; findings are the raw lens replies{lost}")
+        findings = [f for r in replies for f in as_list(r.get("findings"))]
     else:
-        gaps.extend(merged.get("gaps") or [])
+        gaps.extend(as_list(merged.get("gaps")))
     findings, renumbered = number_findings(findings)
     gaps.extend(renumbered)
 
@@ -363,7 +397,7 @@ async def workflow(ctx):
                         f"Research: {research}. Findings: {pending}"
                     )
                     if attempt == 1:
-                        brief += "\nYour last reply left these findings without a verdict; answer them now."
+                        brief += "\nYour last reply left these findings without a valid KEEP, DOWNGRADE or DROP verdict and rationale; answer them now."
                     r = await ctx.agent(
                         brief,
                         label=f"refute:{n}" if attempt == 0 else f"refute:{n}:retry",
@@ -372,19 +406,35 @@ async def workflow(ctx):
                         schema=VERDICTS_SCHEMA,
                     )
                     ids = set(str(f["id"]) for f in pending)
-                    answered = set()
-                    for v in (r or {}).get("verdicts") or []:
+                    valid = {}
+                    invalid = set()
+                    for v in as_list((r if isinstance(r, dict) else {}).get("verdicts")):
+                        if not isinstance(v, dict):
+                            notes.append(f"refute batch {n}: rejected invalid verdict item {v!r}; not an object")
+                            continue
                         vid = str(v.get("finding_id", ""))
                         owner = verdict_owner(vid, ids)
                         if owner is None:
                             notes.append(f"refute batch {n}: rejected verdict for unknown id {vid!r}")
                             continue
-                        if vid in seen:
+                        if vid in seen or vid in valid:
                             notes.append(f"refute batch {n}: rejected repeated verdict for {vid!r}")
                             continue
+                        value = verdict_value(v)
+                        if value is None:
+                            # I4: only KEEP, DOWNGRADE or DROP with a rationale closes a finding.
+                            notes.append(
+                                f"refute batch {n}: rejected invalid verdict {v.get('verdict')!r} for {vid!r}; "
+                                "needs KEEP, DOWNGRADE or DROP with a rationale"
+                            )
+                            invalid.add(owner)
+                            continue
+                        valid[vid] = (owner, {**v, "verdict": value})
+                    # A finding closes when it has a valid verdict and no invalid one in this reply.
+                    answered = set(o for o, _ in valid.values()) - invalid
+                    for vid, (owner, v) in valid.items():
                         seen.add(vid)
                         accepted.append(v)
-                        answered.add(owner)
                     pending = [f for f in pending if str(f["id"]) not in answered]
                     if not pending:
                         break
@@ -395,7 +445,8 @@ async def workflow(ctx):
             return run
 
         refuted = await ctx.parallel([refute_task(n, b) for n, b in enumerate(batches)])
-        for n, r in enumerate(refuted or []):
+        for n in range(len(batches)):
+            r = nth(refuted, n)
             if r:
                 verdicts.extend(r.get("verdicts") or [])
                 gaps.extend(r.get("gaps") or [])
@@ -424,7 +475,7 @@ async def workflow(ctx):
     if not written or not written.get("files"):
         raise RuntimeError("write: no run files written; rerun from the write step")
 
-    dropped = len([v for v in verdicts if str(v.get("verdict", "")).upper() == "DROP"])
+    dropped = len([v for v in verdicts if v.get("verdict") == "DROP"])
     return {
         "run_dir": run_dir,
         "lenses_run": run_lenses,

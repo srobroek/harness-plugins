@@ -217,6 +217,146 @@ class CodeChallengeWorkflow(unittest.TestCase):
         self.assertEqual(out["refuted"], 11)
         self.assertFalse([g for g in out["gaps"] if g.startswith("refute")])
 
+    # I4: a finding leaves the open set only on an explicit KEEP, DOWNGRADE or DROP verdict.
+    # UNSURE, a missing reply or a malformed reply keeps it open, after one retry.
+
+    def one_finding(self, refute):
+        one = [{"id": "F1", "lens": "scope", "impact": "high"}]
+        ctx = Ctx(args(), dict(answers(refute), merge={"findings": one}))
+        return ctx, run(ctx)
+
+    def refute_labels(self, ctx):
+        return [label for label, _ in ctx.calls if label.startswith("refute")]
+
+    BAD_VERDICTS = [
+        {"finding_id": "F1", "verdict": "UNSURE", "rationale": "not enough evidence"},
+        {"finding_id": "F1", "verdict": "", "rationale": "cited"},
+        {"finding_id": "F1", "verdict": None, "rationale": "cited"},
+        {"finding_id": "F1", "rationale": "cited"},
+        {"finding_id": "F1", "verdict": "KEEP", "rationale": ""},
+        {"finding_id": "F1", "verdict": "KEEP"},
+        "F1 KEEP",
+    ]
+
+    def test_invalid_verdict_on_both_attempts_keeps_finding_open(self):
+        for bad in self.BAD_VERDICTS:
+            ctx, out = self.one_finding({"verdicts": [bad]})
+            self.assertEqual(self.refute_labels(ctx), ["refute:0", "refute:0:retry"], bad)
+            self.assertEqual(out["refuted"], 0, bad)
+            self.assertTrue(any("finding F1 has no verdict" in g for g in out["gaps"]), bad)
+            self.assertTrue(any("rejected invalid verdict" in g for g in out["gaps"]), bad)
+
+    def test_invalid_verdict_then_valid_retry_clears_finding(self):
+        for bad in self.BAD_VERDICTS:
+            def refute(label, _prompt, bad=bad):
+                return {"verdicts": [verdict("F1")]} if label.endswith(":retry") else {"verdicts": [bad]}
+
+            ctx, out = self.one_finding(refute)
+            self.assertEqual(self.refute_labels(ctx), ["refute:0", "refute:0:retry"], bad)
+            self.assertEqual(out["refuted"], 1, bad)
+            self.assertFalse(any("has no verdict" in g for g in out["gaps"]), bad)
+
+    def test_valid_verdict_then_invalid_retry_keeps_first_answer(self):
+        # The retry carries only the open finding; a bad retry never undoes a valid answer.
+        two = [{"id": f"F{i}", "lens": "scope", "impact": "high"} for i in (1, 2)]
+
+        def refute(label, _prompt):
+            if label.endswith(":retry"):
+                return {"verdicts": [{"finding_id": "F2", "verdict": "UNSURE", "rationale": "x"}]}
+            return {"verdicts": [verdict("F1"), {"finding_id": "F2", "verdict": "MAYBE", "rationale": "x"}]}
+
+        ctx = Ctx(args(), dict(answers(refute), merge={"findings": two}))
+        out = run(ctx)
+        retry_prompt = [p for label, p in ctx.calls if label == "refute:0:retry"][0]
+        self.assertNotIn("'F1'", retry_prompt)
+        self.assertIn("'F2'", retry_prompt)
+        self.assertEqual(out["refuted"], 1)
+        self.assertTrue(any("finding F2 has no verdict" in g for g in out["gaps"]))
+        self.assertFalse(any("finding F1 has no verdict" in g for g in out["gaps"]))
+
+    def test_missing_reply_is_retried_and_keeps_finding_open(self):
+        for reply in (None, {}, {"verdicts": []}, {"verdicts": "KEEP"}):
+            ctx, out = self.one_finding(reply)
+            self.assertEqual(self.refute_labels(ctx), ["refute:0", "refute:0:retry"], reply)
+            self.assertEqual(out["refuted"], 0, reply)
+            self.assertTrue(any("finding F1 has no verdict" in g for g in out["gaps"]), reply)
+
+    def test_split_part_with_invalid_verdict_keeps_parent_open(self):
+        def refute(label, _prompt):
+            if label.endswith(":retry"):
+                return {"verdicts": [verdict("F1.2")]}
+            return {"verdicts": [verdict("F1.1"), {"finding_id": "F1.2", "verdict": "UNSURE", "rationale": "x"}]}
+
+        ctx, out = self.one_finding(refute)
+        self.assertEqual(self.refute_labels(ctx), ["refute:0", "refute:0:retry"])
+        self.assertEqual(out["refuted"], 2)
+        self.assertFalse(any("has no verdict" in g for g in out["gaps"]))
+
+    def test_verdict_value_is_normalised_for_the_report(self):
+        ctx, out = self.one_finding({"verdicts": [{"finding_id": "F1", "verdict": " drop ", "rationale": "c"}]})
+        self.assertEqual(out["refuted"], 1)
+        self.assertEqual(out["dropped"], 1)
+        write = [p for label, p in ctx.calls if label == "write"][0]
+        self.assertIn("'verdict': 'DROP'", write.split("Verdicts:")[1])
+
+    # I5: every gap produced at any stage reaches the returned gap list.
+
+    def test_lens_gaps_reach_returned_gaps(self):
+        lens = {
+            "verdict": "ok", "findings": [], "references_read": ["lens-scope.md", "evidence.md"],
+            "gaps": ["One file could not be read"],
+        }
+        ctx = Ctx(args(), dict(answers({"verdicts": [verdict(f"F{i}") for i in range(1, 11)]}), **{"lens:": lens}))
+        out = run(ctx)
+        self.assertIn("lens scope: One file could not be read", out["gaps"])
+
+    def test_gaps_from_every_stage_reach_returned_gaps(self):
+        found = [{"id": "F1", "lens": "hand-rolled-library", "impact": "high"}]
+        lens = {
+            "verdict": "ok", "findings": found, "references_read": ["lens-scope.md", "evidence.md"],
+            "gaps": ["lens-gap"],
+        }
+        a = {
+            "scan": {"scan_json": "/run/scan.json", "gaps": ["scan-gap"]},
+            "lens:": lens,
+            "merge": {"findings": found, "gaps": ["merge-gap"]},
+            "research": {"finding_id": "F1", "candidates": []},
+            "refute:": {"verdicts": [verdict("F1")]},
+            "write": {"files": ["/run/findings.json"]},
+        }
+        ctx = Ctx(args(), a)
+        out = run(ctx)
+        for g in ("scan-gap", "lens scope: lens-gap", "merge-gap"):
+            self.assertIn(g, out["gaps"])
+        write = [p for label, p in ctx.calls if label == "write"][0]
+        self.assertIn(repr(out["gaps"]), write)
+
+    def test_lens_retry_without_reply_keeps_first_reply(self):
+        # A lens that answered once keeps its findings when the retry for unread references fails.
+        first = {"verdict": "ok", "findings": [{"id": "F1", "lens": "scope"}], "references_read": []}
+
+        def lens(label, _prompt):
+            return None if label.endswith(":retry") else first
+
+        ctx = Ctx(args(depth="quick"), dict(answers({"verdicts": []}), **{"lens:": lens}, merge=None))
+        out = run(ctx)
+        self.assertEqual(out["failed_lenses"], [])
+        self.assertEqual(out["findings"], 1)
+        self.assertTrue(any("references not read" in g for g in out["gaps"]))
+
+    def test_short_parallel_result_is_a_gap_not_a_silent_drop(self):
+        class ShortCtx(Ctx):
+            async def parallel(self, thunks):
+                for t in thunks:
+                    await t()
+                return []
+
+        ctx = ShortCtx(args(), answers({"verdicts": [verdict(f"F{i}") for i in range(1, 11)]}))
+        out = run(ctx)
+        self.assertEqual(out["failed_lenses"], ["scope"])
+        self.assertTrue(any("lens scope: no reply" in g for g in out["gaps"]))
+        self.assertTrue(any("refute batch 0: failed" in g for g in out["gaps"]))
+
 
 if __name__ == "__main__":
     unittest.main()
