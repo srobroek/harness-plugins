@@ -9,6 +9,9 @@ test.each([
   ["parley_ask", true],
   ["parley.wait", true],
   ["tools.parley_end", true],
+  ["ask_question", true],
+  ["mcp__kirocrew_core__ask_question", true],
+  ["mcp__kirocrew_core__spawn_run", false],
   ["read", false],
   ["autopilot_log", false],
 ])("isAskTool(%p) is %p", (tool, expected) => {

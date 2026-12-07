@@ -18,7 +18,7 @@ You drive one SpecKit feature from idea to an analyzed, approved plan whose task
 
 ## Talking to the user
 
-Ask through the `question` tool; with the parley plugin attached it opens as a parley round. For several related questions at once (clarify rounds, analyze findings, approvals), call `tools.parley_ask` through `execute` with one typed question per item, your recommendation preselected and a one-line rationale. If it returns `unavailable`, use `question`. Never infer an answer, and never treat silence or unattended mode as approval.
+Ask the user with the question tool this harness gives you; if none, ask in plain text. For several related questions at once (clarify rounds, analyze findings, approvals), ask them as one round with one question per item, your recommendation preselected and a one-line rationale. Never infer an answer, and never treat silence or unattended mode as approval.
 
 ## Entry paths
 

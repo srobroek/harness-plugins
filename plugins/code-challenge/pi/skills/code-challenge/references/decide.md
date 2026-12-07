@@ -8,7 +8,7 @@ Order by impact, then evidence tier (`proven` and `measured` first), then low bl
 
 ### Interactive
 
-Offer findings through `parley_ask` (fallback: the `question` tool) in batches of up to 12, highest impact first. Each question shows the finding id, title, evidence tier, `test_protection`, the proposal and a recommended answer. Choices: accept, defer, reject. Log each answer to `decisions.jsonl` with `by: user`. Findings the user does not reach stay `deferred`.
+Offer findings in batches of up to 12, highest impact first. Ask the user with the question tool this harness gives you; if none, ask in plain text. Each question shows the finding id, title, evidence tier, `test_protection`, the proposal and a recommended answer. Choices: accept, defer, reject. Log each answer to `decisions.jsonl` with `by: user`. Findings the user does not reach stay `deferred`.
 
 ### Autonomous
 

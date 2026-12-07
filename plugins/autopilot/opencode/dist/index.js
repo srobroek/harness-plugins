@@ -1889,9 +1889,9 @@ function usesMergeQueue(rules) {
 }
 
 // plugins/autopilot/shared/policy.ts
-var ASK_TOOLS = new Set(["question", "parley_ask", "parley_wait", "parley_end", "ask_user", "ask_followup_question"]);
+var ASK_TOOLS = new Set(["question", "parley_ask", "parley_wait", "parley_end", "ask_user", "ask_followup_question", "ask_question"]);
 function isAskTool(tool) {
-  const name = tool.replace(/^tools\./, "").replace(/[.-]/g, "_").toLowerCase();
+  const name = tool.replace(/^tools\./, "").replace(/[.-]/g, "_").toLowerCase().replace(/^mcp__.*__/, "");
   return ASK_TOOLS.has(name);
 }
 var DENY_QUESTION = "autopilot is armed: never ask the user. Decide reversible items, log them with autopilot_log (type decision), park irreversible ones as a blocker, and continue.";

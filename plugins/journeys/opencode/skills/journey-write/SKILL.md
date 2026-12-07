@@ -46,7 +46,7 @@ subagent), owner-supplied statements from the invocation stand in for
 grilling answers; anything they don't cover goes to your report as an open
 question.
 
-Grill with the `question` tool (`AskUserQuestion` in Claude Code), up to 4 questions per round:
+Grill in rounds of up to 4 questions. Ask the user with the question tool this harness gives you; if none, ask in plain text:
 
 - Each question states a **tension** -- why the answer isn't obvious, what
   breaks under each reading -- then offers 2 to 4 concrete, mutually exclusive

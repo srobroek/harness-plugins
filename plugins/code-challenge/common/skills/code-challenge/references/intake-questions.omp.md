@@ -1,6 +1,6 @@
 # Intake questions
 
-Phase INTAKE. Ask in one batch with `parley_ask`; fall back to the `ask` tool when parley is absent. Put a recommended answer on every question. Autonomous mode asks only what the command arguments and the repository cannot answer, and logs each inference to `decisions.jsonl` with kind `inference`.
+Phase INTAKE. Ask in one batch. Ask the user with the question tool this harness gives you; if none, ask in plain text. Put a recommended answer on every question. Autonomous mode asks only what the command arguments and the repository cannot answer, and logs each inference to `decisions.jsonl` with kind `inference`.
 
 | # | Question | Default when unanswered | Inferred from (autonomous) |
 |---|---|---|---|

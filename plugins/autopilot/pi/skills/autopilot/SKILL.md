@@ -12,8 +12,9 @@ you to.
 ## Setup (the only time you ask)
 
 1. The command prompt lists the values the command line gave and the values it
-   left out. Ask every missing value in ONE `parley_ask` round. Without parley,
-   ask them all in one message and end the turn until the user answers.
+   left out. Ask every missing value in ONE round. Ask the user with the question
+   tool this harness gives you; if none, ask them all in one plain-text message and
+   end the turn until the user answers.
    Recommend an answer for each value:
    - scope: one of these:
      - an epic id or a bead id
