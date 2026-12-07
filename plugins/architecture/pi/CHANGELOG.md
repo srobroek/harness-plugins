@@ -1,3 +1,5 @@
+## architecture [0.15.3](https://github.com/srobroek/harness-plugins/compare/architecture--v0.15.2...architecture--v0.15.3) (2026-12-07)
+
 ## architecture [0.15.2](https://github.com/srobroek/harness-plugins/compare/architecture--v0.15.1...architecture--v0.15.2) (2026-12-05)
 
 ### Bug Fixes
