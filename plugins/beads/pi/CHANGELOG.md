@@ -1,3 +1,5 @@
+## beads [2.7.3](https://github.com/srobroek/harness-plugins/compare/beads--v2.7.2...beads--v2.7.3) (2026-12-07)
+
 ## beads [2.7.2](https://github.com/srobroek/harness-plugins/compare/beads--v2.7.1...beads--v2.7.2) (2026-12-07)
 
 ### Bug Fixes
