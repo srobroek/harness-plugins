@@ -274,10 +274,10 @@ message it sends is a `session.synthetic` with `metadata.source: "srobroek.beads
   one lease twice, and each instance clears its own on cleanup.
 - **Claims from before actors named the host.** An actor is `<harness>/<host>/<session>...`. A
   session resumed across the upgrade may hold a claim under its old actor, the same actor without
-  the host segment, and bd refuses `bd close` and `bd heartbeat` on it because the assignee is not
-  `BD_ACTOR`. When a failed `bd close` or `bd heartbeat` of that bead names the session's own
+  the host segment, and bd refuses `bd close`, `bd heartbeat`, `bd update --claim` and `bd claim` on it because the assignee is not
+  `BD_ACTOR`. When a failed `bd close`, `bd heartbeat`, `bd update --claim` or `bd claim` of that bead names the session's own
   pre-host actor as the whole holder, the plugin adds the command that moves the claim to the
-  tool result (OpenCode and pi; Claude Code has no hook on bd's output):
+  tool result (OpenCode and pi) or, on Claude Code, as `PostToolUseFailure` context:
 
   ```sh
   bd update <ID> -a <NEW> --if-assignee <OLD> --if-status in_progress
@@ -285,8 +285,8 @@ message it sends is a `session.synthetic` with `metadata.source: "srobroek.beads
 
   `<NEW>` is the session's `BD_ACTOR` and `<OLD>` the pre-host actor. The command repeats the
   ledger the refused one chose (a `BEADS_DIR=` prefix, `--db`, `--database`, `-C`/`--directory`,
-  `--global`). The hint appears only for a refused command that is one plain `bd close` or
-  `bd heartbeat` (no `;`, `&&`, pipe, substitution or wrapper), with no `--actor` or
+  `--global`). The hint appears only for a refused command that is one plain `bd close`,
+  `bd heartbeat`, `bd update --claim` or `bd claim` (no `;`, `&&`, pipe, substitution or wrapper), with no `--actor` or
   `BD_ACTOR`/`BEADS_ACTOR` of its own, and whose ledger selectors hold no expansion. A command
   that succeeded, or one that only prints an old refusal, gets nothing. The guards make bd move
   the claim only while it is still held by `<OLD>` and `in_progress`. The agent runs the command,

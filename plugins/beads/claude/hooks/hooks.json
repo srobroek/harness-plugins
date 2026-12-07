@@ -35,6 +35,18 @@
           }
         ]
       }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if command -v bun >/dev/null 2>&1; then bun \"${CLAUDE_PLUGIN_ROOT}/dist/claude-hook.js\" post-tool-use-failure; fi; exit 0",
+            "timeout": 30
+          }
+        ]
+      }
     ]
   }
 }

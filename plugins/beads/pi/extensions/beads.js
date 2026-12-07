@@ -1036,6 +1036,31 @@ function jsonErrors(output) {
   }
   return errors;
 }
+var CLAIM_REFUSAL = /issue already claimed by (.+?)\s*$/;
+var CLAIM_REFUSAL_ID = /(?:updating|claiming|claim)\s+(?:issue\s+)?(\S+?):/;
+function claimRefusals(output, fallback) {
+  const found = [];
+  for (const entry of output.matchAll(/\{[^{}]*?"id"\s*:\s*("(?:[^"\\]|\\.)*")\s*,\s*"error"\s*:\s*("(?:[^"\\]|\\.)*")/g)) {
+    try {
+      const id = JSON.parse(entry[1]);
+      const error = JSON.parse(entry[2]);
+      const holder = typeof error === "string" ? CLAIM_REFUSAL.exec(error)?.[1] : undefined;
+      if (typeof id === "string" && holder !== undefined)
+        found.push([id, holder]);
+    } catch {}
+  }
+  if (found.length > 0)
+    return found;
+  for (const line of output.split(`
+`)) {
+    const holder = CLAIM_REFUSAL.exec(line)?.[1];
+    if (holder === undefined)
+      continue;
+    const id = CLAIM_REFUSAL_ID.exec(line)?.[1] ?? (fallback.length === 1 ? fallback[0] : undefined);
+    found.push([id, holder]);
+  }
+  return found;
+}
 var SAFE_WORD = /^[A-Za-z0-9._/][A-Za-z0-9._/:@+=-]*$/;
 var shellWord = (word) => SAFE_WORD.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
 var ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
@@ -1095,19 +1120,27 @@ function legacyReassignHint(input) {
   if (legacy === undefined)
     return;
   const refused = refusedCommand(command);
-  if (refused === undefined || refused.verb !== "close" && refused.verb !== "heartbeat")
+  if (refused === undefined)
+    return;
+  const claims = refused.verb === "claim" || refused.verb === "update" && refused.words.includes("--claim");
+  if (refused.verb !== "close" && refused.verb !== "heartbeat" && !claims)
     return;
   const ids = new Set;
-  const named = (id) => id !== undefined && refused.words.includes(id);
+  const isNamed = (id) => id !== undefined && refused.words.includes(id);
   if (refused.verb === "close")
     for (const [, id, holder, caller] of output.matchAll(CLOSE_REFUSAL)) {
-      if (named(id) && holder === legacy && caller === actor)
+      if (isNamed(id) && holder === legacy && caller === actor)
         ids.add(id);
     }
-  else
+  else if (claims) {
+    const named = refused.words.filter((word) => !word.startsWith("-"));
+    for (const [id, holder] of claimRefusals(output, named.slice(0, 1)))
+      if (id !== undefined && refused.words.includes(id) && holder === legacy)
+        ids.add(id);
+  } else
     for (const text of [...jsonErrors(output), output])
       for (const [, id, holder] of text.matchAll(HEARTBEAT_REFUSAL))
-        if (named(id) && holder === legacy)
+        if (isNamed(id) && holder === legacy)
           ids.add(id);
   if (ids.size === 0)
     return;

@@ -292,6 +292,13 @@ describe("a refused close or heartbeat over this session's pre-host actor", () =
     expect((await result("bd --db /a/.beads heartbeat proj-1", refusal))?.content?.[1]?.text).toStartWith(move("bd --db /a/.beads"))
   })
 
+  test("a refused claim shows the guarded move", async () => {
+    const refusal = "Error updating proj-1: updating issue: issue already claimed by pi/root"
+    expect((await result("bd update proj-1 --claim", refusal))?.content?.[1]?.text).toStartWith(move())
+    expect((await result("bd claim proj-1", refusal))?.content?.[1]?.text).toStartWith(move())
+    expect(await result("bd update proj-1 --claim", "Error updating proj-1: updating issue: issue already claimed by pi/other")).toBeUndefined()
+  })
+
   test("another holder's refusal is left as bd printed it", async () => {
     expect(await result("bd close proj-1", closeRefusal("pi/other"))).toBeUndefined()
     expect(await result("bd heartbeat proj-1", "Error: heartbeat proj-1: issue already claimed by pi/root backup")).toBeUndefined()

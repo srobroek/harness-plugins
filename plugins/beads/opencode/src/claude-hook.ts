@@ -4,6 +4,8 @@
  *   bun dist/claude-hook.js session-start  # SessionStart: `bd prime` and the session-start
  *                                          # advisories as context, BEADS_DIR for later shells
  *   bun dist/claude-hook.js pre-tool-use   # PreToolUse on Bash: the shell gates
+ *   bun dist/claude-hook.js post-tool-use-failure  # PostToolUseFailure on Bash: the guarded reassign
+ *                                          # when bd refused a claim held by this session's old actor
  *
  * The decision is the one the OpenCode plugin runs on `shell` (`decideShell`): a data-safety
  * refusal becomes `permissionDecision: "deny"`, a rewrite becomes `updatedInput`, and
@@ -16,7 +18,7 @@
 
 import { randomUUID } from "node:crypto"
 import { appendFileSync } from "node:fs"
-import { actorHost } from "@srobroek/opencode-lib/beads-host"
+import { actorHost, legacyReassignHint } from "@srobroek/opencode-lib/beads-host"
 import { type BdRun, lifecycleBdEnvironment, runBdResult } from "./gate-admission.ts"
 import { readPrime } from "./prime.ts"
 import { type StartDeps, sessionStartAdvisories } from "./session-start.ts"
@@ -32,6 +34,8 @@ export type HookInput = {
   tool_use_id?: string
   agent_id?: string
   agent_type?: string
+  /** PostToolUseFailure: the failure text, `Exit code N` first for a Bash command. */
+  error?: string
 }
 
 export type PreToolUseOutput = {
@@ -43,6 +47,8 @@ export type PreToolUseOutput = {
     additionalContext?: string
   }
 }
+
+export type PostToolUseFailureOutput = { hookSpecificOutput: { hookEventName: "PostToolUseFailure"; additionalContext: string } }
 
 export type SessionStartOutput = { hookSpecificOutput: { hookEventName: "SessionStart"; additionalContext: string } }
 
@@ -125,6 +131,21 @@ export async function claudeDecision(input: HookInput, deps: ClaudeDeps): Promis
   }
 }
 
+/**
+ * The PostToolUseFailure answer for one failed Bash call: the guarded reassign when bd refused a close, heartbeat
+ * or claim over this session's own actor from before actors named the host. `undefined` leaves bd's text alone.
+ */
+export function claudeFailureDecision(input: HookInput, deps: Pick<ClaudeDeps, "env">): PostToolUseFailureOutput | undefined {
+  if (input.tool_name !== "Bash") return undefined
+  const command = input.tool_input?.command
+  if (typeof command !== "string" || typeof input.error !== "string") return undefined
+  const env = deps.env
+  const actor = claudeActor(input, actorHost(env)) ?? (env.BEADS_ACTOR || env.BD_ACTOR || undefined)
+  const hint = legacyReassignHint({ command, output: input.error, failed: true, actor, host: actorHost(env) })
+  if (hint === undefined) return undefined
+  return { hookSpecificOutput: { hookEventName: "PostToolUseFailure", additionalContext: hint } }
+}
+
 /** `bd prime` and the advisories within `cap`: advisories go first, from the last, then `bd prime` is cut. */
 export function sessionContext(prime: string, advisories: readonly string[], cap = CONTEXT_CAP): string {
   const text = (kept: readonly string[]) => [prime, ...kept].filter((part) => part !== "").join("\n\n")
@@ -176,6 +197,9 @@ async function main(argv: string[]): Promise<void> {
     const input = JSON.parse(await Bun.stdin.text()) as HookInput
     if (subcommand === "pre-tool-use") {
       const output = await claudeDecision(input, { env: process.env, budgetMs: hookBudgetMs(process.env) })
+      if (output !== undefined) await Bun.write(Bun.stdout, JSON.stringify(output))
+    } else if (subcommand === "post-tool-use-failure") {
+      const output = claudeFailureDecision(input, { env: process.env })
       if (output !== undefined) await Bun.write(Bun.stdout, JSON.stringify(output))
     } else if (subcommand === "session-start") {
       const { output, exports } = await sessionStart(input, { env: process.env })

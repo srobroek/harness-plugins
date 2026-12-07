@@ -705,6 +705,7 @@
           ],
           "rules": [],
           "hooks": [
+            "PostToolUseFailure",
             "PreToolUse",
             "SessionStart"
           ],

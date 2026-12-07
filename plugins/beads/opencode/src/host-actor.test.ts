@@ -175,4 +175,26 @@ describe("the guarded reassign hint for a refused close or heartbeat", () => {
     const text = legacyReassignHint({ command: "bd close proj-1", output: close("proj-1", "pi/s 1", odd), failed: true, actor: odd, host: "pace" })
     expect(text).toStartWith("bd update proj-1 -a 'pi/pace/s 1' --if-assignee 'pi/s 1' --if-status in_progress\n")
   })
+
+  const claimJson = (id: string, holder: string) =>
+    JSON.stringify({ error: "1 of 1 issues failed to update", failed: [{ id, error: `updating issue: issue already claimed by ${holder}` }], schema_version: 1 })
+  const claimText = (id: string, holder: string) => `Error updating ${id}: updating issue: issue already claimed by ${holder}`
+
+  test("a refused bd update --claim or bd claim over this session's own legacy actor shows the same move", () => {
+    expect(hint("bd update proj-1 --claim", claimText("proj-1", legacy))).toStartWith(`${move("proj-1")}\n`)
+    expect(hint("bd update proj-1 --claim --json", claimJson("proj-1", legacy))).toStartWith(`${move("proj-1")}\n`)
+    expect(hint("bd --db /a/.beads update proj-1 --claim", claimText("proj-1", legacy))).toStartWith(`${move("proj-1", "bd --db /a/.beads")}\n`)
+    expect(hint("bd claim proj-1", "Error: issue already claimed by pi/s1")).toStartWith(`${move("proj-1")}\n`)
+    expect(hint("bd claim proj-1 --json", claimJson("proj-1", legacy))).toStartWith(`${move("proj-1")}\n`)
+  })
+
+  test("a refused claim held by another actor, another bead, or an update that is no claim gets no hint", () => {
+    expect(hint("bd update proj-1 --claim", claimText("proj-1", "pi/s2"))).toBeUndefined()
+    expect(hint("bd update proj-1 --claim", claimText("proj-1", `${legacy} backup`))).toBeUndefined()
+    expect(hint("bd update proj-1 --claim --json", claimJson("proj-1", "pi/s2"))).toBeUndefined()
+    expect(hint("bd update proj-9 --claim", claimText("proj-1", legacy))).toBeUndefined()
+    expect(hint("bd update proj-1 --status open", claimText("proj-1", legacy))).toBeUndefined()
+    expect(hint("bd update proj-1 --claim", claimText("proj-1", legacy), { failed: false })).toBeUndefined()
+    expect(hint("bd --actor x update proj-1 --claim", claimText("proj-1", legacy))).toBeUndefined()
+  })
 })

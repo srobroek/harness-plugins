@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { NO_WORKAROUND } from "@srobroek/opencode-lib/bd-embedded-write-lock"
-import { type ClaudeDeps, CONTEXT_CAP, claudeDecision, type HookInput, sessionContext, sessionStart } from "./claude-hook.ts"
+import { type ClaudeDeps, CONTEXT_CAP, claudeDecision, claudeFailureDecision, type HookInput, sessionContext, sessionStart } from "./claude-hook.ts"
 
 let root = ""
 beforeAll(() => {
@@ -198,5 +198,32 @@ describe("a session started from another repository's pinned shell", () => {
     // The gates see no store either, so the write runs as typed, not under A's lock.
     const output = await claudeDecision(bash("bd create --title t", { cwd: bare }), { ...deps(), env: inherited(a) })
     expect(output?.hookSpecificOutput.updatedInput).toBeUndefined()
+  })
+})
+
+describe("claudeFailureDecision", () => {
+  const env = { PATH: process.env.PATH, BD_ACTOR: "claude/pace/s1/coder/a1", BEADS_ACTOR: undefined }
+  const failed = (command: string, error: string, extra: Partial<HookInput> = {}): HookInput => ({ ...bash(command), error, ...extra })
+  const refusal = "Exit code 1\nError updating proj-1: updating issue: issue already claimed by claude/s1/coder/a1"
+  const move = "bd update proj-1 -a claude/pace/s1/coder/a1 --if-assignee claude/s1/coder/a1 --if-status in_progress"
+
+  test("a refused claim of a subagent shows the guarded move as context", () => {
+    const output = claudeFailureDecision(failed("bd update proj-1 --claim", refusal, { agent_id: "a1", agent_type: "coder" }), { env: { PATH: "", BEADS_NODE_ID: "pace" } })
+    expect(output?.hookSpecificOutput.hookEventName).toBe("PostToolUseFailure")
+    expect(output?.hookSpecificOutput.additionalContext).toStartWith(`${move}\n`)
+  })
+
+  test("a main session uses the actor of its environment; a refused close and claim both get the move", () => {
+    const e = { ...env, BEADS_NODE_ID: "pace" }
+    const close = 'Exit code 1\ncannot close proj-1: assignee is "claude/s1/coder/a1", actor is "claude/pace/s1/coder/a1"; reclaim or use --force to override'
+    expect(claudeFailureDecision(failed("bd close proj-1", close), { env: e })?.hookSpecificOutput.additionalContext).toStartWith(`${move}\n`)
+    expect(claudeFailureDecision(failed("bd claim proj-1", refusal), { env: e })?.hookSpecificOutput.additionalContext).toStartWith(`${move}\n`)
+  })
+
+  test("another holder, a non-Bash tool, or no failure text gets nothing", () => {
+    const e = { ...env, BEADS_NODE_ID: "pace" }
+    expect(claudeFailureDecision(failed("bd update proj-1 --claim", refusal.replace("a1", "a2")), { env: e })).toBeUndefined()
+    expect(claudeFailureDecision(failed("bd update proj-1 --claim", refusal, { tool_name: "Edit" }), { env: e })).toBeUndefined()
+    expect(claudeFailureDecision(bash("bd update proj-1 --claim"), { env: e })).toBeUndefined()
   })
 })

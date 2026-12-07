@@ -966,6 +966,19 @@ fi
     await cleanup()
   })
 
+  test("appends the guarded reassign when bd refuses a claim over this session's pre-host actor", async () => {
+    const { fake, cleanup } = await start(scratch())
+    const legacy = "opencode/ses_root/general/ses_child"
+    for (const [id, command] of [["c1", "bd update proj-1 --claim"], ["c2", "bd claim proj-1"]] as const) {
+      const before = shellCall(command, "ses_child", id)
+      await fake.fire.tool("execute.before", before)
+      const refusal = `Error updating proj-1: updating issue: issue already claimed by ${legacy}`
+      const event = await fake.fire.tool("execute.after", completed(before, refusal, 1))
+      expect(String(event.result.content)).toContain(`bd update proj-1 -a ${GENERATED} --if-assignee ${legacy} --if-status in_progress`)
+    }
+    await cleanup()
+  })
+
   test("adds no reassign to a successful command or a read that prints a refusal, and repeats the ledger of the refused one", async () => {
     const { fake, cleanup } = await start(scratch())
     const legacy = "opencode/ses_root/general/ses_child"

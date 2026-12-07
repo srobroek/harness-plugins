@@ -1017,8 +1017,139 @@ function actorHost(env = process.env, hostname = osHostname) {
   }
   return clean(env.BEADS_NODE_ID) ?? clean(process.env.BEADS_NODE_ID) ?? short ?? "unknown";
 }
+function legacyActor(actor, host = actorHost()) {
+  const [harness, segment, ...rest] = actor.split("/");
+  if (harness === undefined || segment !== host || rest.length === 0)
+    return;
+  return [harness, ...rest].join("/");
+}
+var CLOSE_REFUSAL = /cannot close (\S+): assignee is "([^"]*)", actor is "([^"]*)"/g;
+var HEARTBEAT_REFUSAL = /^(?:Error: )?heartbeat (\S+): issue already claimed by (.+?)\s*$/gm;
+function jsonErrors(output) {
+  const errors = [];
+  for (const [, literal] of output.matchAll(/"error"\s*:\s*("(?:[^"\\]|\\.)*")/g)) {
+    try {
+      const decoded = JSON.parse(literal);
+      if (typeof decoded === "string")
+        errors.push(decoded);
+    } catch {}
+  }
+  return errors;
+}
+var CLAIM_REFUSAL = /issue already claimed by (.+?)\s*$/;
+var CLAIM_REFUSAL_ID = /(?:updating|claiming|claim)\s+(?:issue\s+)?(\S+?):/;
+function claimRefusals(output, fallback) {
+  const found = [];
+  for (const entry of output.matchAll(/\{[^{}]*?"id"\s*:\s*("(?:[^"\\]|\\.)*")\s*,\s*"error"\s*:\s*("(?:[^"\\]|\\.)*")/g)) {
+    try {
+      const id = JSON.parse(entry[1]);
+      const error = JSON.parse(entry[2]);
+      const holder = typeof error === "string" ? CLAIM_REFUSAL.exec(error)?.[1] : undefined;
+      if (typeof id === "string" && holder !== undefined)
+        found.push([id, holder]);
+    } catch {}
+  }
+  if (found.length > 0)
+    return found;
+  for (const line of output.split(`
+`)) {
+    const holder = CLAIM_REFUSAL.exec(line)?.[1];
+    if (holder === undefined)
+      continue;
+    const id = CLAIM_REFUSAL_ID.exec(line)?.[1] ?? (fallback.length === 1 ? fallback[0] : undefined);
+    found.push([id, holder]);
+  }
+  return found;
+}
+var SAFE_WORD = /^[A-Za-z0-9._/][A-Za-z0-9._/:@+=-]*$/;
+var shellWord = (word) => SAFE_WORD.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
+var ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
 var GLOBAL_VALUE_FLAGS = new Set(["--actor", "--database", "--db", "-C", "--directory", "--dolt-auto-commit", "--mem-profile"]);
 var LEDGER_FLAGS = new Set(["--database", "--db", "-C", "--directory"]);
+function refusedCommand(command) {
+  const scan = scanShell(command);
+  if (!scan.complete || scan.substitutions.length > 0 || scan.items.length !== 1)
+    return;
+  const item = scan.items[0];
+  if (item === undefined || item.kind !== "command" || item.hereDocuments.length > 0)
+    return;
+  const words = item.words;
+  const env = [];
+  let at = 0;
+  while (at < words.length && ASSIGNMENT_WORD.test(command.slice(words[at]?.start, words[at]?.end))) {
+    const word = words[at];
+    const name = word.value.slice(0, word.value.indexOf("="));
+    if (name === "BEADS_DIR") {
+      if (word.expands)
+        return;
+      env.push(`BEADS_DIR=${shellWord(word.value.slice("BEADS_DIR=".length))}`);
+    } else if (name.startsWith("BEADS_") || name.startsWith("BD_"))
+      return;
+    at++;
+  }
+  const program = words[at];
+  if (program === undefined || program.quoted || program.value !== "bd")
+    return;
+  at++;
+  const flags = [];
+  while (at < words.length && words[at]?.value.startsWith("-") === true) {
+    const flag = words[at];
+    const [name = ""] = flag.value.split("=", 1);
+    const joined = flag.value.includes("=");
+    const value = joined ? undefined : words[at + 1];
+    if (name === "--actor" || name.startsWith("--dolt-") && name !== "--dolt-auto-commit")
+      return;
+    if (LEDGER_FLAGS.has(name)) {
+      if (flag.expands || (joined ? false : value === undefined || value.expands))
+        return;
+      flags.push(joined ? `${name}=${shellWord(flag.value.slice(name.length + 1))}` : `${name} ${shellWord(value.value)}`);
+    } else if (name === "--global")
+      flags.push(name);
+    at += GLOBAL_VALUE_FLAGS.has(name) && !joined ? 2 : 1;
+  }
+  const verb = words[at];
+  if (verb === undefined || verb.quoted)
+    return;
+  return { verb: verb.value, words: words.slice(at + 1).map((word) => word.value), ledger: { env, flags } };
+}
+function legacyReassignHint(input) {
+  const { command, output, failed, actor } = input;
+  if (!failed || actor === undefined || actor === "")
+    return;
+  const legacy = legacyActor(actor, input.host ?? actorHost());
+  if (legacy === undefined)
+    return;
+  const refused = refusedCommand(command);
+  if (refused === undefined)
+    return;
+  const claims = refused.verb === "claim" || refused.verb === "update" && refused.words.includes("--claim");
+  if (refused.verb !== "close" && refused.verb !== "heartbeat" && !claims)
+    return;
+  const ids = new Set;
+  const isNamed = (id) => id !== undefined && refused.words.includes(id);
+  if (refused.verb === "close")
+    for (const [, id, holder, caller] of output.matchAll(CLOSE_REFUSAL)) {
+      if (isNamed(id) && holder === legacy && caller === actor)
+        ids.add(id);
+    }
+  else if (claims) {
+    const named = refused.words.filter((word) => !word.startsWith("-"));
+    for (const [id, holder] of claimRefusals(output, named.slice(0, 1)))
+      if (id !== undefined && refused.words.includes(id) && holder === legacy)
+        ids.add(id);
+  } else
+    for (const text of [...jsonErrors(output), output])
+      for (const [, id, holder] of text.matchAll(HEARTBEAT_REFUSAL))
+        if (isNamed(id) && holder === legacy)
+          ids.add(id);
+  if (ids.size === 0)
+    return;
+  const bd = [...refused.ledger.env, "bd", ...refused.ledger.flags].join(" ");
+  const commands = [...ids].map((id) => `${bd} update ${shellWord(id)} -a ${shellWord(actor)} --if-assignee ${shellWord(legacy)} --if-status in_progress`);
+  return `${commands.join(`
+`)}
+This claim was made by this session before actors named the host. Run the command above to move it, then retry. Do not work around this with a different BD_ACTOR; ask the user for permission if you are unsure.`;
+}
 
 // lib/src/bd-actor-gate.ts
 var ACTOR_VARS = ["BEADS_ACTOR", "BD_ACTOR"];
