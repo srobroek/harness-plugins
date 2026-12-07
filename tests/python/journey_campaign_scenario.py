@@ -209,3 +209,16 @@ def report_only(report):
             "report": report,
         },
     }
+
+
+def x140(steps):
+    """GPT round 9 (X140): a report-only changed-only(S2) run; only the steps the validator lists vary."""
+    return {
+        "args": args(fix_loop="report-only", lanes=[{"profile": "web", "journeys": [
+            {"path": "j1", "mode": "changed-only(S2)"}]}]),
+        "exact": {
+            "validate:j1": run(0, steps),
+            "dedupe:0": dedupe(),
+            "report": REPORT,
+        },
+    }

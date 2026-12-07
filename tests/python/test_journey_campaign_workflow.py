@@ -365,6 +365,53 @@ class Reducer(unittest.TestCase):
         plan = self.ns["schedule"](s, "dispatch-coder", ["j1"])
         self.assertEqual((plan["fix"], plan["recheck"], plan["done"]), ([], {}, True))
 
+    def test_x140_scope_table(self):
+        # GPT round 9 (X140): a journey's verdict depends only on the steps in scope. Out-of-scope steps,
+        # skipped or extra, are ignored; an in-scope skipped step is unobserved and keeps any earlier result.
+        # (name, events, R1 status or None, journey state)
+        clean = {"type": "dedupe_ok", "journeys": ["j1"], "regressions": []}
+        ded = {"type": "dedupe_ok", "journeys": ["j1"], "regressions": [R1]}
+        fix = {"type": "fix_ok", "id": "R1", "fix": FIXED}
+        land_b = {"type": "land", "ok": True, "commit": SHA_B, "landed": ["R1"]}
+
+        def run_(commit, steps, scope=None):
+            return {**self.ok("j1", commit, steps), "scope": scope}
+
+        landed = [run_(SHA_A, {"s1": "fail"}), ded, fix, land_b]
+        rows = [
+            ("scoped pass", [run_(SHA_A, {"s2": "pass"}, ["s2"]), clean], None, "pass"),
+            ("scoped pass, out-of-scope skipped", [run_(SHA_A, {"s1": "skipped", "s2": "pass"}, ["s2"]), clean],
+             None, "pass"),
+            ("scoped pass, out-of-scope extra fail", [run_(SHA_A, {"s1": "fail", "s2": "pass"}, ["s2"]), clean],
+             None, "pass"),
+            ("scoped step skipped", [run_(SHA_A, {"s2": "skipped"}, ["s2"]), clean], None, "unverified"),
+            ("full run, one step skipped", [run_(SHA_A, {"s1": "skipped", "s2": "pass"}), clean], None,
+             "unverified"),
+            ("in-scope skip keeps an earlier fail", [run_(SHA_A, {"s2": "fail"}),
+                                                    run_(SHA_A, {"s2": "skipped"}, ["s2"]), clean], None, "fail"),
+            ("in-scope skip keeps an earlier pass", [run_(SHA_A, {"s2": "pass"}),
+                                                    run_(SHA_A, {"s2": "skipped"}, ["s2"]), clean], None, "pass"),
+            ("affected step skipped cannot verify", landed + [run_(SHA_B, {"s1": "skipped"}, ["s1"]), clean],
+             "pending", "unverified"),
+            ("affected step passes in scope", landed + [run_(SHA_B, {"s1": "pass", "s2": "skipped"}, ["s1"]),
+                                                       clean], "verified", "pass"),
+            ("out-of-scope fail does not reopen", landed + [run_(SHA_B, {"s1": "pass"}, ["s1"]), clean,
+                                                           run_(SHA_B, {"s1": "fail", "s2": "pass"}, ["s2"]),
+                                                           clean], "verified", "pass"),
+        ]
+        for name, events, want, journey in rows:
+            s = self.play(events)
+            self.assertEqual(self.status(s).get("R1"), want, name)
+            self.assertEqual(self.ns["journey_state"](s, "j1"), journey, name)
+
+    def test_x140_scope_of_reads_the_mode(self):
+        scope_of = self.ns["scope_of"]
+        self.assertEqual(scope_of("changed-only(S2)"), ["S2"])
+        self.assertEqual(scope_of("changed-only(S3, S3a)"), ["S3", "S3a"])
+        self.assertEqual(scope_of("changed-only(['s1', 's2']) against " + SHA_B), ["s1", "s2"])
+        for mode in ("full", "smoke", "", None, "changed-only()"):
+            self.assertIsNone(scope_of(mode), mode)
+
 
 class Oracle(unittest.TestCase):
     """Property: random event sequences through reduce agree with a small oracle and meet the invariants."""
@@ -404,7 +451,10 @@ class Oracle(unittest.TestCase):
                 j = e["journey"]
                 on[j], covered[j], blocked[j] = True, False, False
                 for st in e["result"]["steps"]:
-                    steps[j][st["id"]] = st["state"]
+                    if e.get("scope") is not None and st["id"] not in e["scope"]:
+                        continue
+                    if st["state"] != "skipped":
+                        steps[j][st["id"]] = st["state"]
                     if st["id"] not in known[j]:
                         known[j].append(st["id"])
                 for r, v in status.items():
@@ -468,8 +518,11 @@ class Oracle(unittest.TestCase):
             roll = rng.random()
             if roll < 0.35:
                 commit = cur if rng.random() < 0.85 else rng.choice(builds)
-                steps = [{"id": "s" + r, "state": rng.choice(["pass", "fail"])} for r in some(self.POOL, 0.6)]
-                out.append({"type": "validated", "journey": rng.choice(self.JOURNEYS),
+                steps = [{"id": "s" + r, "state": rng.choice(["pass", "fail", "skipped"])}
+                         for r in some(self.POOL, 0.6)]
+                # A changed-only run names its scope; the validator may still list steps outside it.
+                scope = None if rng.random() < 0.5 else ["s" + r for r in some(self.POOL, 0.5)]
+                out.append({"type": "validated", "journey": rng.choice(self.JOURNEYS), "scope": scope,
                             "result": {"commit": commit, "steps": steps, "findings": []}})
             elif roll < 0.43:
                 out.append({"type": "validator_failed", "journey": rng.choice(self.JOURNEYS),
@@ -536,9 +589,11 @@ class Oracle(unittest.TestCase):
                 for j, sts in affected[r].items():
                     self.assertFalse(s["journeys"][j]["blocked"], (seed, r, j))
                     for st in sts:
+                        # Only an in-scope result that is not skipped observes the step.
                         runs = [x["state"] for e in after if e["type"] == "validated" and e["journey"] == j
                                 and e["result"]["commit"] == s["build"] for x in e["result"]["steps"]
-                                if x["id"] == st]
+                                if x["id"] == st and x["state"] != "skipped"
+                                and (e.get("scope") is None or st in e["scope"])]
                         self.assertEqual(runs[-1:], ["pass"], (seed, r, j))
                 self.assertTrue(any(e["type"] == "land" and e["ok"] and r in e["landed"] for e in events), seed)
             # finish(why) leaves no finding between open and verified.
@@ -559,6 +614,23 @@ class JourneyCampaignWorkflow(unittest.TestCase):
         self.assertEqual(out["findings"]["open"], ["R1"])
         self.assertIsNone(out["hard_stop"])
         self.assertEqual(acted(ctx), [])
+
+    def test_x140_out_of_scope_skipped_step_keeps_a_scoped_pass(self):
+        # X140's paired runs: changed-only(S2), S2 passes; listing S1 as skipped must not change the verdict.
+        lanes = [{"profile": "web", "journeys": [{"path": "j1", "mode": "changed-only(S2)"}]}]
+        s2 = {"id": "S2", "state": "pass"}
+        for steps in ([s2], [{"id": "S1", "state": "skipped"}, s2], [{"id": "S1", "state": "fail"}, s2]):
+            reply = {"state": "pass", "commit": SHA_A, "steps": steps, "findings": []}
+            ctx = Ctx(args(fix_loop="report-only", lanes=lanes),
+                      {"validate": reply, "dedupe": dedupe(), "report": scenario.REPORT})
+            out = run(ctx)
+            self.assertEqual(out["per_journey"], {"j1": "pass"}, steps)
+            self.assertEqual(out["findings"]["open"], [], steps)
+        # Control: the in-scope step skipped is unobserved, not a pass.
+        reply = {"state": "pass", "commit": SHA_A, "steps": [{"id": "S2", "state": "skipped"}], "findings": []}
+        ctx = Ctx(args(fix_loop="report-only", lanes=lanes),
+                  {"validate": reply, "dedupe": dedupe(), "report": scenario.REPORT})
+        self.assertEqual(run(ctx)["per_journey"], {"j1": "unverified"})
 
     def test_x50_budget_exhaustion_keeps_every_defect_open_with_a_gap(self):
         r2 = {"id": "R2", "affected": [{"journey": "j1", "steps": ["s1"]}]}
@@ -972,6 +1044,8 @@ class JourneyCampaignWorkflow(unittest.TestCase):
         cases += [scenario.x122(True, 1), scenario.x122(False, 1), scenario.x122(True, 2)]
         cases += [scenario.x132_linked(True), scenario.x132_linked(False)]
         cases += [scenario.x132_question(True), scenario.x132_question(False)]
+        cases += [scenario.x140({"S2": "pass"}), scenario.x140({"S1": "skipped", "S2": "pass"}),
+                  scenario.x140({"S2": "skipped"})]
         cases += [scenario.random_scenario(seed) for seed in range(12)]
         failing = [scenario.report_only(r) for r in (None, {"raise": "x"}, {"timeout": "t"}, {})]
         for path in SHIPPED:
@@ -992,6 +1066,17 @@ class JourneyCampaignWorkflow(unittest.TestCase):
                     self.assertEqual(crew["result"]["findings"][key], stub["findings"][key], (path, n, key))
                 for key in ("per_journey", "hard_stop", "build", "iterations"):
                     self.assertEqual(crew["result"][key], stub[key], (path, n, key))
+
+    def test_x140_crew_runner_keeps_the_scoped_pass(self):
+        py = crew_python()
+        if not py:
+            self.skipTest("Kiro Crew's Python is not installed; set KIROCREW_PYTHON")
+        rows = [({"S2": "pass"}, "pass"), ({"S1": "skipped", "S2": "pass"}, "pass"), ({"S2": "skipped"}, "unverified")]
+        for path in SHIPPED:
+            for steps, want in rows:
+                crew = run_crew(py, path, scenario.x140(steps))
+                self.assertTrue(crew["ok"], (path, steps, crew))
+                self.assertEqual(crew["result"]["per_journey"], {"j1": want}, (path, steps))
 
 
 if __name__ == "__main__":
