@@ -7,7 +7,7 @@ import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import { ApprovalAuthority } from "./authority.ts"
 import { addContender, seedFrontier } from "./frontier.ts"
 import { runDir } from "./paths.ts"
-import { createRatchet, extractCost, type RatchetDeps } from "./ratchet.ts"
+import { createRatchet, extractCost, isCrewChildLaunch, type RatchetDeps } from "./ratchet.ts"
 import { configPath, newState, readState, statePath, writeState } from "./state.ts"
 import { hashFrozenInputs } from "./workspace.ts"
 
@@ -826,6 +826,31 @@ describe("review fixes: analyzer spend", () => {
       const { f, ctx, worktree } = await activate(repo(id), id, { stop: { max_usd: 5 } })
       approved(worktree, id)
       expect(blocked(await call(f, ctx, input))).toBe(false)
+    })
+    test.each(["mcp__kirocrew_core__spawn_run", "mcp__kirocrew_core__spawn_sub_agents", "mcp__kirocrew_core__workflow_run", "mcp__kirocrew_core__task_run"])("a capped run blocks the Crew child launch %s", async (toolName) => {
+      const id = `cc-${toolName.split("__")[2]}`
+      const { f, ctx, worktree } = await activate(repo(id), id, { stop: { max_usd: 5 } })
+      approved(worktree, id)
+      const rs = await Promise.all((f.handlers.get("tool_call") ?? []).map((h) => h({ type: "tool_call", toolName, toolCallId: "tc", input: { task: "t" } }, ctx)))
+      expect(blocked(rs)).toBe(true)
+      expect((rs.find((r) => (r as { block?: boolean } | undefined)?.block) as { reason: string }).reason).toContain("Kiro Crew child")
+    })
+    test("Crew status tools stay allowed under a cap, and an uncapped run allows a Crew launch", async () => {
+      const capped = await activate(repo("cc-s"), "cc-s", { stop: { max_usd: 5 } })
+      approved(capped.worktree, "cc-s")
+      const crew = (f: ReturnType<typeof fakePi>, ctx: unknown, toolName: string) => Promise.all((f.handlers.get("tool_call") ?? []).map((h) => h({ type: "tool_call", toolName, toolCallId: "tc", input: {} }, ctx)))
+      expect(blocked(await crew(capped.f, capped.ctx, "mcp__kirocrew_core__spawn_status"))).toBe(false)
+      expect(blocked(await crew(capped.f, capped.ctx, "mcp__kirocrew_core__workflow_status"))).toBe(false)
+      const open = await activate(repo("cc-u"), "cc-u")
+      approved(open.worktree, "cc-u")
+      expect(blocked(await crew(open.f, open.ctx, "mcp__kirocrew_core__spawn_run"))).toBe(false)
+    })
+    test("isCrewChildLaunch matches Crew child launches only", () => {
+      expect(isCrewChildLaunch("mcp__kirocrew_core__spawn_run")).toBe(true)
+      expect(isCrewChildLaunch("mcp__kirocrew_core__workflow_rerun_subtree")).toBe(true)
+      expect(isCrewChildLaunch("mcp__kirocrew_core__spawn_list")).toBe(false)
+      expect(isCrewChildLaunch("mcp__other__spawn_run")).toBe(false)
+      expect(isCrewChildLaunch("spawn_run")).toBe(false)
     })
     test("an uncapped run allows a launch and charges its reported cost", async () => {
       const { f, ctx, worktree } = await activate(repo("nocap"), "nocap")

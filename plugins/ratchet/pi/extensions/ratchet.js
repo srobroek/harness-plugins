@@ -6988,6 +6988,9 @@ var CommandSchema = Type.Object({
 var WRITE_TOOLS = new Set(["write", "edit"]);
 var text = (o) => ({ content: [{ type: "text", text: o.text }], details: o.details ?? {}, isError: o.ok ? undefined : true });
 var SUBAGENT_CAP_REASON = "This ratchet run has stop.max_usd, and a subagent's cost cannot be measured, so subagents are blocked. Under a spend cap the analysis runs in this session; remove max_usd to use subagents.";
+var CREW_CHILD_CAP_REASON = "This ratchet run has stop.max_usd, and a Kiro Crew child's cost (spawn_run, workflow_run, task_run and the like) cannot be measured here, so Crew children are blocked. Run the analysis in this session, or remove max_usd. Do not start the child through another tool or a wrapper; ask the user if the run needs one.";
+var CREW_CHILD_TOOL = /^mcp__kirocrew[\w-]*__(spawn_run|spawn_sub_agents|spawn_continue|workflow_run|workflow_rerun_subtree|task_run|session_create)$/;
+var isCrewChildLaunch = (toolName) => CREW_CHILD_TOOL.test(toolName);
 var isCost = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
 function sumUsageCost(items) {
   if (!Array.isArray(items))
@@ -7389,9 +7392,12 @@ function createRatchet(pi, overrides = {}) {
     const input = event.input;
     if (name === "ratchet_init" && hasCapInput(input))
       capInitPending = true;
-    if (name === "subagent") {
+    if (name === "subagent" || isCrewChildLaunch(name)) {
       try {
-        if (!isReadOnlySubagentCall(input) && (capInitPending || active?.spending() && active.hasSpendCap()))
+        const capped = capInitPending || active?.spending() && active.hasSpendCap();
+        if (name !== "subagent" && capped)
+          return { block: true, reason: CREW_CHILD_CAP_REASON };
+        if (name === "subagent" && !isReadOnlySubagentCall(input) && capped)
           return { block: true, reason: SUBAGENT_CAP_REASON };
       } catch {}
       return;
@@ -7488,5 +7494,6 @@ export {
   ratchet as default,
   extractCost,
   isAnalyzerLaunch,
+  isCrewChildLaunch,
   isReadOnlySubagentCall
 };
