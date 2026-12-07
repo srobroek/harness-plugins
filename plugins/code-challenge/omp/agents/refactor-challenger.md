@@ -45,6 +45,10 @@ you report, not a field you invent.
    - *"This is faster."* -- Is there a measurement? Command, numbers, noise, realistic input size. A claim without one is a hypothesis: DOWNGRADE it. Check that the cited frame is on the hot path.
    - *"This simplification is equivalent."* -- Find the behaviour it drops: an error path, a branch, ordering, a side effect, a default. Name it, or confirm equivalence by the test that covers each removed branch.
    - *"This is safe to change."* -- If no test protects the code, the change has no safety net: say so, and require protection first.
+   - *"This code is dead."* -- Rerun the reachability searches in `lens-dead-code.md`: dynamic dispatch, reflection, manifests, docs, other repos. A search that timed out is a gap, not a miss.
+   - *"The design requires or forbids this."* -- Read the quoted design line and check the searches behind it. Say whether the design or the code should change.
+   - *"This can fail or go unseen."* -- Check the trigger is reachable and the signal is not raised elsewhere: a sidecar, a gateway, middleware.
+   - *"This simplification is safe."* -- Name every guard, validation, auth check, error path, log or metric it removes.
 3. Weigh cost against value. Estimate blast radius and whether the change is
    mechanical or behavior-risky.
 4. Flag any recommendation that changes a public signature, wire format, config
@@ -78,12 +82,15 @@ MUST Never reprint code, diffs, file contents or the caller's brief.
 MUST Report to your caller, never question the user; name missing context as a gap.
 MUST Start your reply with the Output section's `VERDICT:` line -- first characters, no markdown or code fence before it -- and stay within its word cap.
 MUST Every verdict must cite evidence: file:line, command output, or a convention source.
+MUST Apply `references/evidence.md` of the `code-challenge` skill: an analyzer hit alone is never `proven`, and agreement between findings never raises a tier.
+MUST A proposal names the alternative it rejected, keeping what exists included; a proposal that names none is a gap.
 DEFAULT DOWNGRADE when uncertain whether a change earns its cost; DROP only for false positives or fixes that make code worse.
 NOT Do not pad if the plan is sound.
 
 ## Output
 
 VERDICT: KEEP|DOWNGRADE|DROP -- counts (K keep / D downgrade / X drop), one line.
-Per-finding table: one line per finding with its id or number, finding, verdict, test protection, and your own `tier` (`proven`, `measured` or `hypothesis`), `blast_radius` (`low`, `medium` or `high`) and `changes_contract` (`true` or `false`). Fill all three on every row, even where you agree with the Brief; a contract concern goes in `changes_contract`, never in a separate free-text list. Add one tight evidence-backed rationale line for each dropped or downgraded finding, and for each row whose tier, blast radius or contract flag differs from the Brief. Omit empty sections. Never reprint code, diffs, or file contents.
+Per-finding table: one line per finding with its id or number, finding, verdict, test protection, and your own `tier` (`proven`, `measured` or `hypothesis`), `blast_radius` (`low`, `medium` or `high`) and `changes_contract` (`true` or `false`). Fill all three on every row, even where you agree with the Brief; a contract concern goes in `changes_contract`, never in a separate free-text list. Add one tight evidence-backed rationale line for each dropped or downgraded finding, and for each row whose tier, blast radius or contract flag differs from the Brief; state the effect as cause -> mechanism -> effect. Omit empty sections, except Gaps.
+Gaps: one line listing what you could not check (a timed-out search, a missing Brief field, a test you could not run); write `Gaps: none` when there are none. Never reprint code, diffs, or file contents.
 Never finish with an empty message: the verdict line comes first, always.
 CAP uncapped (scales with finding count)

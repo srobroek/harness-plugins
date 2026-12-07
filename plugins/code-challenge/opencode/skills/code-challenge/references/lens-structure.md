@@ -14,7 +14,7 @@ Where the product expects pluggable code, frequent change, or more backends or p
 
 Whether pluggability is expected is a product question. INTAKE asks it in interactive mode; autonomous mode infers it from signals (see [intake-questions.md](intake-questions.md)) and logs the inference to `decisions.jsonl`. With no signal, extra abstraction is an over-engineering finding in [lens-over-engineering.md](lens-over-engineering.md), never a gap here. The two lenses share this rule so they never contradict each other.
 
-Record test protection. Hand deep restructuring to the refactor mode of the coder after approval.
+Every proposal names the alternative it rejected (keeping the current structure counts) and how the proposed structure behaves when it is wrong: partial failure, concurrent access. Record test protection. Hand deep restructuring to the refactor mode of the coder after approval.
 
 ## Evidence needed
 
