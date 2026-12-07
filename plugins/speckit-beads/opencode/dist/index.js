@@ -3210,6 +3210,7 @@ function embeddedStoreFor(cwd, env = process.env) {
   const store = storeFor([], cwd, env);
   return store !== undefined && embedded(store) ? store : undefined;
 }
+var FLOCK_VALUE_OPTIONS = new Set(["-w", "--wait", "--timeout", "-E", "--conflict-exit-code"]);
 var SKIPS_STORE_INIT = new Set([
   "bash",
   "bootstrap",

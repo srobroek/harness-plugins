@@ -1038,6 +1038,7 @@ describe("compound commands", () => {
     ["flock /tmp/l -c '/usr/local/bin/bd close bd-1'"],
     // Round 4: a fractional flock wait is an option value, not an operand.
     ["flock -w 0.5 /tmp/l -c 'bd close bd-1'"],
+    ["flock -sw 0.5 /tmp/l -c 'bd close bd-1'"],
     ["timeout -s KILL 5 /usr/local/bin/bd close bd-1"],
     ["xargs -n 1 /usr/local/bin/bd close"],
     // Round 3: no launcher option is skipped, so an option table cannot miss one.

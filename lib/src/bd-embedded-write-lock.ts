@@ -635,7 +635,8 @@ const FLOCK_VALUE_OPTIONS = new Set(["-w", "--wait", "--timeout", "-E", "--confl
 /**
  * The `-c` string `flock` runs through a shell: its own `-c` or `--command`, which comes after at most
  * the lock file. A `-c` after the launched command's word belongs to that command (`flock L grep -c X f`).
- * The value after `-w`, `--wait`, `--timeout`, `-E` or `--conflict-exit-code` is skipped (`-w 0.5`), and a bare
+ * The value after `-w`, `--wait`, `--timeout`, `-E` or `--conflict-exit-code`, or a short-option group ending in
+ * `w` or `E` (`-sw 0.5`), is skipped, and a bare
  * integer is not counted, as it is a lock descriptor.
  */
 function flockCommandString(args: readonly ShellWord[]): ShellWord | undefined {
@@ -644,7 +645,7 @@ function flockCommandString(args: readonly ShellWord[]): ShellWord | undefined {
     const value = args[index]?.value ?? ""
     if (value === "-c" || value === "--command") return operands <= 1 ? args[index + 1] : undefined
     if (value === "--") return undefined
-    if (FLOCK_VALUE_OPTIONS.has(value)) {
+    if (FLOCK_VALUE_OPTIONS.has(value) || /^-[A-Za-z]*[wE]$/u.test(value)) {
       index++
       continue
     }

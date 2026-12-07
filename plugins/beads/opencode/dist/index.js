@@ -2655,7 +2655,7 @@ function flockCommandString(args) {
       return operands <= 1 ? args[index + 1] : undefined;
     if (value === "--")
       return;
-    if (FLOCK_VALUE_OPTIONS.has(value)) {
+    if (FLOCK_VALUE_OPTIONS.has(value) || /^-[A-Za-z]*[wE]$/u.test(value)) {
       index++;
       continue;
     }
