@@ -1,3 +1,9 @@
+## ratchet [1.5.1](https://github.com/srobroek/harness-plugins/compare/ratchet--v1.5.0...ratchet--v1.5.1) (2026-12-07)
+
+### Bug Fixes
+
+* whats-new skill-keyed gate, ratchet blocks Crew children under max_usd ([0976b42](https://github.com/srobroek/harness-plugins/commit/0976b42d0fb3a2e007be1ddb7b179a578dac0733))
+
 ## ratchet [1.5.0](https://github.com/srobroek/harness-plugins/compare/ratchet--v1.4.4...ratchet--v1.5.0) (2026-12-07)
 
 ### Features
