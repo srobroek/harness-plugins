@@ -2245,8 +2245,12 @@ function embeddedStoreFor(cwd, env = process.env) {
 var DEFERRED_VALUE = /[$`~*?[\]]/;
 var STORE_FLAGS = ["-C", "--directory", "--db", "--database"];
 var BD_WORD = /(?<![\w.-])bd(?![\w-]|\.\w)/;
+var BD_COMMAND_WORD = /(?<![\w.\-/~])bd(?![\w\-/]|\.\w)/;
 function mentionsBd(source) {
-  return BD_WORD.test(source) || BD_WORD.test(source.replace(/["'\\]/g, ""));
+  return BD_WORD.test(source);
+}
+function bareBdOperand(word) {
+  return !word.quoted && !word.expands && !word.value.includes("/") && commandName(word) === "bd";
 }
 var ASSIGNMENT2 = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 var DB_VARIABLE = /BEADS_DB|BD_DB/;
@@ -2434,7 +2438,7 @@ function planEmbeddedWrites(command, cwd, env, options = {}) {
       part: "it leaves a quote, command substitution or here-document open, so its `bd` invocations cannot be located",
       fix: "Close it and retry."
     });
-  if (scan.substitutions.some(runsBd)) {
+  if (scan.substitutions.some((inner) => runsBd(inner, true))) {
     refuse({
       part: "`bd` runs inside a command substitution (`$(...)`, backticks or `<(...)`), which the lock cannot rewrite",
       fix: "Run that `bd` at the top level of the command instead: pipe its output on (`bd show X --json | jq ...`), or redirect it to a file and read the file."
@@ -2644,16 +2648,20 @@ function runnerShape(args) {
 function isWrite(invocation, args) {
   return writesStore(invocation) || WRITE_FLAGS[invocation.verb] !== undefined && args.some((word) => word.expands);
 }
-function runsBd(source) {
+function runsBd(source, writesOnly = false) {
   if (!mentionsBd(source))
     return false;
   const scan = scanShell(source);
-  if (!scan.complete || scan.substitutions.some(runsBd))
+  if (!scan.complete || scan.substitutions.some((inner) => runsBd(inner, writesOnly)))
     return true;
   return scan.items.some((item, index) => {
     if (item.kind !== "command")
       return false;
     const shape = shapeOf(item, source);
+    if (writesOnly && shape.kind === "bd") {
+      const invocation = invocationFromArgv(shape.args.map((word) => word.value));
+      return invocation !== undefined && isWrite(invocation, shape.args);
+    }
     if (shape.kind !== "other" || launchOf(shape, item, source, { items: scan.items, index }) !== undefined)
       return true;
     return item.hereDocuments.some((document) => mentionsBd(document.body)) && pipelineSourceRunner(scan.items, index, source) !== undefined;
@@ -2875,25 +2883,26 @@ function mainLaunchOf(shape, command, source) {
   const { head, args } = shape;
   if (head === undefined)
     return;
-  if (head.expands) {
-    if (!mentionsBd(source))
-      return;
-    return {
-      part: `its command word \`${source.slice(head.start, head.end)}\` is expanded at run time, so whether it runs \`bd\` is unknown`,
-      fix: "Spell `bd` literally as the command word."
-    };
-  }
+  if (head.expands)
+    return;
   const runner = sourceRunner(shape);
-  if (runner !== undefined && [head, ...args, ...command.redirects].some((word) => BD_WORD.test(word.value))) {
-    return {
-      part: `\`bd\` is passed as shell source to \`${runner.value}\`, which runs it where the lock cannot see it`,
-      fix: SOURCE_FIX
-    };
+  if (runner !== undefined) {
+    const words = [head, ...args, ...command.redirects];
+    const mentioning = words.filter((word) => BD_COMMAND_WORD.test(word.value));
+    const flag = args.findIndex((word) => /^-[A-Za-z]*c[A-Za-z]*$/u.test(word.value));
+    const string = SHELL_INTERPRETERS[commandName(runner)] === true && flag >= 0 ? args[flag + 1] : undefined;
+    const readsOnly = string !== undefined && !string.expands && mentioning.every((word) => word === string) && !runsBd(string.value, true);
+    if (mentioning.length > 0 && !readsOnly) {
+      return {
+        part: `\`bd\` is passed as shell source to \`${runner.value}\`, which runs it where the lock cannot see it`,
+        fix: SOURCE_FIX
+      };
+    }
   }
   const name = commandName(head);
   if (NAME_ONLY[name] === true || name === "command" && commandLooksUp(args))
     return;
-  if (!args.some((word) => !word.quoted && !word.expands && commandName(word) === "bd"))
+  if (!args.some(bareBdOperand))
     return;
   return {
     part: `\`bd\` is launched through \`${head.value}\`, which hides the invocation from the lock`,

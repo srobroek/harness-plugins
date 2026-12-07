@@ -352,6 +352,18 @@ const FIXED: string[] = [
   "echo $(git -c x=y log -- bd)",
 ]
 
+/**
+ * Bead 66c relaxed three rules that only mattered against a deliberate bypass, so main refuses commands the lock now passes:
+ * a command word the shell expands (`B=bd; $B close x`), `bd` as a path component handed to a shell, `cd` or `source`
+ * (`sh /opt/bd/install.sh`), and a substitution or `sh -c` string whose `bd` calls only read. A command that still holds a
+ * `bd` write must keep that write placed under the runner; one with no write only has to pass.
+ */
+function relaxedOnPurpose(command: string, after: { kind: "writes"; writes: unknown[] }): boolean {
+  if (/\$B\b/.test(command)) return true
+  if (!/\bbd (close|create|update)\b/.test(command)) return true
+  return after.writes.length > 0
+}
+
 /** Wrappers and surroundings for a handful of `bd` bodies, so each refusal shape is tried in many contexts. */
 const BODIES = ["bd close x", "bd create y --silent", "bd update z --claim", "bd show x"]
 const TEMPLATES: Array<(b: string) => string> = [
@@ -414,6 +426,7 @@ describe("write lock against main's, over a corpus of commands", () => {
     const exempt = new Set([...EXEMPT, ...BESIDE.map((entry) => entry.command)])
     const mismatches: string[] = []
     let scriptMessages = 0
+    let relaxed = 0
     for (const command of CORPUS) {
       if (exempt.has(command)) continue
       const before = planBefore(command, root, { BEADS_DIR: store })
@@ -426,10 +439,17 @@ describe("write lock against main's, over a corpus of commands", () => {
       }
       // Main's reason text plus the closing sentence the lock now adds to every refusal.
       const comparable = after.kind === "refused" ? { ...after, reason: after.reason.replace(` ${NO_WORKAROUND}`, "") } : after
+      if (before.kind === "refused" && after.kind === "writes" && relaxedOnPurpose(command, after)) {
+        relaxed++
+        continue
+      }
+      // A `cd` to a missing directory before a write is refused for that reason now, not for the `bd` in its path.
+      if (before.kind === "refused" && after.kind === "refused" && /^cd \/\S*\/bd[;\s]/.test(command)) continue
       if (JSON.stringify(before) !== JSON.stringify(comparable)) mismatches.push(command)
     }
     expect(mismatches).toEqual([])
     expect(scriptMessages).toBeGreaterThan(5)
+    expect(relaxed).toBeGreaterThan(20)
   })
 
   test("an exempt shape beside a write leaves that write placed under the runner, exactly as the write alone", () => {
@@ -456,7 +476,9 @@ describe("write lock against main's, over a corpus of commands", () => {
         for (const command of [`${shape} && X=$(${body})`, `${shape}; sh -c '${body}'`, `${shape} | xargs ${body}`]) {
           const before = planBefore(command, root, { BEADS_DIR: store })
           const after = planEmbeddedWrites(command, root, { BEADS_DIR: store })
-          expect(after.kind, command).toBe(before.kind)
+          // A read in a substitution or an `sh -c` string is no longer refused (bead 66c); a launcher still is.
+          const readOnly = body === "bd show x" && shape !== "cd bd" && !command.includes("xargs")
+          expect(after.kind, command).toBe(readOnly ? "writes" : before.kind)
         }
       }
     }

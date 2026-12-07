@@ -110,6 +110,24 @@ The lock refuses these writes, because the store they land in is not settled:
 - A write after an `export`, `unset` or `BEADS_DIR=` that may not run: behind `&&` or
   `||`, or inside `if`, `case` or a loop.
 - A write that the planner cannot read, such as inside `$(...)`.
+
+The lock catches honest mistakes, not deliberate bypass. Each remaining rule and the
+mistake it catches:
+
+| Rule | Honest mistake |
+| --- | --- |
+| An unserialised `bd` write in an embedded store is wrapped in the runner | A plain `bd close X` run while another writer holds the store |
+| A `bd` write inside `$(...)`, backticks or `<(...)` is refused; a read there passes | `ID=$(bd create ... --silent)` |
+| A `bd` write inside `sh -c '...'`, `eval` or a here-document to a shell is refused; a `-c` string that only reads passes | `bash -c 'bd close X'` |
+| A bare `bd` operand behind a launcher (`env`, `timeout`, `xargs`, `sudo`, `find -exec`) is refused | `timeout 60 bd close X` |
+| A script given to a shell that is named `bd`, or is handed `bd` as an argument, is refused | `sh bd close X` |
+| A write whose store the shell chooses at run time, or after a `cd` that may not run, is refused | `BEADS_DIR=$X bd close ...` |
+
+Dropped as bypass-only: matching `bd` as a path component (`sh /opt/bd/install.sh`,
+`cp ~/.local/bin/bd x`, `cd /opt/bd && make`), refusing an expanded command word
+(`$B close x`), detecting quote-split or escaped names (`"b"d`), and refusing reads in
+`$(...)` or `sh -c`. The claim gate (`bd-claim-gate`) was retired in #294, so its
+claim-read race has no code left in this repository.
 - A write whose store changed between the check and the run: a link that moved, or a
   directory replaced by a link to another store. The runner also stops when the store no
   longer resolves. It stops before `bd` starts, and the command needs a second run.
