@@ -276,13 +276,16 @@ lane claims, holds and bead ledger can't be read from this session. Run
 `delivery_cleanup` from a session in that repository instead.
 
 Before it removes the worktree, cleanup asks the operating system which processes still use it (a
-detached descendant such as `setsid` or `nohup` outlives its job). A process with its working
-directory in the worktree, or a file open there, refuses the removal (`worktree.busy`). Linux reads
-`/proc` for every thread, within 200,000 entries and 20 seconds; macOS runs `lsof`. A probe that
-cannot answer, or runs past its budget, also defers the removal. Limits: a process of your user that
-is non-dumpable (`ssh-agent` and `gpg-agent` are) cannot be inspected. It is skipped, and the
-result notes its pid, so such a process that uses the worktree is not seen. Processes of another
-user, and processes that only hold a path in memory, are not seen either.
+process started with `setsid` outlives its job; `nohup` only ignores `SIGHUP` and stays in the job's process
+group). A process with its working directory in the worktree, or a file open there, refuses the removal
+(`worktree.busy`). Linux reads `/proc` for every thread, within 200,000 entries and 20 seconds; macOS runs
+`lsof`. A probe that cannot answer, or runs past its budget, also defers the removal. Limits on Linux: the
+scan reads each task's `cwd` and `fd` first and checks the owner only when a read fails unexpectedly, so a
+process of another user that it can read still blocks the removal. A process of your user whose `cwd` or
+`fd` is denied (`EACCES`, as for non-dumpable `ssh-agent` and `gpg-agent`) is skipped, and when the
+cleanup goes on the result notes its pid, so such a process that uses the worktree is not seen. A denied
+`task` listing of a process of your user makes the probe unknown, and the removal refuses. Processes that only
+hold a path in memory are not seen. The pi and OMP tool runs the same probe.
 
 A `repo` also narrows the receipt in the session's own repository: it must equal the
 receipt's `repo.nameWithOwner`, whether the receipt is named by `receipt`, `pr`, `branch`
