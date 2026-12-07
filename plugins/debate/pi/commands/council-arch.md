@@ -5,20 +5,18 @@ argument-hint: "<question> [--scope ...] [--non-goals ...]"
 
 Run a council on the user's question and constraints at the end of this prompt. If the user gave no question, ask for one.
 
-1. Read each advisor's brief: the body of `agents/<advisor>.md` in this package.
-2. Run the council yourself with the steps below. Do not type or invoke another slash command.
-3. Use exactly this roster: `council-architect,council-advocate,council-skeptic,council-pragmatist`.
-4. Cap the council at three passes.
-5. Frame the question with these parts:
+1. Use exactly this roster: `council-architect,council-advocate,council-skeptic,council-pragmatist`. Each advisor's brief is the body of `<package>/agents/<advisor>.md`, where `<package>` is this package's install directory.
+2. Cap the council at three passes.
+3. Frame the question with these parts:
    - the architecture question
    - scope and non-goals
    - evidence targets
    - relevant repository, architecture and system-design evidence
-6. Tell the user the roster, each advisor's model and the pass cap.
-7. Ask every advisor for an independent assessment. Each advisor challenges the framing and cites evidence.
-8. Run the independent first pass as one parallel batch, one child per advisor. Under Kiro Crew, use one `spawn_run` call with `tasks[]`: one task per advisor holding its brief and the framed question, each with its own `model`. Set the model on every child and spread the advisors over model families, at least one on a family other than yours. Standalone pi only, without Kiro Crew: use pi-subagents' `subagent` tool and its council guide, `subagent({ action: "guide", options: { topic: "council" } })`. If no child-agent tool runs, write a critique pass labelled **self-review**.
-9. Synthesize the reports. Cross-examine only disputed claims and missing proof, as a follow-up to the advisor who made the claim (`spawn_continue` under Kiro Crew).
-10. Write the council memo. You alone decide which feedback holds.
+4. Run the council yourself. Do not type or invoke another slash command.
+   - Under Kiro Crew (`spawn_run` is in your tool list): find the `llm-council` skill with `skill_search`, read it, and follow it in **adversarial** mode. The framed question is its target. Each member's task is the skill's adversarial member prompt, opened with `Act as the agent defined in <package>/agents/<advisor>.md`. Pin every member to its own model family as the skill says. Its failure rule holds: drop a failed member; if no member returns, stop and tell the user the council did not run. Do not write a self-review in its place. End with its Chairman step: SHIP, REVISE or REJECT by severity, and the changes needed to reach SHIP.
+   - Standalone pi only, without Kiro Crew: load pi-subagents' council guide with `subagent({ action: "guide", options: { topic: "council" } })` and follow it. Set the model on every child, spread over model families. If no child-agent tool runs, write a critique pass labelled **self-review**.
+5. Tell the user the roster, each advisor's model and the pass cap.
+6. Write the council memo. You alone decide which feedback holds.
 
 Question and options:
 

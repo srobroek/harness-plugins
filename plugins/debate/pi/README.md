@@ -44,8 +44,9 @@ A skill you already have with the same name wins over the plugin's copy.
 pi install npm:@srobroek/pi-debate
 ```
 
-Under Kiro Crew, the council runs as one `spawn_run` batch, one child per advisor, each on its own
-model. Standalone pi runs it through `pi-subagents`; install that beside the package there.
+Under Kiro Crew, the council runs through Crew's `llm-council` skill in adversarial mode, one
+advisor per model family. Standalone pi runs it through `pi-subagents`; install that beside the
+package there.
 
 For a consequential or contested decision, the `debate` skill hands the finished two-sided
 analysis to a council of independent advisors for critique. The default roster is
