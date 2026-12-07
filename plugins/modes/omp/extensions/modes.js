@@ -2307,7 +2307,7 @@ var ALLOWED = {
 var NEXT = {
   debug: "leave with `/mode off` to apply the fix",
   refactor: "leave with `/mode off` for features, bug fixes or test changes",
-  concept: "leave with `/mode off`, then plan the work, for example in Plannotator's plan mode"
+  concept: "leave with `/mode off`, then plan the work"
 };
 var BUILTIN_MODES = new Map(AGENT_IDS.map((id) => [
   id,

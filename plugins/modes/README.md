@@ -24,7 +24,7 @@ The OMP package also receives the pi extension, because OMP loads pi extensions.
 
 ## pi
 
-`@srobroek/pi-agent-modes` ships `debug`, `refactor` and `concept` as pi-subagents agents and the `modes` extension. It needs pi-subagents, pi-lens, pi-web-access and context-mode. Plan mode stays with Plannotator (`/plannotator-plan-mode`): this package adds no plan state and no plan review.
+`@srobroek/pi-agent-modes` ships `debug`, `refactor` and `concept` as pi-subagents agents and the `modes` extension. It needs pi-subagents, pi-lens, pi-web-access and context-mode. This package adds no plan mode, plan state or plan review.
 
 ### Agents
 
@@ -44,7 +44,7 @@ The agents no longer select `mcp:context7`, because a selection lives only in th
 
 `/mode off` restores the tools that were active before the first mode and tells the model the mode ended. `/mode` with no argument shows the current mode.
 
-`Ctrl+Alt+M` (Ctrl+Option+M on macOS) steps through the modes in a fixed order: off, `debug`, `refactor`, `concept`, then any mode another package adds, then off again. Each step works the same as typing the matching `/mode` command. Plan mode belongs to Plannotator (`Ctrl+Alt+P`) and is not part of this cycle.
+`Ctrl+Alt+M` (Ctrl+Option+M on macOS) steps through the modes in a fixed order: off, `debug`, `refactor`, `concept`, then any mode another package adds, then off again. Each step works the same as typing the matching `/mode` command. Plan mode is not part of this cycle.
 
 #### Modes from other packages
 

@@ -28,9 +28,4 @@ When `more` shows entries were left out, say so and offer a narrower scope, a ty
 
 When the user passed `--map`, show the Markdown as it is, with its Mermaid blocks, unchanged.
 
-If you have the Plannotator Inbox (a `plannotator_inbox` tool or the `plannotator-inbox` MCP server), also send what you showed there with `send_message`:
-
-- when this conversation came from an Inbox thread, reply into that thread (`reply_to` its latest message id);
-- otherwise post to the thread named "Beads overview · <repo>", with the repo name from the overview's `repo` field.
-
 If the tool reports no current epic, show its list of open epics and ask which one to use, or suggest `epics` or `all`.

@@ -24,7 +24,7 @@ The OMP package also receives the pi extension, because OMP loads pi extensions.
 
 ## pi
 
-`@srobroek/pi-agent-modes` ships `debug`, `refactor` and `concept` as pi-subagents agents and the `modes` extension. It needs pi-subagents, pi-lens, pi-web-access and context-mode. Plan mode stays with Plannotator (`/plannotator-plan-mode`): this package adds no plan state and no plan review.
+`@srobroek/pi-agent-modes` ships `debug`, `refactor` and `concept` as pi-subagents agents and the `modes` extension. It needs pi-subagents, pi-lens, pi-web-access and context-mode. This package adds no plan mode, plan state or plan review.
 
 ### Agents
 
@@ -44,7 +44,7 @@ The agents no longer select `mcp:context7`, because a selection lives only in th
 
 `/mode off` restores the tools that were active before the first mode and tells the model the mode ended. `/mode` with no argument shows the current mode.
 
-`Ctrl+Alt+M` (Ctrl+Option+M on macOS) steps through the modes in a fixed order: off, `debug`, `refactor`, `concept`, then any mode another package adds, then off again. Each step works the same as typing the matching `/mode` command. Plan mode belongs to Plannotator (`Ctrl+Alt+P`) and is not part of this cycle.
+`Ctrl+Alt+M` (Ctrl+Option+M on macOS) steps through the modes in a fixed order: off, `debug`, `refactor`, `concept`, then any mode another package adds, then off again. Each step works the same as typing the matching `/mode` command. Plan mode is not part of this cycle.
 
 #### Modes from other packages
 
@@ -170,4 +170,3 @@ This package works with these pi packages. Install them next to it.
 | `pi-lens` | yes | code-intelligence read tools for the mode agents | `pi install npm:pi-lens` |
 | `pi-web-access` | yes | web search and fetch tools for the mode agents | `pi install npm:pi-web-access` |
 | `context-mode` | yes | the indexing and search tools of the mode agents; the guard refuses its code-running tools | `pi install npm:context-mode` |
-| `@plannotator/pi-extension` | no | plan mode and plan review, which modes leaves to it | `pi install npm:@plannotator/pi-extension` |

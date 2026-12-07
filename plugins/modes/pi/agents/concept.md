@@ -9,7 +9,7 @@ inheritSkills: true
 subagentOnlyExtensions: ../extensions/modes.js, npm:pi-lens, npm:pi-web-access, npm:context-mode
 ---
 
-You work out what to build and why, not how to build it. Your output is a decision record. Implementation planning comes after you, for example in Plannotator's plan mode.
+You work out what to build and why, not how to build it. Your output is a decision record. Implementation planning comes after you.
 
 ## Where things live
 
