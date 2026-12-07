@@ -19,7 +19,16 @@ META = {
 # token_paths, detector_json, fix (JSON boolean, default false), repo_dir, models {strong, cheap, review}.
 # The skill keeps the dev server, the impeccable scan consent and every human gate; no step here asks a person.
 # Review steps run per surface in parallel and never write. Fixes run after every review is in: the MAJOR
-# findings of all surfaces are deduplicated and handed to ONE writer, because the surfaces share one checkout.
+# findings of all surfaces are deduplicated, grouped by UI unit, and handed to one writer per unit, ONE AT A
+# TIME, because the surfaces share one checkout and ui-implementer accepts one unit per brief.
+#
+# Invariants (each has tests in pi-src/design-review-workflow.test.ts):
+# - A dedup key never collapses distinct defects: findings merge only when both name the same location and
+#   the same defect; a finding missing either is kept on its own.
+# - A writer only gets a batch it may accept: one UI unit per call, calls run sequentially, and an ESCALATE,
+#   a failure or no changes is kept as that unit's status and reason, never read as a fix.
+# - A stage is complete only when every step in it returned: a missing judge, unmeasured evidence or an
+#   unapplied fix is a named gap, and a recheck with any gap is incomplete, not rechecked.
 
 EVIDENCE = {
     "type": "object",
@@ -48,6 +57,8 @@ CHANGED = {
     "properties": {
         "changed_files": {"type": "array", "items": {"type": "string"}},
         "fixed": {"type": "array", "items": {"type": "string"}},
+        "verdict": {"type": "string"},
+        "escalation": {"type": "string"},
     },
     "required": ["changed_files"],
 }
@@ -71,31 +82,60 @@ def _norm(v):
     return " ".join(str(v).lower().split())
 
 
+def _first(f, keys):
+    return next((_norm(f[k]) for k in keys if f.get(k)), "")
+
+
 def _finding_key(f):
-    where = [_norm(f[k]) for k in _WHERE if f.get(k)]
-    what = [_norm(f[k]) for k in _WHAT if f.get(k)]
-    if where or what:
-        return (where[0] if where else "", what[0] if what else "")
-    rest = sorted((k, _norm(v)) for k, v in f.items() if k not in ("url", "width", "measured", "value"))
-    return ("", repr(rest))
+    """(location, defect), or None when either is missing: an ambiguous finding is never merged."""
+    where, what = _first(f, _WHERE), _first(f, _WHAT)
+    return (where, what) if where and what else None
 
 
 def dedupe_majors(reviewed):
-    """MAJOR findings across surfaces, one entry per root cause, each naming every URL it was seen on."""
+    """MAJOR findings across surfaces, one entry per defect, each naming every URL it was seen on."""
     fixes, index = [], {}
     for s in reviewed:
         for f in ((s.get("merged") or {}).get("findings") or []):
             if not isinstance(f, dict) or f.get("rank") != "MAJOR":
                 continue
             key = _finding_key(f)
-            if key in index:
+            if key is not None and key in index:
                 urls = fixes[index[key]]["urls"]
                 if s.get("url") not in urls:
                     urls.append(s.get("url"))
                 continue
-            index[key] = len(fixes)
+            if key is not None:
+                index[key] = len(fixes)
             fixes.append({"finding": f, "urls": [s.get("url")]})
     return fixes
+
+
+def unit_batches(fixes):
+    """One batch per UI unit (the finding's location); a finding with no location is a unit of its own."""
+    batches, index = [], {}
+    for n, fx in enumerate(fixes, 1):
+        unit = _first(fx["finding"], _WHERE) or f"unlocated-{n}"
+        if unit not in index:
+            index[unit] = len(batches)
+            batches.append({"unit": unit, "fixes": [], "urls": [], "status": "pending",
+                            "changed_files": [], "fixed": []})
+        b = batches[index[unit]]
+        b["fixes"].append(fx)
+        b["urls"].extend(u for u in fx["urls"] if u not in b["urls"])
+    return batches
+
+
+def fix_status(batches):
+    statuses = {b["status"] for b in batches}
+    if statuses == {"applied"}:
+        return "applied"
+    if "applied" in statuses:
+        return "partial"
+    for s in ("failed", "escalated"):
+        if s in statuses:
+            return s
+    return "no_changes"
 
 
 def _args(ctx):
@@ -136,11 +176,17 @@ async def workflow(ctx):
         )
         return r if r and r.get("reachable") else None
 
+    def measured_gaps(r, prefix):
+        gaps = [f"{prefix}{g}" for g in (r.get("gaps") or [])]
+        if not r.get("browser"):
+            gaps.append(f"{prefix}no browser: nothing was measured")
+        return gaps
+
     async def evidence(s):
         r = await collect(s.get("url"), "Evidence", "")
         if not r:
             raise ValueError(f"surface unreachable: {s.get('url')}")
-        return {**s, "evidence": r, "gaps": list(r.get("gaps") or [])}
+        return {**s, "evidence": r, "gaps": measured_gaps(r, "")}
 
     def brief(s, changed, ev):
         return (
@@ -157,16 +203,19 @@ async def workflow(ctx):
             lambda: ctx.agent(_act(root, "a11y-auditor") + text, label=f"a11y{tag}:{url}", phase=phase,
                               model=models["strong"], cwd=repo, schema=VERDICT),
         ])
-        return crit or UNVERIFIED, aud or UNVERIFIED
+        failed = [name for name, v in (("critic", crit), ("a11y", aud)) if not v]
+        return crit or UNVERIFIED, aud or UNVERIFIED, failed
 
     async def critique(s):
-        visual, a11y = await judge(s, s.get("changed_paths"), s.get("evidence"), "", "Critique")
-        return {**s, "visual": visual, "a11y": a11y}
+        visual, a11y, failed = await judge(s, s.get("changed_paths"), s.get("evidence"), "", "Critique")
+        gaps = s["gaps"] + [f"{name} failed: no verdict, that side is unverified" for name in failed]
+        return {**s, "visual": visual, "a11y": a11y, "gaps": gaps}
 
     async def reconcile(s):
         url = s.get("url")
         r = await ctx.agent(
-            "Reconcile two design review reports. Merge findings with one root cause. Keep the accessibility "
+            "Reconcile two design review reports. Merge two findings only when they name the same component and "
+            "the same defect; keep every distinct defect as its own finding, with its rule or title. Keep the accessibility "
             "verdict apart from the visual verdict. Mark each finding measured or unverified, give its width and "
             "measured value, name the component or selector at fault as root_cause, rank it MAJOR or MINOR, "
             f"worst first. An unverified side stays unverified. Visual: {s.get('visual')} "
@@ -185,58 +234,92 @@ async def workflow(ctx):
     reviewed = [r for r in out if r]
     dropped = [s.get("url") for s, r in zip(surfaces, out) if not r]
 
-    # One writer per checkout: every surface shares repo_dir, so the deduplicated fixes go to one agent.
-    result_fix = {"status": "off", "changed_files": [], "fixed": [], "fixes": []}
+    # One writer per UI unit, one at a time: every surface shares repo_dir, and ui-implementer takes one unit.
+    result_fix = {"status": "off", "changed_files": [], "fixed": [], "fixes": [], "batches": []}
     if fix:
         fixes = dedupe_majors(reviewed)
+        batches = unit_batches(fixes)
         result_fix["fixes"] = fixes
+        result_fix["batches"] = batches
         if not fixes:
             result_fix["status"] = "nothing_to_fix"
         else:
             ctx.phase("Tweak")
-            r = await ctx.agent(
-                _act(root, "ui-implementer")
-                + f"Fix only these MAJOR findings, using the project's tokens {a.get('token_paths')}. Each names "
-                "the URLs it was seen on; one root cause gets one change. Touch nothing else. Return the files "
-                f"you changed and the findings you fixed. Findings: {fixes}",
-                label="tweak",
-                phase="Tweak",
-                model=models["strong"],
-                cwd=repo,
-                schema=CHANGED,
-            )
-            if not r:
-                result_fix["status"] = "failed"
-                result_fix["error"] = "implementer failed: no result, files may be partly changed"
-            else:
-                result_fix["changed_files"] = r.get("changed_files") or []
-                result_fix["fixed"] = r.get("fixed") or []
-                result_fix["status"] = "applied" if result_fix["changed_files"] else "no_changes"
+            broken = None
+            for b in batches:
+                unit = b["unit"]
+                if broken:
+                    b["status"] = "not_run"
+                    b["reason"] = f"writer for {unit} not run: the writer for {broken} failed, checkout may be partly changed"
+                    continue
+                r = await ctx.agent(
+                    _act(root, "ui-implementer")
+                    + f"This brief is one UI unit: {unit}. Fix only these MAJOR findings in it, using the project's "
+                    f"tokens {a.get('token_paths')}. Each names the URLs it was seen on; one defect gets one change. "
+                    "Touch nothing else. If the fix needs more than this unit, a new token or a design direction, "
+                    "return verdict ESCALATE with the reason in escalation. Return the files you changed and the "
+                    f"findings you fixed. Findings: {b['fixes']}",
+                    label=f"tweak:{unit}",
+                    phase="Tweak",
+                    model=models["strong"],
+                    cwd=repo,
+                    schema=CHANGED,
+                )
+                if not r:
+                    b["status"] = "failed"
+                    b["reason"] = f"implementer failed for {unit}: no result, files may be partly changed"
+                    broken = unit
+                    continue
+                b["changed_files"] = list(r.get("changed_files") or [])
+                b["fixed"] = list(r.get("fixed") or [])
+                if str(r.get("verdict") or "").strip().upper().startswith("ESCALATE"):
+                    b["status"] = "escalated"
+                    b["reason"] = f"writer escalated {unit}: {r.get('escalation') or r.get('verdict')}"
+                    if b["changed_files"]:
+                        b["reason"] += f"; it still changed {b['changed_files']}"
+                elif b["changed_files"]:
+                    b["status"] = "applied"
+                else:
+                    b["status"] = "no_changes"
+                    b["reason"] = f"writer made no changes for {unit}: its MAJOR findings stay unfixed"
+            for b in batches:
+                result_fix["changed_files"].extend(f for f in b["changed_files"] if f not in result_fix["changed_files"])
+                if b["status"] == "applied":
+                    result_fix["fixed"].extend(b["fixed"])
+            result_fix["status"] = fix_status(batches)
 
-    touched = set()
-    for f in result_fix["fixes"]:
-        touched.update(f["urls"])
+    def applied_changes(url):
+        """Files changed by applied batches that cover url; empty means nothing was fixed there."""
+        files = []
+        for b in result_fix["batches"]:
+            if b["status"] == "applied" and url in b["urls"]:
+                files.extend(f for f in b["changed_files"] if f not in files)
+        return files
 
     async def recheck(s):
-        if result_fix["status"] != "applied" or s.get("url") not in touched:
+        changed = applied_changes(s.get("url"))
+        if not changed:
             return {"status": "skipped"}
         fresh = await collect(s.get("url"), "Recheck", ":recheck")
         if not fresh:
-            return {"status": "failed", "gap": "fresh evidence after the fix could not be collected"}
-        visual, a11y = await judge(s, result_fix["changed_files"], fresh, ":recheck", "Recheck")
-        return {"status": "rechecked", "evidence": fresh, "visual": visual, "a11y": a11y}
+            return {"status": "failed", "gaps": ["recheck failed: fresh evidence after the fix could not be collected"]}
+        gaps = measured_gaps(fresh, "recheck evidence: ")
+        visual, a11y, failed = await judge(s, changed, fresh, ":recheck", "Recheck")
+        gaps += [f"recheck {name} failed: no verdict, the fix is unverified" for name in failed]
+        return {"status": "incomplete" if gaps else "rechecked", "gaps": gaps,
+                "evidence": fresh, "visual": visual, "a11y": a11y}
 
     rechecks = await ctx.parallel([(lambda s=s: recheck(s)) for s in reviewed]) if reviewed else []
 
     done = []
     for r, again in zip(reviewed, rechecks):
         gaps = list(r.get("gaps") or [])
-        if result_fix["status"] == "failed" and r.get("url") in touched:
-            gaps.append(result_fix["error"])
+        for b in result_fix["batches"]:
+            if b.get("reason") and r.get("url") in b["urls"]:
+                gaps.append(b["reason"])
         if again is None:
-            again = {"status": "failed", "gap": "recheck failed: no result"}
-        if again.get("status") == "failed":
-            gaps.append(again["gap"])
+            again = {"status": "failed", "gaps": ["recheck failed: no result"]}
+        gaps.extend(again.get("gaps") or [])
         merged = r.get("merged")
         done.append({
             "url": r.get("url"),
