@@ -6,7 +6,7 @@ coder subagent for any code development task (implement, fix, debug, test, build
 | Kind | opencode | pi |
 | --- | --- | --- |
 | skills | - | - |
-| agents | coder | coder, coder-remote |
+| agents | coder | coder |
 | commands | - | - |
 | rules | - | - |
 | hooks | - | - |

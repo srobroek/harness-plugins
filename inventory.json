@@ -23,8 +23,7 @@
         "pi": {
           "skills": [],
           "agents": [
-            "coder",
-            "coder-remote"
+            "coder"
           ],
           "commands": [],
           "rules": [],
@@ -124,8 +123,7 @@
         "pi": {
           "skills": [],
           "agents": [
-            "mechanic",
-            "mechanic-remote"
+            "mechanic"
           ],
           "commands": [],
           "rules": [],
@@ -184,8 +182,7 @@
         "pi": {
           "skills": [],
           "agents": [
-            "researcher",
-            "researcher-remote"
+            "researcher"
           ],
           "commands": [],
           "rules": [],
@@ -288,7 +285,6 @@
           "agents": [
             "adversarial-challenger",
             "code-reviewer",
-            "code-reviewer-remote",
             "pr-reviewer",
             "security-auditor"
           ],

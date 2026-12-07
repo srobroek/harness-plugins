@@ -56,15 +56,6 @@ describe("extension", () => {
     for (const tool of remoteAgentsTools()) expect(tool.description.split("\n")[0]?.length).toBeLessThanOrEqual(120)
   })
 
-  test("the tool_call handler blocks a placed launch of an agent with a twin, and passes everything else", () => {
-    type Handler = (event: { toolName: string; input: unknown }) => { block: true; reason: string } | undefined
-    let handler: Handler | undefined
-    createExtension()({ registerTool() {}, on: (_event: string, fn: Handler) => (handler = fn) } as unknown as ExtensionAPI)
-    expect(handler?.({ toolName: "subagent", input: { agent: "code-reviewer", machine: "w1" } })?.reason).toContain("code-reviewer-remote")
-    expect(handler?.({ toolName: "subagent", input: { agent: "code-reviewer-remote", machine: "w1" } })).toBeUndefined()
-    expect(handler?.({ toolName: "bash", input: { agent: "code-reviewer", machine: "w1" } })).toBeUndefined()
-  })
-
   test("an unknown machine fails provision and cleanup without running anything", async () => {
     const tools = remoteAgentsTools({ machines: async () => MACHINES, transport: () => fake("x", () => ok("")) })
     const provision = await call(tools, "remote_workers_provision", { machine: "ghost", repoUrl: "https://example.com/o/r" })
