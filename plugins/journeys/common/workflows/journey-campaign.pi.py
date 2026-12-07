@@ -108,7 +108,14 @@ async def workflow(ctx):
     lanes = a.get("lanes") or []
     m = a.get("models") or {}
     fix_loop = str(a.get("fix_loop") or "dispatch-coder")
-    max_iter = int(a.get("max_iter") or 3)
+    max_iter = a.get("max_iter", 3)
+    if isinstance(max_iter, str) and max_iter.strip().lstrip("-").isdigit():
+        max_iter = int(max_iter)
+    if isinstance(max_iter, bool) or not isinstance(max_iter, int):
+        return {"error": f"max_iter must be an integer, got {max_iter!r}"}
+    build_sha = a.get("build_sha")
+    if build_sha is not None and not _sha(build_sha):
+        return {"error": f"build_sha must be a full commit SHA, got {build_sha!r}"}
     default_mode = str(a.get("mode") or "full")
     coder_md = str(a.get("coder_md") or "")
     report_path = str(a.get("report_path") or "")
@@ -188,26 +195,50 @@ async def workflow(ctx):
     # Every finding any validator returned, from every lane and round, tagged with its journey and build.
     # It reaches the report whatever stops the run, so a failed or skipped dedupe cannot lose one.
     raw = []
+    # Findings from a run on any build but the current one: recorded, never acted on.
+    stale = []
 
     def note(results):
         for r in results:
             per_journey[str(r.get("journey"))] = r.get("state")
 
-    def collect(results):
+    def bind(results, build):
+        # Splits results into those run on the current build and the rest. Only the first may drive
+        # any action (dedupe, fix, land); the rest are recorded as stale and noted as unverified.
+        current, noted = [], []
         for r in results:
+            on = bool(build) and r.get("commit") == build
             for f in r.get("findings") or []:
                 tag = {"journey": r.get("journey"), "commit": r.get("commit")}
-                raw.append({**tag, **f} if isinstance(f, dict) else {**tag, "finding": f})
+                row = {**tag, **f} if isinstance(f, dict) else {**tag, "finding": f}
+                raw.append(row if on else {**row, "stale": True})
+                if not on:
+                    stale.append(row)
+            if on:
+                current.append(r)
+                noted.append(r)
+            else:
+                noted.append(r if r.get("state") == "blocked" else {
+                    **r, "state": "unverified", "steps": [],
+                    "error": f"ran against {r.get('commit')!r}, not the current build {build!r}"})
+        note(noted)
+        return current
 
     ctx.phase("Validate")
     first = {}
     for lane in lanes:
         first[str(lane.get("profile"))] = [_journey_entry(e, default_mode) for e in (lane.get("journeys") or [])]
-    results, dead = await run_lanes(first, "validate")
-    note(results)
-    collect(results)
+    results, dead = await run_lanes(first, "validate", build_sha or "")
+    seen = {r.get("commit") for r in results if (r or {}).get("state") != "blocked"}
+    build = build_sha
+    if not build:
+        # Without a pinned build, the current build is the one every validator reports.
+        build = seen.pop() if len(seen) == 1 and _sha(next(iter(seen))) else None
+    results = bind(results, build)
 
     iteration, hard_stop = 0, None
+    if not build and seen:
+        hard_stop = "no single build: validators ran different or unnamed builds; nothing acted on"
     fixed, parked, product_questions, attempted = [], [], [], []
     # Every deduped regression, recorded before any exit, so an early stop cannot drop one.
     known = []
@@ -216,6 +247,9 @@ async def workflow(ctx):
     stop_after_dedupe = f"environment: every journey blocked in lane(s) {dead}" if dead else None
 
     while hard_stop is None:
+        if not results and not dead:
+            # Nothing ran on the current build, so there is nothing to dedupe or act on.
+            break
         ctx.phase("Dedupe")
         dd = await ctx.agent(
             f"You are the journey-campaign coordinator. Follow the 'Journey-driven campaign' aggregate step of {skill}. "
@@ -254,7 +288,7 @@ async def workflow(ctx):
             todo.append(f)
         if fix_loop == "report-only" or not todo:
             break
-        if iteration >= max_iter:
+        if max_iter <= 0 or iteration >= max_iter:
             hard_stop = f"iteration budget {max_iter} reached"
             break
         iteration += 1
@@ -290,6 +324,11 @@ async def workflow(ctx):
             break
 
         ctx.phase("Land")
+        if max_iter <= 0 or iteration > max_iter:
+            for r in ready:
+                parked.append({"id": r.get("id"), "why": "iteration budget left no landing"})
+            hard_stop = f"iteration budget {max_iter} reached"
+            break
         land = await ctx.agent(
             f"Coordinator for {repo}: land these fix branches on {land_branch} through the repo's own reviewed "
             "landing path (its AGENTS.md, CONTRIBUTING and branch protection). Work in an isolated git worktree "
@@ -337,15 +376,8 @@ async def workflow(ctx):
                 (j, f"changed-only({steps}) against {land_commit}")
             )
         again, dead = await run_lanes(groups, f"revalidate:{iteration}", land_commit)
-        collect(again)
-        # Only a run on the landed build is evidence about it; any other run says nothing about this fix.
-        on_build = []
-        for r in again:
-            if r.get("commit") != land_commit:
-                r = {**r, "state": "unverified", "steps": [],
-                     "error": f"ran against {r.get('commit')!r}, not the landed {land_commit}"}
-            on_build.append(r)
-        note(on_build)
+        # Only a run on the landed build is evidence about it, or may feed the next round.
+        on_build = bind(again, land_commit)
         state_of = {}
         for r in on_build:
             for s in r.get("steps") or []:
@@ -358,8 +390,8 @@ async def workflow(ctx):
                 parked.append({"id": r.get("id"), "why": "no passing evidence for every affected step after the fix"})
         if dead:
             stop_after_dedupe = f"environment: every journey blocked in lane(s) {dead}"
-        # Re-triage: new findings from the revalidation feed the next dedupe.
-        results = again
+        # Re-triage: only findings from runs on the landed build feed the next dedupe.
+        results = on_build
 
     ctx.phase("Report")
     done_ids = [f.get("id") for f in fixed] + [p.get("id") for p in parked]
@@ -368,7 +400,8 @@ async def workflow(ctx):
         f"Write the single campaign report per the 'Report' section of {skill} to {report_path}. "
         f"Per-journey final state {per_journey}; fixed {fixed}; parked {parked}; still open {open_ids}; "
         f"product questions needing a decision {product_questions}; iterations used {iteration}; hard stop "
-        f"{hard_stop}; every raw validator finding, with its journey and build {raw}. Account for each raw "
+        f"{hard_stop}; every raw validator finding, with its journey and build {raw}; stale findings from "
+        f"runs on another build, not acted on {stale}. Account for each raw "
         "finding that no deduped id covers. Say what was not covered and why. Commit the journeys dir per {convention}. "
         "Return the report path and the commit.",
         label="report", model=m.get("cheap"), cwd=repo, schema={"type": "object"},
@@ -377,6 +410,7 @@ async def workflow(ctx):
         "per_journey": per_journey,
         "findings": {
             "fixed": fixed, "open": open_ids, "parked": parked, "product_questions": product_questions, "raw": raw,
+            "stale": stale,
         },
         "iterations": iteration,
         "hard_stop": hard_stop,

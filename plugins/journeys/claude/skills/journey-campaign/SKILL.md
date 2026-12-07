@@ -49,7 +49,10 @@ the fix loop as a workflow after you announce the plan: read
 `workflow_run(source=<its text>, args={...}, name="journey-campaign")`. The
 args are `pkg_root` (the package root, two levels above this file),
 `journeys_dir`, `repo_dir`, `lanes` (`[{profile, exclusive, journeys}]`,
-a journey is a path or `{path, mode}`), `mode`, `fix_loop`, `max_iter`,
+a journey is a path or `{path, mode}`), `mode`, `fix_loop`, `max_iter`
+(an integer; 0 or less allows no fix and no landing), `build_sha` (optional:
+the full SHA the first validation runs against; without it, the one build
+every validator reports, and a finding on any other build is only recorded),
 `coder_md` (the coder agent's `.md` file), `commit_convention`,
 `report_path` (`<journeys_dir>/campaigns/<UTC>.md`), `land_branch` (the
 branch fixes land on through the repo's reviewed landing path; required

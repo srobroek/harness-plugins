@@ -56,6 +56,7 @@ def args(**over):
 FAILED = {"state": "fail", "steps": [{"id": "s1", "state": "fail"}], "findings": [{"id": "x"}]}
 SHA_A = "a" * 40
 SHA_B = "b" * 40
+FAILED["commit"] = SHA_A
 PASSED = {"state": "pass", "commit": SHA_A, "steps": [{"id": "s1", "state": "pass"}], "findings": []}
 LANDED = {"landed": ["R1"], "not_landed": [], "gates": "pass", "commit": SHA_A}
 FIXED = {"branch": "b", "gates": "pass", "commit": "c" * 40}
@@ -263,6 +264,85 @@ class JourneyCampaignWorkflow(unittest.TestCase):
         self.assertEqual([f["id"] for f in out["findings"]["raw"]], ["x"])
         report = next(p for label, p in ctx.calls if label == "report")
         self.assertIn("'x'", report)
+
+    # Invariant 3: only findings bound to the current build SHA can trigger an action.
+
+    def acted(self, ctx):
+        return [label for label, _ in ctx.calls if label.startswith(("fix", "land", "revalidate"))]
+
+    def test_finding_seen_only_on_another_build_after_land_triggers_nothing(self):
+        r2 = {"id": "R2", "affected": [{"journey": "j1", "steps": ["s2"]}]}
+        calls = {"n": 0}
+
+        def dd(_label, _prompt):
+            calls["n"] += 1
+            return dedupe(R1) if calls["n"] == 1 else dedupe(R1, r2)
+
+        on_b = {**FAILED, "commit": SHA_B, "steps": [{"id": "s2", "state": "fail"}], "findings": [{"id": "y"}]}
+        ctx = Ctx(args(), {
+            "validate": FAILED, "dedupe": dd, "fix": FIXED, "land": LANDED,
+            "revalidate": on_b, "report": {},
+        })
+        out = run(ctx)
+        self.assertEqual(self.acted(ctx), ["fix:R1", "land:1", "revalidate:1:j1"])
+        self.assertEqual(calls["n"], 1)
+        self.assertEqual([f["id"] for f in out["findings"]["stale"]], ["y"])
+        self.assertNotIn("R2", out["findings"]["open"])
+
+    def test_first_round_finding_on_another_build_triggers_nothing(self):
+        for result in ({**FAILED, "commit": SHA_B}, {k: v for k, v in FAILED.items() if k != "commit"}):
+            ctx = Ctx(args(build_sha=SHA_A), {"validate": result, "dedupe": dedupe(R1), "report": {}})
+            out = run(ctx)
+            self.assertEqual(self.acted(ctx), [], result)
+            self.assertFalse(any(label.startswith("dedupe") for label, _ in ctx.calls), result)
+            self.assertEqual([f["id"] for f in out["findings"]["stale"]], ["x"], result)
+
+    def test_first_round_pins_build_sha(self):
+        ctx = Ctx(args(build_sha=SHA_A), {"validate": PASSED, "dedupe": dedupe(), "report": {}})
+        run(ctx)
+        self.assertIn(SHA_A, next(p for label, p in ctx.calls if label.startswith("validate")))
+
+    def test_bad_build_sha_is_rejected_before_dispatch(self):
+        for bad in ("main", "abc", 7):
+            ctx = Ctx(args(build_sha=bad), {})
+            self.assertIn("build_sha", run(ctx)["error"], bad)
+            self.assertEqual(ctx.calls, [], bad)
+
+    def test_lanes_on_different_builds_trigger_nothing(self):
+        def val(label, _prompt):
+            return FAILED if label.endswith(":j1") else {**FAILED, "commit": SHA_B}
+
+        ctx = Ctx(args(lanes=[{"profile": "web", "journeys": ["j1", "j2"]}]),
+                  {"validate": val, "dedupe": dedupe(R1), "report": {}})
+        out = run(ctx)
+        self.assertEqual(self.acted(ctx), [])
+        self.assertIn("build", out["hard_stop"])
+        self.assertEqual(len(out["findings"]["stale"]), 2)
+
+    # Invariant 4: the budget is checked before every fix and land; zero or less means no action.
+
+    def test_zero_or_negative_budget_takes_no_action(self):
+        for budget in (0, -1, "0"):
+            ctx = Ctx(args(max_iter=budget), {
+                "validate": FAILED, "dedupe": dedupe(R1), "fix": FIXED, "land": LANDED,
+                "revalidate": PASSED, "report": {},
+            })
+            out = run(ctx)
+            self.assertEqual(self.acted(ctx), [], budget)
+            self.assertIn("budget", out["hard_stop"], budget)
+            self.assertEqual(out["findings"]["open"], ["R1"], budget)
+
+    def test_malformed_budget_is_rejected_before_dispatch(self):
+        for bad in ("three", True, 1.5, None):
+            ctx = Ctx(args(max_iter=bad), {})
+            self.assertIn("max_iter", run(ctx)["error"], bad)
+            self.assertEqual(ctx.calls, [], bad)
+
+    def test_missing_budget_defaults_to_three(self):
+        a = args()
+        del a["max_iter"]
+        ctx = Ctx(a, {"validate": PASSED, "dedupe": dedupe(), "report": {}})
+        self.assertEqual(run(ctx)["iterations"], 0)
 
 
 if __name__ == "__main__":
