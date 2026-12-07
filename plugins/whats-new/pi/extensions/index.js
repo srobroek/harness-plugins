@@ -9,6 +9,99 @@ function isPiChildAgent(agent, systemPrompt, sessionName, isChild) {
   return tag.test(systemPrompt) || sessionName === agent || sessionName?.startsWith(`${agent}: `) === true;
 }
 
+// plugins/whats-new/common/skills/whats-new/SKILL.md
+var SKILL_default = `---
+name: whats-new
+description: Researches breaking changes up to the latest version; triggers on what's new in X, what changed, or safe to upgrade.
+---
+
+# What's New (Upgrade & Change Research)
+
+On-demand research skill. For a named target -- or, with no target, the things
+the current repo depends on -- find what changed between what is **in use** and
+the **latest**, and summarize it as: breaking changes, deprecations, new
+features/capabilities, and notable fixes.
+
+Fetch changes **programmatically**, not by reading rendered web pages. Versions,
+tag lists, changelogs, and service announcement streams have machine endpoints
+(JSON, RSS/Atom, git) that return small structured output.
+\`references/recipes.md\` is the cookbook. Reserve web fetching
+for genuine prose (a migration guide, a post explaining a breaking change).
+
+## Target kinds
+
+- **Versioned software** (library, CLI, framework, runtime, package, container
+  image): has a registry + a git repo + semver. Research a *version span*
+  current\u2192latest. Recipes steps A--D.
+- **Service / technology / platform / API / model family** (AWS Bedrock,
+  Anthropic/Claude models, OpenAI, GCP, Azure, Stripe, GitHub Actions): no
+  semver. Research a *dated announcement stream* since the user's reference
+  point. Recipes step E.
+
+A target can be both -- research both sides when relevant.
+
+## Inputs
+
+Honor whatever the user supplies; only discover the rest.
+
+- **Target** -- if absent, discover it (step 1).
+- **Reference point** -- for software, the current version; for a service, the
+  user's baseline date or what they currently use. If absent for a service,
+  default to the last 6 months and state it.
+- **Latest** -- the registry's latest version, or "now" for a service stream.
+
+## Workflow
+
+1. **Resolve the target and its kind.** If named, use it. Otherwise run the
+   \`version_gap_scan\` tool to list declared dependencies. If it returns
+   more than one equally plausible candidate, list them and ask.
+   Decide: versioned software or service/stream.
+   The scanner reads root declarations; \`package-lock.json\`, \`uv.lock\`, and \`poetry.lock\` supply resolved versions. Rust, Go, Ruby, PHP, and non-npm Node lockfiles are not resolved.
+   Report unscanned lockfiles and workspace children. Resolve installed versions separately from declaration ranges.
+
+2. **Resolve sources programmatically.**
+   - *Software* (recipes A/B): current version (prefer lockfile), registry
+     latest, version list, upstream repo URL.
+   - *Service/stream* (recipes E): vendor's machine-readable change source
+     (RSS/Atom feed, release-notes JSON, models API, or changelog repo) and the
+     time window.
+
+3. **Gather changes programmatically.**
+   - *Software* (recipes C): bare \`git\` clone -- CHANGELOG at the target tag +
+     conventional-commit-classified log across the span. Enrich with host
+     release notes via its API.
+   - *Service* (recipes E): pull the feed/release-notes/model-list, filter to
+     the window, group.
+
+4. **Fill prose gaps only if needed** (recipes D): fetch a migration guide or
+   deprecation timeline. Prefer vendor guides over third-party blogs.
+
+5. **Summarize into the template.** LOAD \`references/report-template.md\` and
+   fill every section. Cite a source (release tag, commit SHA, CHANGELOG
+   heading, feed entry date, doc URL) for every change flagged breaking or
+   touching a public API.
+
+6. **Save or return** -- return inline; save to a file only if asked or if the
+   report exceeds 500 words.
+
+## Steering
+
+- **Report, don't upgrade.** Run this research report-only: no dependency-manifest or lockfile edits, no installer or upgrade commands, no \`dep_apply\`. On Pi the gate turns on once this skill is loaded, in any session; on OpenCode the \`whats-new\` agent's permissions enforce it. Both read commands statically and do not see writes made through the shell's eval builtin or a script, so the rule binds you either way. Return the report; the caller saves it. If the user wants the upgrade applied, hand over to the \`dep-update\` skill in a session that has not loaded this one.
+- **Programmatic over manual.** Catch yourself reading a rendered registry page \u2192 stop and use the matching recipe.
+- **Cover the whole span.** Every intermediate version (software) or the full window (service) -- not just the endpoints.
+- **Classification is heuristic.** A \`feat:\`/\`fix:\`/\`!\` prefix is a signal, not ground truth; read the diff for load-bearing changes.
+- **State coverage honestly.** Name the sources that ran and those that were missing.
+- **Services have no semver.** Anchor on dates, not version numbers. Note announcements \u2260 regional/account GA for service targets, always.
+
+## Tools
+
+| Tool | Purpose |
+|------|---------|
+| \`version_gap_scan\` tool | No-network enumeration of root dependencies: declared spec, resolved lockfile version, direct or transitive. |
+
+For everything network-facing use the commands in \`references/recipes.md\`.
+`;
+
 // lib/src/shell-tokenizer.ts
 var SEPARATORS = new Set([";", "&", "|", "(", ")", `
 `]);
@@ -544,6 +637,92 @@ var REPORT_ONLY_REASON = "blocked by whats-new (report-only): this agent reports
 function isWhatsNewWorkflow(systemPrompt, sessionName, isChild) {
   return isPiChildAgent("whats-new", systemPrompt, sessionName, isChild);
 }
+function loadsWhatsNewSkill(event) {
+  const input = event.input && typeof event.input === "object" ? event.input : {};
+  if (SKILL_SEARCH.test(event.toolName)) {
+    return input.action === "read" && typeof input.key === "string" && /(^|\/)whats-new$/.test(input.key.trim());
+  }
+  if (READ_TOOL.test(event.toolName)) {
+    return [input.path, input.file_path, input.filePath].some((value) => typeof value === "string" && SKILL_FILE.test(value));
+  }
+  if (event.toolName === "bash" && typeof input.command === "string") {
+    return input.command.split(/&&|\|\||[;|\n]/).some((segment) => {
+      const words = segment.trim().split(/\s+/);
+      return FILE_READERS.has(words[0] ?? "") && words.slice(1).some((word) => SKILL_FILE.test(word.replace(/^['"]|['"]$/g, "")));
+    });
+  }
+  return false;
+}
+var SKILL_FILE = /(^|[^\w-])whats-new[\\/]SKILL\.md$/;
+var FILE_READERS = new Set(["cat", "head", "tail", "less", "more", "bat", "nl", "sed"]);
+function carriesWhatsNewSkill(text) {
+  return loaded("prompt", text);
+}
+function resultText(content) {
+  if (typeof content === "string")
+    return content;
+  if (!Array.isArray(content))
+    return "";
+  return content.map((part) => part && typeof part === "object" && typeof part.text === "string" ? part.text : "").join(`
+`);
+}
+function runsWhatsNewSkillCommand(text) {
+  return /^\/skill:whats-new(\s|$)/.test(text.trimStart());
+}
+var LINE_NUMBER = /^[ \t]*\d+[ \t]*[:|\t\u2192][ \t]?/;
+var BODY_LINES = new Set(SKILL_default.split(/\r?\n/).slice(SKILL_default.split(/\r?\n/).indexOf("---", 1) + 1).map((line) => line.trim()).filter((line) => /\p{L}/u.test(line)));
+function deliversBody(text) {
+  let source = text;
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === "object" && typeof parsed.content === "string") {
+      source = parsed.content;
+    }
+  } catch {}
+  return source.split(/\r?\n|\\n/).some((line) => BODY_LINES.has(line.replace(LINE_NUMBER, "").trim()));
+}
+var CREW_LOOKUP_BODY = /(^|\n)- \*\*whats-new\*\* \(`(?:[^`\n]*\/)?whats-new`\):[^\n]*\n[ \t]*\[Skill instructions[^\n]*\n[ \t]*\S/;
+var PROMPT_BODIES = [
+  /(^|\n)\[Skill: (?:[^\]\n]*\/)?whats-new\][ \t]*\n\s*(?!\[End of skill\])\S/,
+  /(^|\n)### Skill: (?:\S*\/)?whats-new[ \t]*\n\s*\S/,
+  /<skill name="whats-new"[^>\n]*>\s*(?!<\/skill>)\S/
+];
+function loaded(kind, result) {
+  let text;
+  if (typeof result === "string") {
+    text = result;
+  } else if (result && typeof result === "object") {
+    const { isError, content } = result;
+    if (isError === true)
+      return false;
+    text = resultText(content);
+  } else {
+    return false;
+  }
+  if (text.trim() === "" || /^\s*Error\b/.test(text))
+    return false;
+  if (kind === "read")
+    return deliversBody(text);
+  if (kind === "lookup")
+    return CREW_LOOKUP_BODY.test(text);
+  if (kind === "prompt")
+    return PROMPT_BODIES.some((shape) => shape.test(text));
+  return false;
+}
+function toolLoadKind(toolName) {
+  if (typeof toolName !== "string")
+    return;
+  if (SKILL_SEARCH.test(toolName))
+    return "lookup";
+  if (READ_TOOL.test(toolName) || toolName === "bash")
+    return "read";
+  return;
+}
+var SKILL_SEARCH = /(^|__)skill_search$/;
+var READ_TOOL = /(^|__)(read|read_file|fs_read)$/;
+function readonlyByEnv(env = process.env) {
+  return env.WHATS_NEW_READONLY === "1";
+}
 function reportOnlyBlockReason(event) {
   const input = event.input && typeof event.input === "object" ? event.input : {};
   const target = [input.path, input.file_path].find((value) => typeof value === "string");
@@ -560,12 +739,67 @@ function reportOnlyBlockReason(event) {
 function blocksWhatsNewToolCall(event, systemPrompt, sessionName, isChild) {
   return isWhatsNewWorkflow(systemPrompt, sessionName, isChild) && reportOnlyBlockReason(event) !== undefined;
 }
+var ACTIVE_ENTRY = "whats-new-report-only";
+function activeInEntries(entries) {
+  const messages = entries.map((entry) => entry.type === "message" ? entry.message : undefined).filter((message) => message !== undefined && message !== null);
+  return entries.some((entry) => {
+    if (entry.type !== "custom" || entry.customType !== ACTIVE_ENTRY)
+      return false;
+    const data = entry.data ?? {};
+    if (data.via === "prompt") {
+      return messages.some((message) => message.role === "user" && loaded("prompt", resultText(message.content)));
+    }
+    if (typeof data.toolCallId !== "string")
+      return false;
+    return messages.some((message) => {
+      const kind = toolLoadKind(message.toolName);
+      return message.role === "toolResult" && message.toolCallId === data.toolCallId && kind !== undefined && loaded(kind, message);
+    });
+  });
+}
 function registerReportOnlyGate(pi) {
+  let skillLoaded = false;
+  const activate = (data) => {
+    if (skillLoaded)
+      return;
+    skillLoaded = true;
+    pi.appendEntry(ACTIVE_ENTRY, { active: true, ...data });
+  };
+  pi.on("session_start", (_event, ctx) => {
+    skillLoaded = activeInEntries(ctx.sessionManager.getEntries());
+  });
+  pi.on("input", (event) => {
+    if (loaded("prompt", event.text))
+      activate({ via: "prompt" });
+    return { action: "continue" };
+  });
+  pi.on("before_agent_start", (event) => {
+    const prompt = "prompt" in event ? event.prompt : undefined;
+    if (loaded("prompt", prompt))
+      activate({ via: "prompt" });
+    return;
+  });
+  pi.on("message_start", (event) => {
+    const message = event.message;
+    if (message?.role === "user" && loaded("prompt", resultText(message.content)))
+      activate({ via: "prompt" });
+    return;
+  });
+  pi.on("tool_result", (event) => {
+    const kind = toolLoadKind(event.toolName);
+    if (kind === undefined)
+      return;
+    if (kind === "read" && !loadsWhatsNewSkill(event))
+      return;
+    if (loaded(kind, event))
+      activate({ toolCallId: event.toolCallId });
+    return;
+  });
   pi.on("tool_call", (event, ctx) => {
     const header = ctx.sessionManager.getHeader();
     const child = typeof header?.parentSession === "string";
     const prompt = ctx.getSystemPrompt() ?? "";
-    if (!isWhatsNewWorkflow(prompt, pi.getSessionName(), child))
+    if (!skillLoaded && !readonlyByEnv() && !isWhatsNewWorkflow(prompt, pi.getSessionName(), child))
       return;
     const reason = reportOnlyBlockReason(event);
     return reason ? { block: true, reason } : undefined;
@@ -1971,11 +2205,19 @@ function registerWhatsNew(pi) {
   registerReportOnlyGate(pi);
 }
 export {
+  ACTIVE_ENTRY,
   REPORT_ONLY_REASON,
+  activeInEntries,
   blocksWhatsNewToolCall,
+  carriesWhatsNewSkill,
   registerWhatsNew as default,
   isWhatsNewWorkflow,
+  loaded,
+  loadsWhatsNewSkill,
+  readonlyByEnv,
   reportOnlyBlockReason,
+  resultText,
+  runsWhatsNewSkillCommand,
   scanVersionGaps,
   versionGapScanParameters
 };
