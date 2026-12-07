@@ -1015,6 +1015,8 @@ describe("compound commands", () => {
     // Round 3: `bd` is not immediately followed by a write verb, and `grep -c` is grep's own option.
     ["taskset -c 0 ls /opt/bd"],
     ["flock /tmp/l grep -c 'bd close x' f"],
+    // Round 5: a lockfile that looks like a number is still the lockfile.
+    ["flock 1.2 grep -c 'bd close x' f"],
     // Round 4: a target that does not look like a bd verb is not read as one.
     ["timeout 5 cp /opt/bd ./tmpcopy"],
   ])("%s passes: the path is a command's operand, not a launched bd", async (command) => {

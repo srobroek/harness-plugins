@@ -2646,6 +2646,7 @@ function bdWriteAt(args, at) {
   const invocation = invocationFromArgv(rest.map((next) => next.value));
   return invocation !== undefined && isWrite(invocation, rest);
 }
+var FLOCK_VALUE_OPTIONS = new Set(["-w", "--wait", "--timeout", "-E", "--conflict-exit-code"]);
 function flockCommandString(args) {
   let operands = 0;
   for (let index = 0;index < args.length; index++) {
@@ -2654,7 +2655,11 @@ function flockCommandString(args) {
       return operands <= 1 ? args[index + 1] : undefined;
     if (value === "--")
       return;
-    if (!value.startsWith("-") && !/^\d+(?:\.\d+)?$/u.test(value) && ++operands > 1)
+    if (FLOCK_VALUE_OPTIONS.has(value)) {
+      index++;
+      continue;
+    }
+    if (!value.startsWith("-") && !/^\d+$/u.test(value) && ++operands > 1)
       return;
   }
   return;

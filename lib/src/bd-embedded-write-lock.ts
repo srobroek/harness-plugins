@@ -629,10 +629,14 @@ function bdWriteAt(args: readonly ShellWord[], at: number): boolean {
   return invocation !== undefined && isWrite(invocation, rest)
 }
 
+/** `flock` options whose value is the next word. */
+const FLOCK_VALUE_OPTIONS = new Set(["-w", "--wait", "--timeout", "-E", "--conflict-exit-code"])
+
 /**
  * The `-c` string `flock` runs through a shell: its own `-c` or `--command`, which comes after at most
  * the lock file. A `-c` after the launched command's word belongs to that command (`flock L grep -c X f`).
- * A bare number, fractional included, is not counted, as it is an option's value (`-w 5`, `-w 0.5`) or a lock descriptor.
+ * The value after `-w`, `--wait`, `--timeout`, `-E` or `--conflict-exit-code` is skipped (`-w 0.5`), and a bare
+ * integer is not counted, as it is a lock descriptor.
  */
 function flockCommandString(args: readonly ShellWord[]): ShellWord | undefined {
   let operands = 0
@@ -640,7 +644,11 @@ function flockCommandString(args: readonly ShellWord[]): ShellWord | undefined {
     const value = args[index]?.value ?? ""
     if (value === "-c" || value === "--command") return operands <= 1 ? args[index + 1] : undefined
     if (value === "--") return undefined
-    if (!value.startsWith("-") && !/^\d+(?:\.\d+)?$/u.test(value) && ++operands > 1) return undefined
+    if (FLOCK_VALUE_OPTIONS.has(value)) {
+      index++
+      continue
+    }
+    if (!value.startsWith("-") && !/^\d+$/u.test(value) && ++operands > 1) return undefined
   }
   return undefined
 }

@@ -170,6 +170,7 @@ function registry() {
   });
   return created;
 }
+var FLOCK_VALUE_OPTIONS = new Set(["-w", "--wait", "--timeout", "-E", "--conflict-exit-code"]);
 var SKIPS_STORE_INIT = new Set([
   "bash",
   "bootstrap",
