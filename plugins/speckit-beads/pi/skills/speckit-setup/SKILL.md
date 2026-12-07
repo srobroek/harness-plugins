@@ -76,8 +76,8 @@ Where the tool is absent, do what it does, with `--json` on every `bd` call:
    which one.
 2. Reuse a `human_approvals` value of exactly `yes` or `no` recorded in the root's
    metadata. Otherwise ask the user "Require routine human approval checkpoints for
-   this spec/run? Yes or no." (the `question` tool in OpenCode, `AskUserQuestion` in
-   Claude Code), and wait for an explicit answer.
+   this spec/run? Yes or no." Ask the user with the question tool this harness gives
+   you; if none, ask in plain text. Wait for an explicit answer.
 3. Set `autonomous` to the opposite of `human_approvals`.
 4. With no root, create one. The profile defaults to `speckit-feature`.
    - With a feature epic, bond the run under it:

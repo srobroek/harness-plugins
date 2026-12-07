@@ -12,7 +12,7 @@ Preferences live in other skills; load them by id instead of restating them here
 
 ## 1. Interview
 
-Ask in rounds through Pi's built-in `question` tool. Skip what the argument or repository already answers. Check the target first: `git rev-parse --is-inside-work-tree` and `git ls-files | head` tell greenfield from existing; an existing repository follows `references/brownfield.md`.
+Ask in rounds. Ask the user with the question tool this harness gives you; if none, ask in plain text. Skip what the argument or repository already answers. Check the target first: `git rev-parse --is-inside-work-tree` and `git ls-files | head` tell greenfield from existing; an existing repository follows `references/brownfield.md`.
 
 1. Shape: purpose in one sentence and the project name; app, library, CLI, service, worker or desktop app; language(s); one package or a monorepo. Offer the closest suggested shape from `references/shapes.md` (minimal, py-lib, rust-cli, go-service, ts-service, api-service, gitlab-service, polyglot-service, desktop-rust-ts, monorepo, web-app, fullstack-web) and customise from there.
 2. Governance and forge (`references/governance.md`): CODEOWNERS owner, security contact, conduct contact (omit the file without one), license, public or private, GitHub or GitLab, self-hosted hostname, default branch `main`.

@@ -53,3 +53,9 @@ the Impeccable account only when the user asks about keeping critiques or audits
 A subagent that critiques for a parent, such as `design-critic`, follows its own critique
 skills and its brief. It does not run the impeccable `critique` route: that route spawns its
 own isolated assessments, and the parent already runs independent critics side by side.
+
+## Asking the user
+
+Where an `impeccable` file names a question tool (the `question` tool, `AskUserQuestion`, or
+the structured question tool), ask the user with the question tool this harness gives you; if
+none, ask in plain text. Then wait for the answer, as the file says.

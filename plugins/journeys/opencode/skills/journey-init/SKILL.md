@@ -46,7 +46,7 @@ search subagent only if the repo is large and unfamiliar.
 
 ## Phase 2 -- Interview the user
 
-Ask with the `question` tool (`AskUserQuestion` in Claude Code), presenting detected facts as defaults. Cover, in
+Ask the user with the question tool this harness gives you; if none, ask in plain text. Present detected facts as defaults. Cover, in
 one or two rounds:
 
 1. **Location** of the journeys directory (default from investigation).

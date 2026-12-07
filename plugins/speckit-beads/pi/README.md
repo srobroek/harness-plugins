@@ -231,9 +231,8 @@ load `speckit-ledger`.
 It has three entry paths: a new spec, a resume of an existing spec id or run root (no
 new number), and a verify-return that routes verification to `speckit-verify`.
 
-On OpenCode it is a primary agent. It asks through the `question` tool, which parley
-takes over when its TUI is attached, and through `tools.parley_ask` for rounds of
-several questions.
+On OpenCode it is a primary agent. It asks the user with the question tool the harness
+gives it, or in plain text if none.
 
 | Boundary | Allowed |
 | --- | --- |

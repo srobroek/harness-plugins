@@ -14,8 +14,8 @@ you to.
 ## Setup (the only time you ask)
 
 1. The command prompt lists the values the command line gave and the values it
-   left out. Ask every missing value in ONE `parley_ask` round. If parley is not
-   available, use the `question` tool. Recommend an answer for each value:
+   left out. Ask every missing value in ONE round. Ask the user with the question
+   tool this harness gives you; if none, ask in plain text. Recommend an answer for each value:
    - scope: one of these:
      - an epic id or a bead id
      - a goal in plain words

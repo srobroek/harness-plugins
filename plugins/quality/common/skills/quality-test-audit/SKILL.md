@@ -69,7 +69,8 @@ skill's `references/practice.md`.
    the change loses protection or that the evidence does not support it. Drop or
    downgrade each refuted item.
 6. **Approve.** Show the plan table and the recommendations, and ask with the
-   `question` tool: apply all, apply a selection, or report only. Without a person to ask,
+   ask: apply all, apply a selection, or report only. Ask the user with the question tool
+   this harness gives you; if none, ask in plain text. Without a person to ask,
    report the plan and stop.
 7. **Apply in batches.** Before the first batch, compare `git rev-parse HEAD` with the
    commit from step 1. When HEAD moved, recheck each plan item against the merged
