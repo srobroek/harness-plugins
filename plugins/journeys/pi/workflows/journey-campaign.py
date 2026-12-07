@@ -96,6 +96,13 @@ def _journey_entry(entry, default_mode):
     return str(entry), default_mode
 
 
+def _absent_on(fid, check, build):
+    # The one gate to "fixed": the latest dedupe succeeded, ran on `build` and did not return fid.
+    # A failed or skipped dedupe, or one on an older build, confirms nothing.
+    return (isinstance(check, dict) and check.get("ok") is True and bool(build)
+            and check.get("build") == build and fid not in (check.get("ids") or []))
+
+
 def _all_blocked(results):
     return len(results) > 0 and all((r or {}).get("state") == "blocked" for r in results)
 
@@ -242,6 +249,16 @@ async def workflow(ctx):
     if not build and seen:
         hard_stop = "no single build: validators ran different or unnamed builds; nothing acted on"
     fixed, parked, product_questions, attempted = [], [], [], []
+    # Defects whose recheck passed, waiting for a successful dedupe on that build to confirm them.
+    pending = []
+    # The latest dedupe: {ok, build, ids}. Every move to fixed goes through _absent_on(id, check, build).
+    check = None
+    # Findings a failed or errored step left unconfirmed: {id, step, build, why}. Each stays open.
+    gaps = []
+
+    def gap(fid, step, why):
+        if fid and not any(g.get("id") == fid and g.get("step") == step for g in gaps):
+            gaps.append({"id": fid, "step": step, "build": build, "why": why})
     # Fixed defects a later build showed again: {id, fixed_on, seen_on}. They count as open.
     reopened = []
     # Every deduped regression, recorded before any exit, so an early stop cannot drop one.
@@ -266,7 +283,10 @@ async def workflow(ctx):
             f"Validator results: {results}",
             label=f"dedupe:{iteration}", model=m.get("strong"), cwd=repo, schema=DEDUPE,
         )
-        if not dd:
+        if not isinstance(dd, dict):
+            check = {"ok": False, "build": build, "ids": []}
+            for i in known + [p.get("id") for p in pending] + [f.get("id") for f in fixed]:
+                gap(i, f"dedupe:{iteration}", f"dedupe failed on build {build}; state unconfirmed")
             hard_stop = "dedupe failed"
             break
         for q in dd.get("product_questions") or []:
@@ -279,9 +299,16 @@ async def workflow(ctx):
         # build only, so a fixed id it returns was seen again after its fix: withdraw the credit. The
         # no-retry rule (attempted) still holds, so it ends the run open.
         again_ids = [f.get("id") for f in dd.get("regressions") or [] if f.get("id")]
-        for f in [f for f in fixed if f.get("id") in again_ids]:
+        check = {"ok": True, "build": build, "ids": again_ids}
+        for f in [f for f in fixed if not _absent_on(f.get("id"), check, build)]:
             fixed.remove(f)
             reopened.append({"id": f.get("id"), "fixed_on": f.get("commit"), "seen_on": build})
+        for p in pending:
+            if _absent_on(p.get("id"), check, build):
+                fixed.append({**p, "confirmed_on": build})
+            else:
+                reopened.append({"id": p.get("id"), "fixed_on": p.get("commit"), "seen_on": build})
+        pending = []
         if stop_after_dedupe:
             hard_stop = stop_after_dedupe
             break
@@ -396,24 +423,34 @@ async def workflow(ctx):
         for r in landed:
             pairs = [(j, s) for j, steps in _affected(r) for s in steps]
             if pairs and all(state_of.get(p) == "pass" for p in pairs):
-                fixed.append({"id": r.get("id"), "fix": r.get("fix"), "commit": land_commit})
+                # Not fixed yet: only a successful dedupe on this build can confirm it.
+                pending.append({"id": r.get("id"), "fix": r.get("fix"), "commit": land_commit})
             else:
                 parked.append({"id": r.get("id"), "why": "no passing evidence for every affected step after the fix"})
+                gap(r.get("id"), f"revalidate:{iteration}", "recheck failed or gave no passing evidence")
         if dead:
             stop_after_dedupe = f"environment: every journey blocked in lane(s) {dead}"
         # Re-triage: only findings from runs on the landed build feed the next dedupe.
         results = on_build
         build = land_commit
 
+    # Settle: a fix stands only if the latest dedupe, on the latest build, confirmed it.
+    for f in [f for f in fixed if not _absent_on(f.get("id"), check, build)]:
+        fixed.remove(f)
+        gap(f.get("id"), "settle", f"no successful dedupe on the latest build {build} confirmed it")
+    for p in pending:
+        gap(p.get("id"), "settle", f"recheck passed on {p.get('commit')}, but no successful dedupe confirmed it")
+    pending = []
+
     ctx.phase("Report")
-    done_ids = [f.get("id") for f in fixed] + [p.get("id") for p in parked]
-    open_ids = [i for i in known if i not in done_ids]
+    fixed_ids = [f.get("id") for f in fixed]
+    open_ids = [i for i in known if i not in fixed_ids]
     rep = await ctx.agent(
         f"Write the single campaign report per the 'Report' section of {skill} to {report_path}. "
         f"Per-journey final state {per_journey}; fixed {fixed}; parked {parked}; still open {open_ids}; "
         f"reopened after a fix, because a later build showed them again {reopened}; "
         f"product questions needing a decision {product_questions}; iterations used {iteration}; hard stop "
-        f"{hard_stop}; every raw validator finding, with its journey and build {raw}; stale findings from "
+        f"{hard_stop}; gaps, findings a failed or errored step left open and unconfirmed {gaps}; every raw validator finding, with its journey and build {raw}; stale findings from "
         f"runs on another build, not acted on {stale}. Account for each raw "
         "finding that no deduped id covers. Say what was not covered and why. Commit the journeys dir per {convention}. "
         "Return the report path and the commit.",
@@ -424,7 +461,7 @@ async def workflow(ctx):
         "findings": {
             "fixed": fixed, "open": open_ids, "parked": parked, "reopened": reopened,
             "product_questions": product_questions, "raw": raw,
-            "stale": stale,
+            "stale": stale, "gaps": gaps,
         },
         "iterations": iteration,
         "hard_stop": hard_stop,

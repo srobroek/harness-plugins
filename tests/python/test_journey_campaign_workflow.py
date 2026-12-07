@@ -4,10 +4,16 @@ import ast
 import asyncio
 import builtins
 import glob
+import json
 import os
 import random
+import subprocess
 import symtable
+import sys
 import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import journey_campaign_scenario as scenario  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SRC = os.environ.get("JOURNEY_CAMPAIGN_SRC") or os.path.join(
@@ -119,6 +125,51 @@ def run(ctx):
     return asyncio.run(load()(ctx))
 
 
+def load_from(path):
+    ns: dict = {"__builtins__": {n: getattr(builtins, n) for n in SANDBOX_BUILTINS | {"__build_class__"}}}
+    with open(path, encoding="utf-8") as fh:
+        exec(compile(fh.read(), path, "exec"), ns)
+    return ns["workflow"]
+
+
+class ScenarioCtx(Ctx):
+    """A stub ctx that answers from a data-only scenario, as the Crew driver does."""
+
+    def __init__(self, sc):
+        super().__init__(sc["args"], {})
+        self.sc = sc
+
+    async def agent(self, prompt, label="", **_kw):
+        self.calls.append((label, prompt))
+        try:
+            return scenario.answer(self.sc, label)
+        except RuntimeError:
+            # Crew's ctx.agent turns a raising agent into None; so does this stub.
+            return None
+
+
+def run_scenario(sc):
+    return run(ScenarioCtx(sc))
+
+
+def crew_python():
+    py = os.environ.get("KIROCREW_PYTHON")
+    if py:
+        return py
+    found = sorted(glob.glob(os.path.expanduser(
+        "~/.local/state/kirocrew-internal/runtime/*/bin/python3.12")))
+    return found[-1] if found else None
+
+
+def run_crew(py, path, sc):
+    driver = os.path.join(os.path.dirname(os.path.abspath(__file__)), "crew_workflow_driver.py")
+    proc = subprocess.run([py, driver], input=json.dumps({"src": path, "scenario": sc}),
+                          capture_output=True, text=True, timeout=120, check=False)
+    if proc.returncode != 0:
+        raise AssertionError(f"crew driver failed: {proc.stderr[-2000:]}")
+    return json.loads(proc.stdout)
+
+
 class JourneyCampaignWorkflow(unittest.TestCase):
     def test_report_only_keeps_open_defects(self):
         ctx = Ctx(args(fix_loop="report-only"), {"validate": FAILED, "dedupe": dedupe(R1), "report": {}})
@@ -142,7 +193,8 @@ class JourneyCampaignWorkflow(unittest.TestCase):
         })
         out = run(ctx)
         self.assertIn("budget", out["hard_stop"])
-        self.assertEqual(out["findings"]["open"], ["R2"])
+        # A parked defect is not fixed, so it stays open (invariant 7).
+        self.assertEqual(out["findings"]["open"], ["R1", "R2"])
         self.assertEqual([p["id"] for p in out["findings"]["parked"]], ["R1"])
 
     def test_failed_post_land_gates_credit_no_fix(self):
@@ -301,7 +353,9 @@ class JourneyCampaignWorkflow(unittest.TestCase):
         out = run(ctx)
         self.assertIn("environment", out["hard_stop"])
         self.assertEqual(calls["n"], 2)
-        self.assertEqual(out["findings"]["open"], ["R2"])
+        # R1's recheck was blocked in lane j2: not fixed, so open with a gap (invariant 7).
+        self.assertEqual(out["findings"]["open"], ["R1", "R2"])
+        self.assertIn("R1", [g["id"] for g in out["findings"]["gaps"]])
         self.assertIn("y", [f["id"] for f in out["findings"]["raw"]])
         self.assertEqual(sum(1 for label, _ in ctx.calls if label.startswith("fix")), 1)
 
@@ -477,6 +531,97 @@ class JourneyCampaignWorkflow(unittest.TestCase):
                 self.assertIn(r["id"], out["open"], seed)
                 self.assertNotIn(r["id"], fixed, seed)
             self.assertFalse(set(fixed) & set(out["open"]), seed)
+
+    # Invariant 7: a failed or errored recheck or dedupe never leaves or makes a fixed state. Every move to
+    # fixed needs a successful dedupe on the latest build that no longer returns the finding; a finding a
+    # failed step covers stays open with a gap entry. The Crew and stub runs agree on every input.
+
+    def test_failed_final_dedupe_withdraws_every_fix(self):
+        # X107: R1 passed on B, C shows R1 failing, then the final dedupe fails or raises.
+        for final in (None, {"raise": "dedupe crashed"}):
+            out = run_scenario(scenario.x107(final))
+            f = out["findings"]
+            self.assertEqual(out["hard_stop"], "dedupe failed", final)
+            self.assertEqual(f["fixed"], [], final)
+            self.assertEqual(sorted(f["open"]), ["R1", "R2"], final)
+            self.assertTrue({"R1", "R2"} <= {g["id"] for g in f["gaps"]}, final)
+            self.assertIn("R1", [r.get("id") for r in f["raw"]], final)
+
+    def test_successful_final_dedupe_reopens_and_confirms(self):
+        out = run_scenario(scenario.x107(scenario.dedupe("R1")))
+        f = out["findings"]
+        self.assertEqual([x["id"] for x in f["fixed"]], ["R2"])
+        self.assertEqual(f["open"], ["R1"])
+        self.assertEqual([r["id"] for r in f["reopened"]], ["R1"])
+
+    def test_passing_recheck_alone_is_not_fixed(self):
+        # The recheck passed, but the dedupe that would confirm it on that build failed.
+        sc = scenario.x107(None)
+        sc["exact"]["dedupe:1"] = None
+        f = run_scenario(sc)["findings"]
+        self.assertEqual(f["fixed"], [])
+        self.assertEqual(f["open"], ["R1"])
+        self.assertIn("R1", [g["id"] for g in f["gaps"]])
+
+    def test_failed_recheck_keeps_the_finding_open_with_a_gap(self):
+        sc = scenario.x107(None)
+        sc["exact"]["revalidate:1:j1"] = {"raise": "validator crashed"}
+        f = run_scenario(sc)["findings"]
+        self.assertEqual(f["fixed"], [])
+        self.assertIn("R1", f["open"])
+        self.assertIn("R1", [g["id"] for g in f["gaps"]])
+
+    def test_random_step_failures_never_leave_a_fixed_state(self):
+        # Property: inject None or a raise into any step at random. A fixed id needs the last dedupe to have
+        # succeeded, to have run after the last recheck, and not to have returned it. Every id any dedupe
+        # returned is fixed or open, never both; after a failed last dedupe nothing is fixed and every
+        # known id has a gap.
+        for seed in range(400):
+            sc = scenario.random_scenario(seed)
+            ctx = ScenarioCtx(sc)
+            out = run(ctx)["findings"]
+            fixed = [f["id"] for f in out["fixed"]]
+            labels = [label for label, _ in ctx.calls]
+            dds = [i for i, label in enumerate(labels) if label.startswith("dedupe")]
+            known = set()
+            for i in dds:
+                reply = sc["exact"].get(labels[i])
+                if isinstance(reply, dict) and "regressions" in reply:
+                    known |= {r["id"] for r in reply["regressions"]}
+            self.assertEqual(set(fixed) | set(out["open"]), known, seed)
+            self.assertFalse(set(fixed) & set(out["open"]), seed)
+            if not fixed:
+                continue
+            last = dds[-1]
+            reply = sc["exact"].get(labels[last])
+            self.assertTrue(isinstance(reply, dict) and "regressions" in reply, (seed, labels))
+            self.assertFalse(any(label.startswith("revalidate") for label in labels[last:]), (seed, labels))
+            self.assertFalse(set(fixed) & {r["id"] for r in (reply or {}).get("regressions", [])}, seed)
+        for seed in range(400):
+            sc = scenario.random_scenario(seed, fail_rate=0.4)
+            ctx = ScenarioCtx(sc)
+            out = run(ctx)
+            if out["hard_stop"] == "dedupe failed":
+                f = out["findings"]
+                self.assertEqual(f["fixed"], [], seed)
+                self.assertTrue(set(f["open"]) <= {g["id"] for g in f["gaps"]}, seed)
+
+    def test_crew_runner_and_stub_agree(self):
+        # Parity: Kiro Crew's own WorkflowRunner and the stub ctx give the same findings for the same replies,
+        # for each shipped copy. Needs Crew's Python; set KIROCREW_PYTHON or install Kiro Crew.
+        py = crew_python()
+        if not py:
+            self.skipTest("Kiro Crew's Python is not installed; set KIROCREW_PYTHON")
+        cases = [scenario.x107(None), scenario.x107({"raise": "x"}), scenario.x107(scenario.dedupe("R1"))]
+        cases += [scenario.random_scenario(seed) for seed in range(12)]
+        for path in SHIPPED:
+            for n, sc in enumerate(cases):
+                crew = run_crew(py, path, sc)
+                self.assertTrue(crew["ok"], (path, n, crew))
+                stub = asyncio.run(load_from(path)(ScenarioCtx(sc)))
+                for key in ("fixed", "open", "reopened", "gaps", "parked"):
+                    self.assertEqual(crew["result"]["findings"][key], stub["findings"][key], (path, n, key))
+                self.assertEqual(crew["result"]["hard_stop"], stub["hard_stop"], (path, n))
 
 
 if __name__ == "__main__":

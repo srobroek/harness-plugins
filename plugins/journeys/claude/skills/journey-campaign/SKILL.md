@@ -61,7 +61,9 @@ for `dispatch-coder`) and `models`
 findings, coverage proposals and promotions from its result. A defect's
 state follows the latest build that saw it: a fixed defect that a later
 build shows again is listed in `reopened` and counted open, and it is not
-retried. Without the tool, or with `fix-direct`, follow the steps below.
+retried. A defect is fixed only when a dedupe that succeeded on the latest
+build no longer returns it; a failed or errored recheck or dedupe leaves
+every finding it covers open, with an entry in `gaps`. Without the tool, or with `fix-direct`, follow the steps below.
 
 Launch one `journey-validator` subagent per journey with: journey path,
 journeys-dir path, mode (full or the scoped step set), and the resolved
@@ -152,6 +154,11 @@ Per `fix_loop` mode:
 
 Re-triage after every iteration: a "fix" that changes behavior without
 intent evidence is itself a regression.
+
+A finding is fixed only when its recheck passed and a dedupe that
+succeeded on the latest build no longer lists it. If a recheck or a dedupe
+fails or errors, every finding it covers stays open: record it as a gap in
+the report, never as fixed.
 
 ## Report
 
