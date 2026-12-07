@@ -26,13 +26,12 @@ decide whether a round stays.
 
 1. **Interview.** Read `references/interview.md`. Ask all questions in one round. Then call
    `ratchet_init` with the answers.
-2. **Pilot.** Call `ratchet_pilot`. The user first confirms the exact command, in the Plannotator Inbox when it is on, else in a pi dialog. Then show the user the table. The table lists the smallest change that
+2. **Pilot.** Call `ratchet_pilot`. The user first confirms the exact command in the approval prompt the plugin opens. Then show the user the table. The table lists the smallest change that
    each preset detects. It also lists the time and the cost in USD of a round. If the plugin refuses a preset,
    or a preset is too slow, change the preset or the cases.
-3. **Approve.** Call `ratchet_approve`. The user answers in the Plannotator Inbox when it is on, else in a pi
-   dialog. You never answer for the user. If the user asks for a revision, you cannot edit the config in
+3. **Approve.** Call `ratchet_approve`. The user answers in the approval prompt the plugin opens. You never answer for the user. If the user asks for a revision, you cannot edit the config in
    place: call `ratchet_init` again with a new run id and the revised config, then `ratchet_pilot` and
-   `ratchet_approve`. If the user aborts, stop. A question that waits in the Inbox can take hours; do not
+   `ratchet_approve`. If the user aborts, stop. An open approval can wait for hours; do not
    call `ratchet_approve` again while it is open.
    The approval lives in the memory of the pi session only. After `/reload` or a restart the plugin
    holds no approval: nothing launches and no gate runs until the user approves again. When a message
