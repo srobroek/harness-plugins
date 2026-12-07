@@ -972,10 +972,15 @@ fi
     for (const [id, command] of [["c1", "bd update proj-1 --claim"], ["c2", "bd claim proj-1"]] as const) {
       const before = shellCall(command, "ses_child", id)
       await fake.fire.tool("execute.before", before)
-      const refusal = `Error updating proj-1: updating issue: issue already claimed by ${legacy}`
+      const refusal = `Error updating proj-1: issue already claimed by ${legacy}\nError: 1 of 1 issues failed to update\n  proj-1: updating issue: issue already claimed by ${legacy}`
       const event = await fake.fire.tool("execute.after", completed(before, refusal, 1))
       expect(String(event.result.content)).toContain(`bd update proj-1 -a ${GENERATED} --if-assignee ${legacy} --if-status in_progress`)
     }
+    const json = shellCall("bd update proj-1 --claim --json", "ses_child", "c3")
+    await fake.fire.tool("execute.before", json)
+    const jsonRefusal = `{"error":"1 of 1 issues failed to update","failed":[{"id":"proj-1","error":"updating issue: issue already claimed by ${legacy}"}],"schema_version":1}`
+    const jsonEvent = await fake.fire.tool("execute.after", completed(json, jsonRefusal, 1))
+    expect(String(jsonEvent.result.content)).toContain(`bd update proj-1 -a ${GENERATED} --if-assignee ${legacy} --if-status in_progress`)
     await cleanup()
   })
 

@@ -204,7 +204,11 @@ describe("a session started from another repository's pinned shell", () => {
 describe("claudeFailureDecision", () => {
   const env = { PATH: process.env.PATH, BD_ACTOR: "claude/pace/s1/coder/a1", BEADS_ACTOR: undefined }
   const failed = (command: string, error: string, extra: Partial<HookInput> = {}): HookInput => ({ ...bash(command), error, ...extra })
-  const refusal = "Exit code 1\nError updating proj-1: updating issue: issue already claimed by claude/s1/coder/a1"
+  const claimed = (holder: string) =>
+    `Exit code 1\nError updating proj-1: issue already claimed by ${holder}\nError: 1 of 1 issues failed to update\n  proj-1: updating issue: issue already claimed by ${holder}`
+  const refusal = claimed("claude/s1/coder/a1")
+  const jsonRefusal = (holder: string) =>
+    `Exit code 1\n{"error":"1 of 1 issues failed to update","failed":[{"id":"proj-1","error":"updating issue: issue already claimed by ${holder}"}],"schema_version":1}`
   const move = "bd update proj-1 -a claude/pace/s1/coder/a1 --if-assignee claude/s1/coder/a1 --if-status in_progress"
 
   test("a refused claim of a subagent shows the guarded move as context", () => {
@@ -220,9 +224,15 @@ describe("claudeFailureDecision", () => {
     expect(claudeFailureDecision(failed("bd claim proj-1", refusal), { env: e })?.hookSpecificOutput.additionalContext).toStartWith(`${move}\n`)
   })
 
+  test("a refused claim with --json shows the move; another holder's does not", () => {
+    const e = { ...env, BEADS_NODE_ID: "pace" }
+    expect(claudeFailureDecision(failed("bd update proj-1 --claim --json", jsonRefusal("claude/s1/coder/a1")), { env: e })?.hookSpecificOutput.additionalContext).toStartWith(`${move}\n`)
+    expect(claudeFailureDecision(failed("bd update proj-1 --claim --json", jsonRefusal("claude/s1/coder/a2")), { env: e })).toBeUndefined()
+  })
+
   test("another holder, a non-Bash tool, or no failure text gets nothing", () => {
     const e = { ...env, BEADS_NODE_ID: "pace" }
-    expect(claudeFailureDecision(failed("bd update proj-1 --claim", refusal.replace("a1", "a2")), { env: e })).toBeUndefined()
+    expect(claudeFailureDecision(failed("bd update proj-1 --claim", claimed("claude/s1/coder/a2")), { env: e })).toBeUndefined()
     expect(claudeFailureDecision(failed("bd update proj-1 --claim", refusal, { tool_name: "Edit" }), { env: e })).toBeUndefined()
     expect(claudeFailureDecision(bash("bd update proj-1 --claim"), { env: e })).toBeUndefined()
   })

@@ -196,20 +196,33 @@ function refusedCommand(command: string): RefusedCommand | undefined {
   if (program === undefined || program.quoted || program.value !== "bd") return undefined
   at++
   const flags: string[] = []
-  while (at < words.length && words[at]?.value.startsWith("-") === true) {
-    const flag = words[at] as ShellWord
+  /** Read the global flag at `words[from]`: how many words it takes, or `undefined` when the command cannot be copied. */
+  const readFlag = (from: number, skipUnknownValue: boolean): number | undefined => {
+    const flag = words[from] as ShellWord
     const [name = ""] = flag.value.split("=", 1)
     const joined = flag.value.includes("=")
-    const value = joined ? undefined : words[at + 1]
+    const value = joined ? undefined : words[from + 1]
     if (name === "--actor" || (name.startsWith("--dolt-") && name !== "--dolt-auto-commit")) return undefined
     if (LEDGER_FLAGS.has(name)) {
       if (flag.expands || (joined ? false : value === undefined || value.expands)) return undefined
       flags.push(joined ? `${name}=${shellWord(flag.value.slice(name.length + 1))}` : `${name} ${shellWord((value as ShellWord).value)}`)
     } else if (name === "--global") flags.push(name)
-    at += GLOBAL_VALUE_FLAGS.has(name) && !joined ? 2 : 1
+    return skipUnknownValue && GLOBAL_VALUE_FLAGS.has(name) && !joined ? 2 : 1
+  }
+  while (at < words.length && words[at]?.value.startsWith("-") === true) {
+    const step = readFlag(at, true)
+    if (step === undefined) return undefined
+    at += step
   }
   const verb = words[at]
   if (verb === undefined || verb.quoted) return undefined
+  // The global flags are also valid after the verb: they choose the ledger and the actor all the same.
+  for (let i = at + 1; i < words.length; i++) {
+    if (words[i]?.value.startsWith("-") !== true) continue
+    const step = readFlag(i, true)
+    if (step === undefined) return undefined
+    i += step - 1
+  }
   return { verb: verb.value, words: words.slice(at + 1).map((word) => word.value), ledger: { env, flags } }
 }
 

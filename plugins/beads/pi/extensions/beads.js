@@ -1092,11 +1092,11 @@ function refusedCommand(command) {
     return;
   at++;
   const flags = [];
-  while (at < words.length && words[at]?.value.startsWith("-") === true) {
-    const flag = words[at];
+  const readFlag = (from, skipUnknownValue) => {
+    const flag = words[from];
     const [name = ""] = flag.value.split("=", 1);
     const joined = flag.value.includes("=");
-    const value = joined ? undefined : words[at + 1];
+    const value = joined ? undefined : words[from + 1];
     if (name === "--actor" || name.startsWith("--dolt-") && name !== "--dolt-auto-commit")
       return;
     if (LEDGER_FLAGS.has(name)) {
@@ -1105,11 +1105,25 @@ function refusedCommand(command) {
       flags.push(joined ? `${name}=${shellWord(flag.value.slice(name.length + 1))}` : `${name} ${shellWord(value.value)}`);
     } else if (name === "--global")
       flags.push(name);
-    at += GLOBAL_VALUE_FLAGS.has(name) && !joined ? 2 : 1;
+    return skipUnknownValue && GLOBAL_VALUE_FLAGS.has(name) && !joined ? 2 : 1;
+  };
+  while (at < words.length && words[at]?.value.startsWith("-") === true) {
+    const step = readFlag(at, true);
+    if (step === undefined)
+      return;
+    at += step;
   }
   const verb = words[at];
   if (verb === undefined || verb.quoted)
     return;
+  for (let i = at + 1;i < words.length; i++) {
+    if (words[i]?.value.startsWith("-") !== true)
+      continue;
+    const step = readFlag(i, true);
+    if (step === undefined)
+      return;
+    i += step - 1;
+  }
   return { verb: verb.value, words: words.slice(at + 1).map((word) => word.value), ledger: { env, flags } };
 }
 function legacyReassignHint(input) {

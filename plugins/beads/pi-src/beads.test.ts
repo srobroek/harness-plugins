@@ -293,10 +293,17 @@ describe("a refused close or heartbeat over this session's pre-host actor", () =
   })
 
   test("a refused claim shows the guarded move", async () => {
-    const refusal = "Error updating proj-1: updating issue: issue already claimed by pi/root"
-    expect((await result("bd update proj-1 --claim", refusal))?.content?.[1]?.text).toStartWith(move())
-    expect((await result("bd claim proj-1", refusal))?.content?.[1]?.text).toStartWith(move())
-    expect(await result("bd update proj-1 --claim", "Error updating proj-1: updating issue: issue already claimed by pi/other")).toBeUndefined()
+    const text = (holder: string) =>
+      `Error updating proj-1: issue already claimed by ${holder}\nError: 1 of 1 issues failed to update\n  proj-1: updating issue: issue already claimed by ${holder}`
+    const json = (holder: string) =>
+      `{"error":"1 of 1 issues failed to update","failed":[{"id":"proj-1","error":"updating issue: issue already claimed by ${holder}"}],"schema_version":1}`
+    expect((await result("bd update proj-1 --claim", text("pi/root")))?.content?.[1]?.text).toStartWith(move())
+    expect((await result("bd claim proj-1", text("pi/root")))?.content?.[1]?.text).toStartWith(move())
+    expect((await result("bd update proj-1 --claim --json", json("pi/root")))?.content?.[1]?.text).toStartWith(move())
+    expect((await result("bd update proj-1 --claim --db /a/.beads", text("pi/root")))?.content?.[1]?.text).toStartWith(move("bd --db /a/.beads"))
+    expect(await result("bd update proj-1 --claim --actor other", text("pi/root"))).toBeUndefined()
+    expect(await result("bd update proj-1 --claim", text("pi/other"))).toBeUndefined()
+    expect(await result("bd update proj-1 --claim --json", json("pi/other"))).toBeUndefined()
   })
 
   test("another holder's refusal is left as bd printed it", async () => {
