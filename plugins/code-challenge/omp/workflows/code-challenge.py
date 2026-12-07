@@ -123,7 +123,6 @@ WRITE_SCHEMA = {
     "type": "object",
     "properties": {
         "files": {"type": "array", "items": {"type": "string"}},
-        "validate": {"type": "object"},
     },
     "required": ["files"],
 }
@@ -145,6 +144,9 @@ async def workflow(ctx):
     run_dir = a.get("run_dir") or ""
     if not root or not run_dir or not a.get("target"):
         raise ValueError("args.pkg_root, args.run_dir and args.target are required")
+    allow_code = a.get("allow_code", False)
+    if not isinstance(allow_code, bool):
+        raise ValueError("args.allow_code must be a JSON boolean, not " + repr(allow_code))
     models = a.get("models") if isinstance(a.get("models"), dict) else {}
     strong = models.get("strong")
     cheap = models.get("cheap")
@@ -163,7 +165,7 @@ async def workflow(ctx):
         scan = await ctx.agent(
             f"Follow {ref}scan.md. Call challenge_scan on target {a.get('target')} with "
             f"depth {depth}, runId {a.get('run_id')}, root {repo}, allowCode "
-            f"{bool(a.get('allow_code'))}. Write the merged hit list to {scan_json} as that "
+            f"{allow_code}. Write the merged hit list to {scan_json} as that "
             "reference describes; it is the only file you write. Return its path, the hit "
             "count per lens and every analyzer that could not run as a gap.",
             label="scan",
@@ -317,9 +319,9 @@ async def workflow(ctx):
         f"Write the run files of code-challenge run {a.get('run_id')} in {run_dir} per "
         f"{ref}run-storage.md and {ref}schemas.md: {', '.join(files)}. Append one "
         "decisions.jsonl line per gap and per unrefuted finding (type blocker or gap), "
-        f"against {ref}decisions.schema.json; never rewrite existing lines. Then call "
-        f"challenge_validate on {run_dir} and return its result. Do not write report.json: "
-        "the skill writes it after DECIDE. Do not touch any file outside the run directory.\n"
+        f"against {ref}decisions.schema.json; never rewrite existing lines. Return the paths "
+        "you wrote. Do not write report.json and do not call challenge_validate: the skill "
+        "writes report.json at DELIVER and validates both files then. Do not touch any file outside the run directory.\n"
         f"Lens replies: {replies}\nFindings: {findings}\nResearch: {research}\n"
         f"Verdicts: {verdicts}\nGaps: {gaps}",
         label="write",
@@ -327,8 +329,8 @@ async def workflow(ctx):
         cwd=repo,
         schema=WRITE_SCHEMA,
     )
-    if not written:
-        gaps.append("write: no result; rerun from the write step")
+    if not written or not written.get("files"):
+        raise RuntimeError("write: no run files written; rerun from the write step")
 
     dropped = len([v for v in verdicts if str(v.get("verdict", "")).upper() == "DROP"])
     return {
