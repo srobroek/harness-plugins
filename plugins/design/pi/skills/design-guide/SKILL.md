@@ -28,3 +28,18 @@ skill, not from this table. When the work starts, builds or redesigns a UI, load
 | Styling a component or editing tokens | `design-token-discipline` |
 | Passing component props or writing Storybook stories | `design-component-truth` |
 | Before routing to an upstream design skill or CLI | `design-upstream-preflight` |
+
+## Under Kiro Crew
+
+When `spawn_run` is in your tool list you run under Kiro Crew, and the pi-subagents launch
+tool is blocked. Keep the rows above, and add the Crew guides:
+
+| Situation | Crew guide |
+| --- | --- |
+| The order of a UI task: mockups before code, build, evidence, a new-user review | `frontend-design-workflow` skill |
+| A heuristic critique report: four categories, NN/g 0-4 severity | `design-critique` skill; `accessibility-audit` still measures WCAG |
+| A small visual change the user points at on a live preview | `design-tweak` app |
+| Launch `design-critic`, `a11y-auditor` or `ui-implementer` | `spawn_run` with a `model` per task, or `workflow_run` of a saved `design-review` workflow |
+
+Crew does not know the package's agents by name. Open each brief with `Act as the agent
+defined in <package>/agents/<name>.md`, where `<package>` is this package's install directory.
