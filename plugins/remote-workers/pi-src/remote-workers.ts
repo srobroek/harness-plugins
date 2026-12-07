@@ -24,7 +24,6 @@ import {
   type Machine,
   type Transport,
 } from "./transport.ts"
-import { twinLaunchProblem } from "./twin-gate.ts"
 
 /** Test seams; pi never passes these. */
 export type Overrides = {
@@ -204,11 +203,6 @@ export function remoteAgentsTools(overrides: Overrides = {}): ToolDefinition[] {
 export function createExtension(overrides: Overrides = {}): (pi: ExtensionAPI) => void {
   return (pi) => {
     for (const tool of remoteAgentsTools(overrides)) pi.registerTool(tool)
-    pi.on("tool_call", (event) => {
-      if (event.toolName !== "subagent") return
-      const reason = twinLaunchProblem(event.input)
-      return reason ? { block: true, reason } : undefined
-    })
   }
 }
 

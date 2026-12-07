@@ -101,12 +101,6 @@ Pi-lens keeps `ast_grep_search` and `ast_grep_outline` inactive until `pi_lens_a
 
 These agents are read-only by prompt instruction, not by tool restriction. To get a review or challenge as a file, pass the `output` option of the `subagent` call: pi-subagents saves the agent's final reply to that path. Give an absolute path for a file in the project; pi-subagents puts a relative `output` path under the run's artifact directory.
 
-`code-reviewer-remote` is a copy of `code-reviewer` for a launch with `machine` set. pi-subagents does not place an agent that lists `subagentOnlyExtensions`. The copy omits that key.
-
-- On the machine, Pi loads those packages from its own install, and `context7` from its own `mcp.json`.
-- `scripts/build.ts` generates the copy from `code-reviewer.pi.md`.
-- The remote-workers launch gate picks between the two names.
-
 ## Pi `git_read` tool
 
 The Pi extension registers `git_read`, a read-only git tool for a reviewer subagent that has no shell. In Pi it starts inactive. A child gets it when its `tools` list names `git_read` and its `subagentOnlyExtensions` loads this package. None of this plugin's agents lists it: `code-reviewer` and `security-auditor` read git through `bash`, and `pr-reviewer` reviews only through its two `gh` reads.

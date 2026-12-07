@@ -108,17 +108,11 @@ Pi `coder` carries no `tools` list, so its tool selection is unset: the child ge
 - Test reports (`@srobroek/pi-code-quality`): `quality_test_summarize` and `quality_test_compare`.
 - Dependency work (`@srobroek/pi-dep-update` and `@srobroek/pi-whats-new`): `dep_scan`, `dep_apply` and `version_gap_scan`.
 - Web research (`pi-web-access`): `web_search`, `fetch_content`, `get_search_content` and `source_check`.
-- MCP (`context7`): no longer selected by the agent (a selection lives only in the `tools` list). With `tools` omitted a foreground child still gets it from `mcp.json`. An explicit `tools` override must name `mcp:context7` for the whole server, or `mcp:context7/<tool>` for one tool (verified in harness-plugins-pous.6).
+- MCP (`context7`): Kiro Crew passes its `context7` server to the session as `mcp__context7__resolve_library_id` and `mcp__context7__query_docs`; pi itself loads no MCP here. Add the server in Crew (`request_server`) if those tools are missing.
 
 Required companion packages: `pi-subagents`, `pi-lens`, `pi-web-access`, `@srobroek/pi-code-quality`, `@srobroek/pi-dep-update`, and `@srobroek/pi-whats-new`.
 
 pi-lens keeps `ast_grep_*` tools inactive until `pi_lens_activate_tools` runs; they are available starting the next turn. Call `lsp_navigation` rename, rename_file and codeAction with `apply: false` to get the planned edits, check every target path is inside your working directory, then apply them with the edit/write tools.
-
-`coder-remote` is a copy of `coder` for a launch with `machine` set. pi-subagents does not place an agent that lists `subagentOnlyExtensions`. The copy omits that key.
-
-- On the machine, Pi loads those packages from its own install, and `context7` from its own `mcp.json`.
-- `scripts/build.ts` generates the copy from `coder.pi.md`.
-- The remote-workers launch gate picks between the two names.
 
 ## Install
 Install the Pi package from npm:

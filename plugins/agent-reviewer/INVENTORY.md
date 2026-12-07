@@ -6,7 +6,7 @@ A security review skill: trace untrusted input to sinks, tag CWE ids and check c
 | Kind | opencode | claude | omp | pi |
 | --- | --- | --- | --- | --- |
 | skills | review-security | review-security | review-security | review-security |
-| agents | adversarial-challenger, code-reviewer, pr-reviewer, security-auditor | adversarial-challenger, code-reviewer, security-auditor | adversarial-challenger, code-reviewer, pr-reviewer, security-auditor | adversarial-challenger, code-reviewer, code-reviewer-remote, pr-reviewer, security-auditor |
+| agents | adversarial-challenger, code-reviewer, pr-reviewer, security-auditor | adversarial-challenger, code-reviewer, security-auditor | adversarial-challenger, code-reviewer, pr-reviewer, security-auditor | adversarial-challenger, code-reviewer, pr-reviewer, security-auditor |
 | commands | - | - | - | - |
 | rules | - | - | - | - |
 | hooks | - | PreToolUse | - | - |

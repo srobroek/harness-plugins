@@ -6,7 +6,7 @@ mechanic subagent: cheap, exact mechanical edits (renames, bulk edits, formattin
 | Kind | opencode | omp | pi |
 | --- | --- | --- | --- |
 | skills | - | - | - |
-| agents | mechanic | mechanic | mechanic, mechanic-remote |
+| agents | mechanic | mechanic | mechanic |
 | commands | - | - | - |
 | rules | - | - | - |
 | hooks | - | - | - |

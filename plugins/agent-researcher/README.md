@@ -69,12 +69,6 @@ pi-lens keeps `ast_grep_*` tools inactive until `pi_lens_activate_tools` runs; t
 
 Pi `researcher` has no `write` or `edit`. Its definition sets `output: research.md`, so pi-subagents saves its final reply as `research.md` under the run's artifact directory. To save the report in the project, pass an absolute path as the `output` option of the `subagent` call.
 
-`researcher-remote` is a copy of `researcher` for a launch with `machine` set. pi-subagents does not place an agent that lists `subagentOnlyExtensions`. The copy omits that key.
-
-- On the machine, Pi loads those packages from its own install, and `context7` from its own `mcp.json`.
-- `scripts/build.ts` generates the copy from `researcher.pi.md`.
-- The remote-workers launch gate picks between the two names.
-
 ## Install
 Install the Pi package from npm:
 

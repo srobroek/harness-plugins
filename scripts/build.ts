@@ -37,7 +37,6 @@ import { composeAgentFile, generatedComment } from "../lib/src/fragments.ts"
 import { isTranslatedAgentFile, ompAgentFile } from "./agent-files.ts"
 import { claudeOutputs, openCodeAgentFile, staleClaudeFiles } from "./build-claude.ts"
 import { type OmpHints, ompNameConflicts, type ShippedOmpAgent, splitOmpHints, translateOmpAgent } from "./omp-agents.ts"
-import { remoteTwinOutputs, staleTwins } from "./remote-twins.ts"
 
 const HOST_MODULES = [
   "@opencode/plugin",
@@ -396,17 +395,15 @@ async function main(check: boolean, only: readonly string[]) {
     shipped.push(...omp.map((output) => ({ plugin: path.basename(dir), id: output.id, contents: output.contents })))
     const staleOmp = staleOmpAgents(dir, omp)
     const claude = build.claude ? claudeOutputs({ dir, agents: texts, selected: build.claudeAgents }, (message) => warnings.push(message)) : []
-    const twins = remoteTwinOutputs(dir)
-    const staleTwinFiles = staleTwins(dir, twins)
-    const generated = [...composed, ...twins, ...claude, ...omp, ...mcpCopies(dir, build.harnesses)]
+    const generated = [...composed, ...claude, ...omp, ...mcpCopies(dir, build.harnesses)]
     const bundles = await buildPlugin(dir, build)
     const staleBundles = stale(dir, bundles)
     const staleClaude = staleClaudeFiles({ dir }, claude)
     if (check) {
-      problems.push(...generated.filter(differs).map((output) => output.file), ...orphans, ...staleTwinFiles, ...staleClaude, ...staleOmp, ...staleBundles)
+      problems.push(...generated.filter(differs).map((output) => output.file), ...orphans, ...staleClaude, ...staleOmp, ...staleBundles)
       continue
     }
-    for (const file of [...orphans, ...staleTwinFiles, ...staleClaude, ...staleOmp, ...staleBundles.filter((file) => !bundles.some((output) => output.file === file))]) rmSync(file)
+    for (const file of [...orphans, ...staleClaude, ...staleOmp, ...staleBundles.filter((file) => !bundles.some((output) => output.file === file))]) rmSync(file)
     for (const tree of ["opencode", "claude"]) rmSync(path.join(dir, tree, "dist"), { recursive: true, force: true })
     for (const output of [...generated, ...bundles]) {
       mkdirSync(path.dirname(output.file), { recursive: true })

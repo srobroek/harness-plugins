@@ -36,12 +36,6 @@ are built-in defaults that only tool arguments change.
 - `remote_workers_doctor`: compares a machine with home and prints JSON, with `pass`, `fail`,
   `warn` or `skip` per check. With `fix`, it updates the machine first.
 - `remote_workers_cleanup`: removes a landed lane's linked worktree on a machine.
-- A `subagent` launch gate for the agents that have a remote twin: `coder`, `mechanic`,
-  `researcher` and `code-reviewer`. Each agent's plugin ships its twin as `<agent>-remote`.
-  - The gate blocks a launch with a `machine` that names the agent, and names the twin instead.
-  - The gate blocks a twin launched without a machine.
-  - pi-subagents does not place an agent that lists `subagentOnlyExtensions`. The twin omits
-    that key, so the machine's Pi loads those packages from its own install.
 
 All tools are idempotent and return JSON. A failure names the failing step, for example
 `clone.origin` or `worktree.dirty`, and carries the last lines of the tool output.

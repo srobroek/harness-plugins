@@ -65,9 +65,6 @@ subagent({ agent: "<leaf agent>", machine: "<label>", task: "<preamble><brief>" 
 ```
 
 - `cwd` defaults to the machine's `subagents.machines.<label>.cwd`. A relative `cwd` joins it.
-- For `coder`, `mechanic`, `researcher` and `code-reviewer`, launch the twin `<agent>-remote`, such as `code-reviewer-remote`.
-  - pi-subagents does not place an agent that loads its own extensions. The twin omits them, so the machine's packages supply them.
-  - The remote-workers gate blocks the plain name with a machine, and a twin without one.
 - Start every leaf's task with the remote leaf preamble: [references/remote-leaf-preamble.md](references/remote-leaf-preamble.md).
 - The leaf runs that machine's pi, packages and credentials. Gate drift is advisory; run step 3 when a leaf misbehaves.
 - pi-subagents refuses managed worktrees for machine placement. The leaf creates its own (step 6).
