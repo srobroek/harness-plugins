@@ -206,9 +206,9 @@ describe("each skill a Pi agent names is shipped by its own plugin or a global p
     expect(unresolvedSkills(agents, PLUGINS, globalPiPackages())).toEqual([])
   })
 
-  test("agent-reviewer agents name no per-project lang-* or ast-grep skill", () => {
-    // lang-* are per-project pi bundles and ast-grep has no pi harness; a name that does not resolve blocks the launch.
-    const named = agents.filter((x) => x.plugin === "agent-reviewer").flatMap((x) => x.skills.filter((s) => s.startsWith("lang-") || s === "ast-grep-search").map((s) => `${x.id}: ${s}`))
+  test("no Pi agent names ast-grep-search, which ships no pi harness", () => {
+    // pi-subagents refuses to launch an agent whose named skill does not resolve; lang-* resolve through the global list.
+    const named = agents.flatMap((x) => x.skills.filter((s) => s === "ast-grep-search").map(() => x.id))
     expect(named).toEqual([])
   })
 

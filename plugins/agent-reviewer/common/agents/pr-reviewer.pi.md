@@ -3,7 +3,7 @@ name: pr-reviewer
 description: "Reviews one caller-named GitHub pull request diff for correctness, security, and coverage. Read-only; returns a verdict."
 acceptanceRole: read-only
 subagentOnlyExtensions: ../extensions/index.js
-skills: quality-code-design, quality-code-policy, quality-testing, quality-test-audit, review-security
+skills: quality-code-design, quality-code-policy, quality-testing, quality-test-audit, review-security, lang-go, lang-python, lang-rust, lang-typescript
 inheritProjectContext: false
 inheritSkills: false
 ---
