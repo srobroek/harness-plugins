@@ -33,9 +33,11 @@ agent. It denies wrapped installers such as `sudo npm i`, commands inside
 `bash -c` or substitutions, and manifest paths in any letter case.
 
 The Pi extension registers a `tool_call` gate keyed on the skill. It turns on for the
-rest of the session once the session loads the `whats-new` skill (a `read` of its
-`SKILL.md`, Kiro Crew's `skill_search` read of the `whats-new` key, or
-`/skill:whats-new`), or when `WHATS_NEW_READONLY=1` is set. The activation is saved in
+rest of the session once the `whats-new` skill reaches the model by any load path: a
+read of its `SKILL.md` by any tool (`read`, a `cat` in bash), Kiro Crew's `skill_search`
+read of the `whats-new` key or a search that inlines its body, `/skill:whats-new`, or
+Crew's `$whats-new` expansion, trigger or session-start delivery of the body. It also turns
+on when `WHATS_NEW_READONLY=1` is set. The activation is saved in
 the session file, so a reload or resume keeps the gate on and a new session starts
 without it. So the skill
 runs report-only in place in any Pi session, a Kiro Crew-run one included, and a Crew

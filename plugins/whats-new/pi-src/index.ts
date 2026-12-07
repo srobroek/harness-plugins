@@ -6,11 +6,13 @@ export {
   ACTIVE_ENTRY,
   activeInEntries,
   blocksWhatsNewToolCall,
+  carriesWhatsNewSkill,
   isWhatsNewWorkflow,
   loadsWhatsNewSkill,
   REPORT_ONLY_REASON,
   readonlyByEnv,
   reportOnlyBlockReason,
+  resultText,
   runsWhatsNewSkillCommand,
 } from "./report-only-gate.js"
 export { scanVersionGaps, versionGapScanParameters } from "./version-gap-scan.js"

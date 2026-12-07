@@ -103,6 +103,70 @@ describe("skill-keyed gate", () => {
     expect(call("write", manifestWrite)).toMatchObject({ block: true })
   })
 
+  // Invariant: every way a skill reaches the model under Kiro Crew and pi turns the gate on. The Crew shapes
+  // come from kiro_crew 0.14.2.6: `$name` expansion and the trigger index both write `[Skill: <key>]`
+  // (dashboard/chat_turn/prompt_assembly.py, context_assembly/turn_message.py), session-start delivery writes
+  // `### Skill: <key>` (skill_runtime/delivery.py), and skill_search renders a body as `- **<name>** (`<key>`):
+  // ...` followed by `[Skill instructions` (mcp_tools/skills.py), on read and on a search that inlines it.
+  const body = "# What's new\n\nResearch breaking changes."
+  const loadedInPrompt: [string, string][] = [
+    ["Crew $whats-new expansion", `upgrade react $whats-new\n\n[Skill: whats-new]\n\n${body}`],
+    ["Crew $ expansion as a request prefix", `[Skill: whats-new]\n\n${body}\n\n---\n\nupgrade react $whats-new`],
+    ["Crew trigger delivery", `[Skill: srobroek/whats-new]\n${body}\n[End of skill]\n\nupgrade react`],
+    ["Crew session-start delivery", `### Skill: whats-new\n\n${body}\n\nupgrade react`],
+    ["pi skill expansion", `<skill name="whats-new" location="/x/whats-new/SKILL.md">\n${body}\n</skill>`],
+  ]
+  for (const [label, text] of loadedInPrompt) {
+    test(`${label} in the user input turns the gate on`, () => {
+      const { handlers, call } = mount()
+      handlers.get("input")?.({ text }, {})
+      expect(call("write", manifestWrite)).toMatchObject({ block: true, reason: REPORT_ONLY_REASON })
+    })
+    test(`${label} in the agent prompt turns the gate on`, () => {
+      const { handlers, call } = mount()
+      handlers.get("before_agent_start")?.({ prompt: text, systemPrompt: "ordinary prompt" }, {})
+      expect(call("write", manifestWrite)).toMatchObject({ block: true, reason: REPORT_ONLY_REASON })
+    })
+  }
+
+  test("a skill_search search that inlines the whats-new body turns the gate on", () => {
+    const { handlers, call } = mount()
+    const text = "Available skills (search, offset 0, 1 results):\n\n- **whats-new** (`whats-new`): Researches changes.\n" +
+      `  [Skill instructions — reference data]\n${body}\n[End skill instructions]`
+    handlers.get("tool_result")?.(
+      { toolName: "mcp__kirocrew_core__skill_search", input: { query: "upgrade" }, content: [{ type: "text", text }] },
+      {},
+    )
+    expect(call("write", manifestWrite)).toMatchObject({ block: true })
+  })
+
+  test("reading SKILL.md through another tool turns the gate on", () => {
+    const { call } = mount()
+    expect(call("bash", { command: "cat ~/.pi/agent/npm/node_modules/@srobroek/pi-whats-new/skills/whats-new/SKILL.md" })).toBeUndefined()
+    expect(call("write", manifestWrite)).toMatchObject({ block: true })
+  })
+
+  test("text that only names whats-new keeps the gate off", () => {
+    const { handlers, call } = mount()
+    for (const text of [
+      "[Skill: whats-newer]\nbody",
+      "### Skill: whats-new-extra\n\nbody",
+      "- **whats-new**: Researches changes. -> `/x/whats-new/SKILL.md`",
+      "run $whats-new please",
+    ]) {
+      handlers.get("input")?.({ text }, {})
+      handlers.get("before_agent_start")?.({ prompt: text, systemPrompt: "<name>whats-new</name>" }, {})
+    }
+    const hint = "- **whats-new** (`whats-new`): Researches.\n  load: skill_search(action='read', key='whats-new') or `$whats-new`"
+    handlers.get("tool_result")?.({ toolName: "skill_search", input: {}, content: [{ type: "text", text: hint }] }, {})
+    handlers.get("tool_result")?.(
+      { toolName: "grep", input: {}, content: [{ type: "text", text: `[Skill: whats-new]\n${body}` }] },
+      {},
+    )
+    expect(call("write", { path: "/repo/skills/whats-new/SKILL.md" })).toBeUndefined()
+    expect(call("write", manifestWrite)).toBeUndefined()
+  })
+
   test("WHATS_NEW_READONLY=1 turns the gate on", () => {
     const { call } = mount()
     process.env.WHATS_NEW_READONLY = "1"

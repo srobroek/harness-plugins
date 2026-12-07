@@ -58,8 +58,12 @@ const SUBAGENT_CAP_REASON = "This ratchet run has stop.max_usd, and a subagent's
 const CREW_CHILD_CAP_REASON =
   "This ratchet run has stop.max_usd, and a Kiro Crew child's cost (spawn_run, workflow_run, task_run and the like) cannot be measured here, so Crew children are blocked. Run the analysis in this session, or remove max_usd. Do not start the child through another tool or a wrapper; ask the user if the run needs one."
 
-/** Kiro Crew MCP tools that start or continue a child session (pi names an MCP tool `mcp__<server>__<tool>`). */
-const CREW_CHILD_TOOL = /^mcp__kirocrew[\w-]*__(spawn_run|spawn_sub_agents|spawn_continue|workflow_run|workflow_rerun_subtree|task_run|session_create)$/
+/**
+ * Kiro Crew MCP tools that start, continue or wake a model turn outside this session (pi names an MCP tool
+ * `mcp__<server>__<tool>`): spawns, steers and continues, workflows and their author, task runs, new or messaged
+ * sessions, and cron jobs that run or arm an agent turn. Taken from the Crew tool docs (kiro_crew 0.14.2.6).
+ */
+const CREW_CHILD_TOOL = /^mcp__kirocrew[\w-]*__(spawn_run|spawn_sub_agents|spawn_continue|spawn_steer|workflow_run|workflow_rerun_subtree|workflow_author|task_run|session_create|session_send|cron_add|cron_trigger|cron_resume)$/
 
 /** True when a tool call starts Kiro Crew child work, whose spend this session never sees. Status and list tools are not launches. */
 export const isCrewChildLaunch = (toolName: string): boolean => CREW_CHILD_TOOL.test(toolName)

@@ -549,10 +549,27 @@ function loadsWhatsNewSkill(event) {
   if (/(^|__)skill_search$/.test(event.toolName)) {
     return input.action === "read" && typeof input.key === "string" && /(^|\/)whats-new$/.test(input.key.trim());
   }
-  if (event.toolName !== "read")
+  if (event.toolName === "write" || event.toolName === "edit")
     return false;
-  const target = [input.path, input.file_path].find((value) => typeof value === "string");
-  return target !== undefined && /(^|[\\/])whats-new[\\/]SKILL\.md$/.test(target.trim());
+  return stringsIn(input).some((value) => /(^|[^\w-])whats-new[\\/]SKILL\.md\b/.test(value));
+}
+function stringsIn(value, depth = 0) {
+  if (typeof value === "string")
+    return [value];
+  if (!value || typeof value !== "object" || depth > 4)
+    return [];
+  return Object.values(value).flatMap((inner) => stringsIn(inner, depth + 1));
+}
+function carriesWhatsNewSkill(text) {
+  return runsWhatsNewSkillCommand(text) || /(^|\n)\[Skill: (?:[^\]\n]*\/)?whats-new\]/.test(text) || /(^|\n)### Skill: (?:\S*\/)?whats-new[ \t]*(\n|$)/.test(text) || /<skill name="whats-new"[\s>]/.test(text) || /(^|\n)- \*\*whats-new\*\* \(`[^`\n]*`\):[^\n]*\n\s*\[Skill instructions/.test(text);
+}
+function resultText(content) {
+  if (typeof content === "string")
+    return content;
+  if (!Array.isArray(content))
+    return "";
+  return content.map((part) => part && typeof part === "object" && typeof part.text === "string" ? part.text : "").join(`
+`);
 }
 function runsWhatsNewSkillCommand(text) {
   return /^\/skill:whats-new(\s|$)/.test(text.trimStart());
@@ -592,15 +609,24 @@ function registerReportOnlyGate(pi) {
     skillLoaded = activeInEntries(ctx.sessionManager.getEntries());
   });
   pi.on("input", (event) => {
-    if (runsWhatsNewSkillCommand(event.text))
+    if (carriesWhatsNewSkill(event.text))
       activate();
     return { action: "continue" };
   });
-  pi.on("tool_call", (event, ctx) => {
-    if (loadsWhatsNewSkill(event)) {
+  pi.on("before_agent_start", (event) => {
+    const prompt = "prompt" in event ? event.prompt : undefined;
+    if (typeof prompt === "string" && carriesWhatsNewSkill(prompt))
       activate();
-      return;
-    }
+    return;
+  });
+  pi.on("tool_result", (event) => {
+    if (/(^|__)skill_search$/.test(event.toolName) && carriesWhatsNewSkill(resultText(event.content)))
+      activate();
+    return;
+  });
+  pi.on("tool_call", (event, ctx) => {
+    if (loadsWhatsNewSkill(event))
+      activate();
     const header = ctx.sessionManager.getHeader();
     const child = typeof header?.parentSession === "string";
     const prompt = ctx.getSystemPrompt() ?? "";
@@ -2014,11 +2040,13 @@ export {
   REPORT_ONLY_REASON,
   activeInEntries,
   blocksWhatsNewToolCall,
+  carriesWhatsNewSkill,
   registerWhatsNew as default,
   isWhatsNewWorkflow,
   loadsWhatsNewSkill,
   readonlyByEnv,
   reportOnlyBlockReason,
+  resultText,
   runsWhatsNewSkillCommand,
   scanVersionGaps,
   versionGapScanParameters

@@ -6989,7 +6989,7 @@ var WRITE_TOOLS = new Set(["write", "edit"]);
 var text = (o) => ({ content: [{ type: "text", text: o.text }], details: o.details ?? {}, isError: o.ok ? undefined : true });
 var SUBAGENT_CAP_REASON = "This ratchet run has stop.max_usd, and a subagent's cost cannot be measured, so subagents are blocked. Under a spend cap the analysis runs in this session; remove max_usd to use subagents.";
 var CREW_CHILD_CAP_REASON = "This ratchet run has stop.max_usd, and a Kiro Crew child's cost (spawn_run, workflow_run, task_run and the like) cannot be measured here, so Crew children are blocked. Run the analysis in this session, or remove max_usd. Do not start the child through another tool or a wrapper; ask the user if the run needs one.";
-var CREW_CHILD_TOOL = /^mcp__kirocrew[\w-]*__(spawn_run|spawn_sub_agents|spawn_continue|workflow_run|workflow_rerun_subtree|task_run|session_create)$/;
+var CREW_CHILD_TOOL = /^mcp__kirocrew[\w-]*__(spawn_run|spawn_sub_agents|spawn_continue|spawn_steer|workflow_run|workflow_rerun_subtree|workflow_author|task_run|session_create|session_send|cron_add|cron_trigger|cron_resume)$/;
 var isCrewChildLaunch = (toolName) => CREW_CHILD_TOOL.test(toolName);
 var isCost = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
 function sumUsageCost(items) {

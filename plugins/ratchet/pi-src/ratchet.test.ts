@@ -852,6 +852,22 @@ describe("review fixes: analyzer spend", () => {
       expect(isCrewChildLaunch("mcp__other__spawn_run")).toBe(false)
       expect(isCrewChildLaunch("spawn_run")).toBe(false)
     })
+    // Invariant: every Kiro Crew tool that starts or wakes a model turn outside this session is a launch. From the
+    // Crew tool docs: spawn_steer and session_send hand a live child or peer more work, workflow_author runs an
+    // author model, and cron_add, cron_trigger and cron_resume start scheduled agent turns.
+    test.each([
+      "mcp__kirocrew_core__spawn_steer",
+      "mcp__kirocrew_core__workflow_author",
+      "mcp__kirocrew_sessions__session_send",
+      "mcp__kirocrew_cron__cron_add",
+      "mcp__kirocrew_cron__cron_trigger",
+      "mcp__kirocrew_cron__cron_resume",
+    ])("isCrewChildLaunch counts %s as a launch", (toolName) => {
+      expect(isCrewChildLaunch(toolName)).toBe(true)
+    })
+    test.each(["mcp__kirocrew_cron__cron_list", "mcp__kirocrew_cron__cron_pause", "mcp__kirocrew_core__spawn_release"])("isCrewChildLaunch does not count %s", (toolName) => {
+      expect(isCrewChildLaunch(toolName)).toBe(false)
+    })
     test("an uncapped run allows a launch and charges its reported cost", async () => {
       const { f, ctx, worktree } = await activate(repo("nocap"), "nocap")
       approved(worktree, "nocap")

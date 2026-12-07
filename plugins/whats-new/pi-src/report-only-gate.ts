@@ -13,18 +13,49 @@ export function isWhatsNewWorkflow(systemPrompt: string, sessionName: string | u
 
 /**
  * True when a tool call loads the whats-new skill: pi loads a skill by reading its SKILL.md, and Kiro Crew
- * loads it natively with `skill_search` action `read` on the skill's key. Any path ending
- * `whats-new/SKILL.md` counts, whichever package or harness tree it sits in; a Crew key counts when it is
- * `whats-new` or ends in `/whats-new`.
+ * loads it natively with `skill_search` action `read` on the skill's key. Any non-writing call that names a
+ * path ending `whats-new/SKILL.md` counts (pi's `read`, a `cat` in bash, a Crew file tool), whichever package
+ * or harness tree it sits in; a Crew key counts when it is `whats-new` or ends in `/whats-new`.
  */
 export function loadsWhatsNewSkill(event: ToolCallLike): boolean {
   const input = event.input && typeof event.input === "object" ? event.input as Record<string, unknown> : {}
   if (/(^|__)skill_search$/.test(event.toolName)) {
     return input.action === "read" && typeof input.key === "string" && /(^|\/)whats-new$/.test(input.key.trim())
   }
-  if (event.toolName !== "read") return false
-  const target = [input.path, input.file_path].find((value): value is string => typeof value === "string")
-  return target !== undefined && /(^|[\\/])whats-new[\\/]SKILL\.md$/.test(target.trim())
+  if (event.toolName === "write" || event.toolName === "edit") return false
+  return stringsIn(input).some((value) => /(^|[^\w-])whats-new[\\/]SKILL\.md\b/.test(value))
+}
+
+function stringsIn(value: unknown, depth = 0): string[] {
+  if (typeof value === "string") return [value]
+  if (!value || typeof value !== "object" || depth > 4) return []
+  return Object.values(value as Record<string, unknown>).flatMap((inner) => stringsIn(inner, depth + 1))
+}
+
+/**
+ * True when prompt or tool-result text carries the whats-new skill body. These are the shapes the skill arrives
+ * in (kiro_crew 0.14.2.6, pi 1.8.0): Crew's `$whats-new` expansion and its trigger delivery write
+ * `[Skill: <key>]`, its session-start delivery writes `### Skill: <key>`, `skill_search` renders a body as
+ * `- **whats-new** (`<key>`): ...` followed by `[Skill instructions`, and pi expands `/skill:` into
+ * `<skill name="whats-new" ...>`. A bare mention (`$whats-new`, an index line, a load hint) does not count.
+ */
+export function carriesWhatsNewSkill(text: string): boolean {
+  return runsWhatsNewSkillCommand(text) ||
+    /(^|\n)\[Skill: (?:[^\]\n]*\/)?whats-new\]/.test(text) ||
+    /(^|\n)### Skill: (?:\S*\/)?whats-new[ \t]*(\n|$)/.test(text) ||
+    /<skill name="whats-new"[\s>]/.test(text) ||
+    /(^|\n)- \*\*whats-new\*\* \(`[^`\n]*`\):[^\n]*\n\s*\[Skill instructions/.test(text)
+}
+
+/** The text parts of a tool result's content. */
+export function resultText(content: unknown): string {
+  if (typeof content === "string") return content
+  if (!Array.isArray(content)) return ""
+  return content
+    .map((part) => (part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string"
+      ? (part as { text: string }).text
+      : ""))
+    .join("\n")
 }
 
 /** True when user input runs the skill as a command: `/skill:whats-new`, alone or with arguments. */
@@ -72,8 +103,9 @@ export function activeInEntries(entries: readonly EntryLike[]): boolean {
 }
 
 /**
- * The gate is keyed on the skill: it turns on once the session loads the whats-new skill (a read of its
- * SKILL.md, Crew's `skill_search` read, or `/skill:whats-new`), when `WHATS_NEW_READONLY=1` is set, or in a
+ * The gate is keyed on the skill: it turns on once the skill reaches the model by any load path (a read of its
+ * SKILL.md by any tool, Crew's `skill_search` read or a search that inlines it, `/skill:whats-new`, Crew's
+ * `$whats-new` expansion, trigger or session-start delivery), when `WHATS_NEW_READONLY=1` is set, or in a
  * pi-subagents whats-new child. So the skill runs report-only in place in any pi session, a Kiro Crew-run one
  * included. Once on, it stays on for the rest of the session: the activation is written to the session file
  * and read back on every `session_start`, so a reload or resume keeps it and a new session starts without it.
@@ -89,14 +121,20 @@ export default function registerReportOnlyGate(pi: ExtensionAPI): void {
     skillLoaded = activeInEntries(ctx.sessionManager.getEntries() as readonly EntryLike[])
   })
   pi.on("input", (event) => {
-    if (runsWhatsNewSkillCommand(event.text)) activate()
+    if (carriesWhatsNewSkill(event.text)) activate()
     return { action: "continue" as const }
   })
+  pi.on("before_agent_start", (event) => {
+    const prompt = "prompt" in event ? event.prompt : undefined
+    if (typeof prompt === "string" && carriesWhatsNewSkill(prompt)) activate()
+    return undefined
+  })
+  pi.on("tool_result", (event) => {
+    if (/(^|__)skill_search$/.test(event.toolName) && carriesWhatsNewSkill(resultText(event.content))) activate()
+    return undefined
+  })
   pi.on("tool_call", (event, ctx) => {
-    if (loadsWhatsNewSkill(event)) {
-      activate()
-      return undefined
-    }
+    if (loadsWhatsNewSkill(event)) activate()
     const header = ctx.sessionManager.getHeader() as { parentSession?: unknown } | undefined
     const child = typeof header?.parentSession === "string"
     const prompt = ctx.getSystemPrompt() ?? ""
