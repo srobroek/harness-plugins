@@ -30,3 +30,70 @@ describe("shipped reviewer prompts carry the standards instructions", () => {
     })
   }
 })
+
+// One phrase per part of review-depth.md, in part order: chain, critique, fidelity, latent, observability, design.
+const DEPTH_ALL = ["cause -> mechanism -> effect", "head SHA already enforces", "claim with no hunk behind it", "works today but is likely", "logs nothing", "what alternative was rejected"]
+const DEPTH_SECURITY = ["cause -> mechanism -> effect", "head SHA already enforces", "logs nothing"]
+
+const depthFull = [
+  { plugin: "agent-reviewer", agent: "code-reviewer" },
+  { plugin: "agent-reviewer", agent: "pr-reviewer" },
+  { plugin: "delivery", agent: "pr-reviewer" },
+]
+const depthNone = [
+  { plugin: "agent-reviewer", agent: "adversarial-challenger" },
+  { plugin: "design", agent: "design-critic" },
+  { plugin: "design", agent: "a11y-auditor" },
+  { plugin: "code-challenge", agent: "code-challenger" },
+  { plugin: "code-challenge", agent: "refactor-challenger" },
+  { plugin: "speckit-beads", agent: "speckit-verify" },
+]
+
+describe("shipped reviewer prompts carry the review-depth rules they include", () => {
+  for (const { plugin, agent } of depthFull) {
+    test(`${plugin}/${agent} has every part`, () => {
+      const prompt = shipped(plugin, agent)
+      for (const phrase of DEPTH_ALL) expect(prompt).toContain(phrase)
+    })
+  }
+
+  test("agent-reviewer/security-auditor has chain, critique and observability only", () => {
+    const prompt = shipped("agent-reviewer", "security-auditor")
+    for (const phrase of DEPTH_ALL) DEPTH_SECURITY.includes(phrase) ? expect(prompt).toContain(phrase) : expect(prompt).not.toContain(phrase)
+  })
+
+  for (const { plugin, agent } of depthNone) {
+    test(`${plugin}/${agent} has none`, () => {
+      const prompt = shipped(plugin, agent)
+      for (const phrase of DEPTH_ALL) expect(prompt).not.toContain(phrase)
+    })
+  }
+
+  test("review-depth.md stays within 400 tokens", () => {
+    const fragment = readFileSync(join(import.meta.dir, "review-depth.md"), "utf8")
+    expect(fragment.length / 4).toBeLessThanOrEqual(400)
+  })
+})
+
+// The pi forms are hand-written, so this keeps them in step with the composed forms.
+const piForm = (plugin: string, agent: string): string => readFileSync(join(plugins, plugin, "common", "agents", `${agent}.pi.md`), "utf8")
+const piDepth = [
+  { agent: "code-reviewer", latent: "A latent must-fix is P1." },
+  { agent: "pr-reviewer", latent: "A latent must-fix is a Blocker." },
+  { agent: "security-auditor", latent: undefined },
+]
+
+describe("pi reviewer forms carry the same review-depth rules as their other forms", () => {
+  for (const { agent, latent } of piDepth) {
+    test(`agent-reviewer/${agent}.pi`, () => {
+      const pi = piForm("agent-reviewer", agent)
+      const other = shipped("agent-reviewer", agent)
+      expect(DEPTH_ALL.filter((phrase) => pi.includes(phrase))).toEqual(DEPTH_ALL.filter((phrase) => other.includes(phrase)))
+      expect(DEPTH_ALL.some((phrase) => pi.includes(phrase))).toBe(true)
+      if (latent) {
+        expect(pi).toContain(latent)
+        expect(other).toContain(latent)
+      } else expect(pi).not.toContain("A latent must-fix")
+    })
+  }
+})

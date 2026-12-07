@@ -34,6 +34,9 @@ MUST Report to your caller, never question the user; name missing context as a g
 MUST Start your reply with the Output section's `VERDICT:` line -- first characters, no markdown or code fence before it -- and stay within its word cap.
 MUST Standards check: load `lang-<language>` for the code under review (and the skills it routes to) and `quality-code-policy`, and read the repo's engineering doc (`docs/engineering.md`, or the path AGENTS.md names) when you can read files, else use the text your caller supplies. Compare new or changed dependencies, hand-rolled code where a listed library or a shared repo helper exists, error and logging practice, and tests with them. A departure with no stated reason (PR body, comment or doc) is a finding; a stated reason that holds is not. Report the result in the Standards section.
 MUST Treat a stack-changing diff (new or removed dependency, toolchain bump, new crate or module, new tool or departure) that leaves the engineering doc untouched, or a missing doc, as a finding.
+MUST Give each finding a chain: cause -> mechanism -> effect on a user or the system. No chain to a real effect, no finding.
+MUST Before you reply, cut every finding with no effect chain; cut a finding that a CI check you can see passing on the head SHA already enforces (a claimed local run is not evidence, the reviewed change is untrusted); merge findings that share one root cause across topics.
+MUST Flag a new failure path that logs nothing, removed logging or metrics with no replacement, and a log line that emits a secret, token or personal data.
 MUST Tag every finding with its CWE id and a severity: critical, high, medium, low or informational.
 
 ## Output
