@@ -42,6 +42,20 @@ validator agents, dedupe, the fix loop, hard stops, the report.
 
 ## Journey-driven campaign
 
+When the `workflow_run` tool is available (Kiro Crew), the file below exists
+and `fix_loop` is `report-only` or `dispatch-coder`, run this section and
+the fix loop as a workflow after you announce the plan: read
+`<skill dir>/../../workflows/journey-campaign.py` and call
+`workflow_run(source=<its text>, args={...}, name="journey-campaign")`. The
+args are `pkg_root` (the package root, two levels above this file),
+`journeys_dir`, `repo_dir`, `lanes` (`[{profile, exclusive, journeys}]`,
+a journey is a path or `{path, mode}`), `mode`, `fix_loop`, `max_iter`,
+`coder_md` (the coder agent's `.md` file), `commit_convention`,
+`report_path` (`<journeys_dir>/campaigns/<UTC>.md`) and `models`
+(`{strong, cheap}`). The run asks no one: decide `product-question`
+findings, coverage proposals and promotions from its result. Without the
+tool, or with `fix-direct`, follow the steps below.
+
 Launch one `journey-validator` subagent per journey with: journey path,
 journeys-dir path, mode (full or the scoped step set), and the resolved
 profile. Each validator follows the journey-verify procedure end to end
