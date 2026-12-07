@@ -27,11 +27,14 @@ run the autopilot as a goal-conductor run instead. Do not call
    with a `human_approval` bar and set the PR bar with `action: "accept"`
    when the PR exists.
 3. Lanes: bind each item to a worker session before you seed it
-   (`session_create` when present, then `action: "bind"`). Only a bound
-   worker can report on its item. Without `session_create`, start the lane
-   with `spawn_run` and `isolate: "worktree"` plus `cwd` (the repo path);
-   that child is not bound, so read its result from the completion event
-   and record it on the item yourself. Set `model` on every launch.
+   (`session_create`, then `action: "bind"`). Only a bound worker can report
+   `done` on its item, and ledger `accept_eval` judges only items reported
+   `done`, so a write lane needs a bound session. Never create a work-ledger
+   lane for a `spawn_run` child: it has no binding, its item can never be
+   reported `done`, and the patrol would wait on it until the run stops.
+   Without `session_create`, do not start the run: say that the Crew autopilot
+   needs `session_create` to bind its lanes, and offer to run the beads one at a
+   time in this chat instead. Set `model` on every launch.
    Write lanes are capped at the lane count from setup.
 4. Patrol: `monitor_start` with `watch: "work-ledger"` replaces the tick.
    Each patrol turn applies the decision policy, the permissions and the stop
@@ -196,8 +199,8 @@ tool re-reads the PR to confirm the merge. A deployment (stack create, update or
 ## Lanes
 
 - On standalone pi, lanes are pi-subagents children: start each with the
-  `subagent` tool. Under Kiro Crew, lanes are work-ledger items (see "Under
-  Kiro Crew"). The
+  `subagent` tool. Under Kiro Crew, lanes are work-ledger items bound to
+  worker sessions (see "Under Kiro Crew"). The
   number of write lanes is the count chosen at setup, with no upper limit.
   Read-only agents take no lane. These agents are read-only:
   - `explore` and `researcher`

@@ -464,7 +464,7 @@ arms the plugin:
 | --- | --- |
 | setup round (`question`, `parley_ask`) | one `ask_question` card |
 | 4-minute tick | `monitor_start` with `watch: "work-ledger"` |
-| `subagent` write lanes | work-ledger items bound to worker sessions (`session_create`, when present), or `spawn_run` with `isolate: "worktree"` and `cwd`, its result recorded on the item by the conductor |
+| `subagent` write lanes | work-ledger items bound to worker sessions (`session_create`); without `session_create` the run does not start, because an unbound `spawn_run` child cannot report its item `done` |
 | `code-reviewer` subagent | `spawn_run` on a model of another family |
 | journal (`autopilot_log`) | `session_ledger_record` |
 | `autopilot_merge` | `delivery_land` with `requireApproval` and `requireGreenChecks` |
