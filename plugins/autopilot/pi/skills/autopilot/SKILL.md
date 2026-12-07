@@ -1,6 +1,6 @@
 ---
 name: autopilot
-description: User-only unattended-run rules for /autopilot; never load it yourself, the /autopilot command loads it.
+description: Unattended-run rules for /autopilot, or for an autopilot run the user asks for in a Kiro Crew chat; otherwise never load it yourself.
 ---
 
 # Autopilot
@@ -12,8 +12,8 @@ you to, or when the user asks for an autopilot run in a Kiro Crew chat.
 ## Under Kiro Crew
 
 Kiro Crew opens every turn itself, so the plugin's in-process tick cannot run
-there, and its `subagent` children skip Crew's approval gate. When this session
-has Crew's work tools (`work_ledger_record`, `monitor_start`, `ask_question`),
+there, and its `subagent` tool is blocked (#412). When `spawn_run` is in your
+tool list you run under Kiro Crew:
 run the autopilot as a goal-conductor run instead. Do not call
 `autopilot_status` with `action: "arm"`. Load the `goal-conductor` skill, then:
 
@@ -22,10 +22,16 @@ run the autopilot as a goal-conductor run instead. Do not call
    recommendation as the first option. After that card, ask nothing else.
 2. Goal: `work_ledger_record` with `action: "goal"`, naming the scope, the
    budget, the stop condition and the grants. One item per bead or lane
-   (`action: "create"`), its bar a `pr_checks` or `pr_merged` acceptance.
-3. Lanes: bind each item to a worker session (`session_create`, then
-   `action: "bind"` before you seed it), or start a quick lane with
-   `spawn_run` and `isolate: "worktree"`. Set `model` on every launch.
+   (`action: "create"`). A `pr_checks` or `pr_merged` bar needs the PR
+   number: create the item once the lane has opened its PR, or create it
+   with a `human_approval` bar and set the PR bar with `action: "accept"`
+   when the PR exists.
+3. Lanes: bind each item to a worker session before you seed it
+   (`session_create` when present, then `action: "bind"`). Only a bound
+   worker can report on its item. Without `session_create`, start the lane
+   with `spawn_run` and `isolate: "worktree"` plus `cwd` (the repo path);
+   that child is not bound, so read its result from the completion event
+   and record it on the item yourself. Set `model` on every launch.
    Write lanes are capped at the lane count from setup.
 4. Patrol: `monitor_start` with `watch: "work-ledger"` replaces the tick.
    Each patrol turn applies the decision policy, the permissions and the stop

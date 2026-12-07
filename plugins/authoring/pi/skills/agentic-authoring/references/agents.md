@@ -9,7 +9,8 @@ body loads when the agent is spawned.
 - Claude Code reads `agents/<name>.md` from a plugin, `.claude/agents/` or `~/.claude/agents/`.
 - pi runs agents through pi-subagents, from a package's `agents/` or the user's agent directory.
 - Kiro Crew runs none of these files. `spawn_run` refuses an agent name it does not list, so a
-  brief for a Crew child carries the role and procedure in the task text, with an explicit `model`.
+  brief for a Crew child carries the role and procedure in the task text, or tells the child to
+  read the agent file at its installed path, with an explicit `model`.
   The agent's tool list and read-only limits do not carry over; say them in the brief.
 - In harness-plugins, write `plugins/<name>/agents.src/<id>.md` in the OpenCode form. The build
   composes `common/agents/<id>.opencode.md` and translates it to `<id>.claude.md`, `<id>.pi.md` and

@@ -39,10 +39,10 @@ description: Create and validate Postgres schema migrations. Use when adding or 
 - Put parsing, counting, validating and rendering in a script. The body says when to run it, what
   it prints and what to do with the result. The logic stays in the script.
 - Name tools in plain words ("the shell tool", "the tool that starts a child agent"). When one
-  harness needs different text, ship a variant next to the plain file. Kiro Crew blocks pi's
-  `subagent` tool: a skill that launches children names Crew's `spawn_run` (one child, or
+  harness needs different text, ship a variant next to the plain file. One exception: Kiro Crew
+  blocks pi's `subagent` tool, so under Crew a skill that launches children names Crew's `spawn_run` (one child, or
   `tasks[]` for a wave), `workflow_run` (phases that may rerun) or `session_create` (a
-  long-lived worker), or stays neutral.
+  long-lived worker, when present), or stays neutral.
 - Pin versions exactly (`uvx pkg@1.2.3`, `npx -y pkg@1.2.3`), so Renovate's managers find and update them.
 
 ## Variants in harness-plugins

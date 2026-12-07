@@ -671,7 +671,7 @@ This path requires fresh context and the local single-worker session layout used
 
 #### Kiro Crew
 
-Under Kiro Crew, a child starts through `spawn_run` (one child or `tasks[]`), `session_create` or `workflow_run`, not through `subagent`. The enforcer watches only `subagent` calls, so neither handoff check above runs for those children. Start the task with the same `Bead: FULL_ID` line and tell the child to post its progress record on that bead under its own actor. Before you report the work done, run `beads-guide/work_check.py progress` yourself against the ledger. Set `model` on every launch.
+Under Kiro Crew, a child starts through `spawn_run` (one child or `tasks[]`), `session_create` (when present) or `workflow_run`, not through `subagent`. The enforcer watches only `subagent` calls, so neither handoff check above runs for those children. Start the task with the same `Bead: FULL_ID` line and tell the child to post its progress record on that bead under its own actor. Before you report the work done, run `beads-guide/work_check.py progress` yourself against the ledger. Set `model` on every launch.
 
 These parts stay OpenCode-only:
 
