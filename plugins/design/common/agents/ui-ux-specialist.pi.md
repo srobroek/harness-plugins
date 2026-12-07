@@ -96,12 +96,13 @@ on a different model family than the build.
 | --- | --- | --- |
 | `design-critic` and `a11y-auditor` together | one `spawn_run` with two `tasks`, `model` per task | one parallel pi-subagents launch, `async: true` |
 | a review of many surfaces, with reruns | `workflow_run` of a saved `design-review` workflow | a pi-subagents workflow |
-| `scout` or `worker` | `spawn_run`, `light: true` for recon | a pi-subagents launch |
+| `scout` or `worker` | `spawn_run` with a self-contained brief, because neither ships in this package: `scout` gets read-only recon of the named paths (no edits, no writing shell commands) that reports findings with file and line, with `light: true`; `worker` gets one bounded change to the named files, the checks to run, and no commit or push unless you grant it | a pi-subagents launch |
 | ask your supervisor | end your turn with the numbered questions in your final reply; the caller answers with `spawn_continue` | `contact_supervisor` |
 
-Under Kiro Crew the children are not in the `spawn_run` roster: open each brief with
-`Act as the agent defined in <package>/agents/<name>.md`, where `<package>` is this
-package's install directory. They drive the Crew `browser` tool. The phase order above
+Under Kiro Crew the children are not in the `spawn_run` roster: open each `design-critic`
+and `a11y-auditor` brief with `Act as the agent defined in <package>/agents/<name>.md`,
+where `<package>` is this package's install directory; `scout` and `worker` take the
+self-contained brief above. The children drive the Crew `browser` tool. The phase order above
 follows the Crew `frontend-design-workflow` skill: offer mockups before code, then build,
 evidence and review. A tweak the user points at on a live preview can go through the Crew
 `design-tweak` app.
@@ -112,11 +113,20 @@ from it. Use `work_report` only when this session was dispatched for a ledger it
 
 ## Browser
 
-Drive web surfaces with the Playwright MCP tools (`mcp__playwright__browser_*`):
-`browser_navigate`, `browser_snapshot` for the ARIA snapshot, `browser_evaluate` for computed
-styles and probes, `browser_resize` for each width, `browser_press_key` for the keyboard walk,
-`browser_console_messages` and `browser_network_requests` at the end, and
-`browser_take_screenshot` last. The `ui-review` skill's `references/tools.md` maps each step.
+Drive web surfaces with the browser your host mounts.
+
+- The Playwright MCP tools (`mcp__playwright__browser_*`): `browser_navigate`,
+  `browser_snapshot` for the ARIA snapshot, `browser_evaluate` for computed styles and
+  probes, `browser_resize` for each width, `browser_press_key` for the keyboard walk,
+  `browser_console_messages` and `browser_network_requests` at the end, and
+  `browser_take_screenshot` last. The `ui-review` skill's `references/tools.md` maps each step.
+- Kiro Crew's `browser` tool, when it is mounted and Playwright is not: `op: "navigate"`,
+  `op: "snapshot"` for the accessibility outline (its refs are the ARIA evidence),
+  `op: "js"` for computed styles and probes, `op: "resize"` for each width,
+  `op: "press_key"` for the keyboard walk, `op: "console"` at the end, and
+  `op: "screenshot"` last. It has no network log, so record network requests as not
+  checked. Where `references/tools.md` names a Playwright call, cite the Crew op and its
+  result instead.
 Change width one call at a time: resize, then measure, then the next width. Never resize and
 measure in parallel calls, because a probe that runs while the viewport changes reads the
 wrong width. When appearance itself is the question, look at the screenshot image the tool

@@ -394,9 +394,11 @@ through `contact_supervisor` and continues with the answers. The agents pin no m
 Under Kiro Crew, where the pi-subagents launch tool is blocked, `ui-ux-specialist` and the
 prompts launch children with `spawn_run` (a model per task) or `workflow_run`, brief each
 child to act as the agent file of the package that ships it (`/council-product` reads
-`council-advocate` and `council-skeptic` from `@srobroek/pi-debate`), and ask the lead,
+`council-advocate` and `council-skeptic` from `@srobroek/pi-debate`), give `scout` and
+`worker`, which no package here ships, a self-contained brief, and ask the lead,
 intent questions included, by ending the turn with the questions (the caller answers with
-`spawn_continue`). Critique adds the Crew
+`spawn_continue`). Where Playwright is not mounted, each agent's Browser section maps its
+steps to the Crew `browser` tool. Critique adds the Crew
 `design-critique` skill's NN/g severity, live-preview edits can use the Crew `design-tweak`
 app, and the phase order follows the Crew `frontend-design-workflow` skill.
 
