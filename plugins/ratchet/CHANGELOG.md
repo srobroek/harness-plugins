@@ -1,3 +1,9 @@
+## ratchet [1.5.0](https://github.com/srobroek/harness-plugins/compare/ratchet--v1.4.4...ratchet--v1.5.0) (2026-12-07)
+
+### Features
+
+* **ratchet,modes:** tools for hosts without slash commands ([#413](https://github.com/srobroek/harness-plugins/issues/413)) ([64c4c76](https://github.com/srobroek/harness-plugins/commit/64c4c76ca9ad9633b5d058b5a3618c037f7e3b2b))
+
 ## ratchet [1.4.4](https://github.com/srobroek/harness-plugins/compare/ratchet--v1.4.3...ratchet--v1.4.4) (2026-12-07)
 
 ### Bug Fixes
