@@ -14,8 +14,10 @@ you to, or when the user asks for an autopilot run in a Kiro Crew chat.
 Kiro Crew opens every turn itself, so the plugin's in-process tick cannot run
 there, and its `subagent` tool is blocked (#412). When `spawn_run` is in your
 tool list you run under Kiro Crew:
-run the autopilot as a goal-conductor run instead. Do not call
-`autopilot_status` with `action: "arm"`. Load the `goal-conductor` skill, then:
+run the autopilot as a goal-conductor run instead, and never arm the plugin.
+Do not use these pi-only tools under Crew: `autopilot_status`, `autopilot_log`,
+`autopilot_export_review` (its manifest hash exists only in an armed run) and
+`autopilot_merge`. Load the `goal-conductor` skill, then:
 
 1. Setup: ask the setup values below in ONE `ask_question` card (up to four
    questions; put two values in one question where needed), with your
@@ -51,16 +53,24 @@ run the autopilot as a goal-conductor run instead. Do not call
 5. Journal: log each decision, blocker and progress unit with
    `session_ledger_record` (`event`, `event_kind`). Park an item by closing it
    `abandoned` with the reason in `decision`.
-6. Review: run the reviewer with `spawn_run` on a model of another family, and
-   give it the export from `autopilot_export_review` when that tool works here.
+6. Review: read the PR head with `gh pr view <pr> --json headRefOid` and run
+   the reviewer with `spawn_run` on a model of another family. Give it the PR
+   number and that full 40-character head SHA, and have it post
+   `VERDICT: APPROVE <sha>` or `VERDICT: REQUEST_CHANGES <sha>` as the first
+   line of a PR comment. A verdict counts only for the head SHA it names; after
+   a new push, read the head again and re-run the review.
 7. Merge: only with the `merge` grant from setup, through `delivery_land` with
-   `expectHeadSha`, `requireApproval` and `requireGreenChecks`.
+   `expectHeadSha` set to the approved head, `requireApproval` and
+   `requireGreenChecks`. When it asks for a confirmation nobody can give, or
+   refuses, park the item.
 8. Stop: post one final report (what landed, what is parked, links), close
    the open items, then call `monitor_stop` in a later step.
 
 A tool approval that waits in the dashboard is a blocker: nobody is there to
 press it. Park the item and move on. The rest of this skill applies as written,
-except the parts about the tick and pi-subagents lanes.
+except the parts about arming, the tick, pi-subagents lanes, the plugin's
+journal, the review export and the plugin's merge and stop calls: steps 1 to 8
+above replace them.
 
 ## Setup (the only time you ask)
 
@@ -127,7 +137,7 @@ refuses the call. The plugin logs each dialog that opens as a blocker. Before a
 call that you expect to need an approval, log a blocker, park the item and move
 on. Do not retry a refused call in another form to get around the check.
 
-Before you spawn a reviewer for a round, call
+In an armed pi run, before you spawn a reviewer for a round, call
 `autopilot_export_review({ pr, base, head })` with the PR number and the
 revisions under review, and call it again after each new head. The tool runs
 git itself and writes, under the run's `review/<head>/<manifestHash>/`:
@@ -178,7 +188,7 @@ When the PR author's account is the only account, do these steps:
 4. Post the verdict for the head that it approved:
    `gh pr comment <pr> --body "VERDICT: APPROVE <sha>"`.
 
-Merge only through `autopilot_merge({ pr, sha, method })` with the SHA the
+In an armed pi run, merge only through `autopilot_merge({ pr, sha, method })` with the SHA the
 reviewer approved. Never run `gh pr merge` in a shell. Without `--allow merge`
 the plugin refuses the merge and logs a blocker.
 

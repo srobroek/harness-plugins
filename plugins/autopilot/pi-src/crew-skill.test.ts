@@ -50,3 +50,42 @@ test("both README tables arm the patrol only when bind reports none", () => {
     expect(row).toContain("monitor_update")
   }
 })
+
+// Invariant: a Crew run is never armed, so every artifact only an armed pi run
+// can produce (the export manifest hash, the plugin journal, the plugin merge
+// and status calls) is out of reach. The Crew form may name them only in its
+// one "Do not use these pi-only tools" sentence; every step uses Crew evidence.
+const PI_ONLY = ["autopilot_export_review", "manifest", "autopilot_log", "autopilot_merge", "autopilot_status"]
+
+test("Crew form names pi-only artifacts only in its do-not-use list", () => {
+  const flat = crew.replace(/\s+/g, " ")
+  const banned = flat.match(/Do not use these pi-only tools under Crew: [^.]*\./)
+  expect(banned).not.toBeNull()
+  for (const name of PI_ONLY) expect(banned?.[0]).toContain(name)
+  const rest = flat.replace(banned?.[0] ?? "", "")
+  for (const name of PI_ONLY) expect(rest).not.toContain(name)
+})
+
+test("Crew review and merge rest on the exact PR head, not a manifest hash", () => {
+  const review = crew.slice(crew.indexOf("6. Review:"), crew.indexOf("7. Merge:")).replace(/\s+/g, " ")
+  expect(review).toContain("headRefOid")
+  expect(review).toContain("`VERDICT: APPROVE <sha>`")
+  expect(review).toContain("full 40-character head SHA")
+  const merge = crew.slice(crew.indexOf("7. Merge:"), crew.indexOf("8. Stop:")).replace(/\s+/g, " ")
+  expect(merge).toContain("`expectHeadSha`")
+  expect(merge).toContain("`requireApproval`")
+})
+
+test("the armed-run export and merge rules say they are pi-only", () => {
+  const flat = skill.replace(/\s+/g, " ")
+  expect(flat).toContain("In an armed pi run, before you spawn a reviewer for a round, call `autopilot_export_review(")
+  expect(flat).toContain("In an armed pi run, merge only through `autopilot_merge(")
+})
+
+test("both README tables map the export hash to the head-SHA verdict", () => {
+  for (const path of ["../README.md", "../pi/README.md"]) {
+    const readme = readFileSync(new URL(path, import.meta.url), "utf8")
+    const row = readme.split("\n").find((line) => line.startsWith("| `autopilot_export_review` manifest hash |"))
+    expect(row).toContain("`VERDICT: APPROVE <sha>`")
+  }
+})

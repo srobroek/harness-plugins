@@ -466,6 +466,7 @@ arms the plugin:
 | 4-minute tick | the work-ledger patrol: read `patrol=` in each `bind` reply; reuse a running patrol through `monitor_update`, and call `monitor_start` with `watch: "work-ledger"` only when none runs |
 | `subagent` write lanes | work-ledger items bound to worker sessions (`session_create`); without `session_create` the run does not start, because an unbound `spawn_run` child cannot report its item `done` |
 | `code-reviewer` subagent | `spawn_run` on a model of another family |
+| `autopilot_export_review` manifest hash | the reviewer's `VERDICT: APPROVE <sha>` PR comment naming the exact head SHA (`gh pr view --json headRefOid`) |
 | journal (`autopilot_log`) | `session_ledger_record` |
 | `autopilot_merge` | `delivery_land` with `requireApproval` and `requireGreenChecks` |
 | `autopilot_status` stop | final report, close the items, `monitor_stop` |
