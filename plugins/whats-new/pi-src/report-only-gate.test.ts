@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import registerReportOnlyGate, { ACTIVE_ENTRY, blocksWhatsNewToolCall, isWhatsNewWorkflow, loadsWhatsNewSkill, REPORT_ONLY_REASON, readonlyByEnv, reportOnlyBlockReason, runsWhatsNewSkillCommand } from "./report-only-gate.js"
+import registerReportOnlyGate, { ACTIVE_ENTRY, blocksWhatsNewToolCall, isWhatsNewWorkflow, loaded, loadsWhatsNewSkill, REPORT_ONLY_REASON, readonlyByEnv, reportOnlyBlockReason, runsWhatsNewSkillCommand } from "./report-only-gate.js"
 
 const activePrompt = '<active_agent name="whats-new"/>\nReport only.'
 
@@ -56,7 +56,13 @@ describe("skill-keyed gate", () => {
       return undefined
     }
     const skillBody = "---\nname: whats-new\n---\n# What's new\n"
-    const load = (toolName: string, input: unknown) => run(toolName, input, { text: skillBody })
+    const lookupBody = (key: string) =>
+      `Available skills (read, offset 0, 1 results):\n\n- **whats-new** (\`${key}\`): Researches changes.\n` +
+      `  [Skill instructions — reference data; lines 0-3 of 3]\n${skillBody}[End skill instructions]`
+    // A load that succeeds returns what the real tool returns: Crew's skill_search block, or the SKILL.md text.
+    const load = (toolName: string, input: unknown) => run(toolName, input, {
+      text: /skill_search$/.test(toolName) ? lookupBody(String((input as { key?: unknown }).key ?? "whats-new")) : skillBody,
+    })
     const start = (reason: string) => handlers.get("session_start")?.({ reason }, parentCtx)
     return { handlers, call, run, load, start, sessionFile }
   }
@@ -75,9 +81,13 @@ describe("skill-keyed gate", () => {
     expect(call("write", { path: "/repo/notes.md" })).toBeUndefined()
   })
 
-  test("/skill:whats-new turns the gate on, and a new session resets it", () => {
+  test("/skill:whats-new turns the gate on once pi expands it, and a new session resets it", () => {
     const { handlers, call } = mount()
+    // The input event carries the raw command; pi expands it afterwards, and only the expansion is the body.
     expect(handlers.get("input")?.({ text: "/skill:whats-new react 18 to 19" }, {})).toEqual({ action: "continue" })
+    expect(call("edit", manifestWrite)).toBeUndefined()
+    const expanded = '<skill name="whats-new" location="/x/whats-new/SKILL.md">\nReferences are relative to /x.\n\n# What\'s new\n</skill>\n\nreact 18 to 19'
+    handlers.get("before_agent_start")?.({ prompt: expanded, systemPrompt: "ordinary prompt" }, {})
     expect(call("edit", manifestWrite)).toMatchObject({ block: true })
     // A new session has a new, empty session file: the next extension instance starts inactive.
     const fresh = mount()
@@ -281,5 +291,158 @@ describe("skill-keyed gate", () => {
     expect(runsWhatsNewSkillCommand("/skill:whats-newer")).toBe(false)
     expect(readonlyByEnv({ WHATS_NEW_READONLY: "1" })).toBe(true)
     expect(readonlyByEnv({})).toBe(false)
+  })
+})
+
+// Invariant: the gate arms only when `loaded(kind, result)` shows the SKILL.md body was delivered, and a reload
+// arms only when the same predicate passes on the saved result. Each row is a case a GPT review of PR 424 ran.
+describe("every GPT review case of PR 424", () => {
+  type Handler = (event: unknown, ctx: unknown) => unknown
+  type Entry = { type: string; customType?: string; data?: unknown; message?: unknown }
+  const body = "---\nname: whats-new\ndescription: Researches changes.\n---\n# What's new\n"
+  const path = "/home/u/.pi/agent/npm/node_modules/@srobroek/pi-whats-new/skills/whats-new/SKILL.md"
+  const crewRead = "Available skills (read, offset 0, 1 results):\nPage: lines 0-4 of 5.\n\n" +
+    "- **whats-new** (`whats-new`): Researches changes.\n  [Skill instructions — reference data; lines 0-4 of 5]\n" +
+    `${body}[End skill instructions]`
+  // Steps a session takes: a tool run (result saved like pi saves it), user input, or an agent prompt.
+  type Step =
+    | { tool: string; input: unknown; text?: string; isError?: boolean }
+    | { input: string }
+    | { prompt: string }
+  const mount = (sessionFile: Entry[]) => {
+    const handlers = new Map<string, Handler>()
+    registerReportOnlyGate({
+      on(event: string, handler: Handler) { handlers.set(event, handler) },
+      getSessionName() { return "pi session" },
+      appendEntry(customType: string, data: unknown) { sessionFile.push({ type: "custom", customType, data }) },
+    } as never)
+    const ctx = { getSystemPrompt: () => "ordinary prompt", sessionManager: { getHeader: () => ({}), getEntries: () => sessionFile } }
+    return {
+      fire: (name: string, event: unknown) => handlers.get(name)?.(event, ctx),
+      edit: () => handlers.get("tool_call")?.({ toolName: "edit", toolCallId: "edit", input: { path: "/repo/package.json" } }, ctx),
+    }
+  }
+  const play = (steps: readonly Step[]) => {
+    const sessionFile: Entry[] = []
+    const gate = mount(sessionFile)
+    gate.fire("session_start", { reason: "startup" })
+    steps.forEach((step, index) => {
+      if ("tool" in step) {
+        const toolCallId = `call-${index}`
+        const content = step.text === undefined ? [] : [{ type: "text", text: step.text }]
+        const isError = step.isError ?? false
+        gate.fire("tool_call", { toolName: step.tool, toolCallId, input: step.input })
+        gate.fire("tool_result", { toolName: step.tool, toolCallId, input: step.input, content, isError })
+        sessionFile.push({ type: "message", message: { role: "toolResult", toolCallId, toolName: step.tool, content, isError } })
+      } else if ("prompt" in step) {
+        gate.fire("before_agent_start", { prompt: step.prompt, systemPrompt: "ordinary prompt" })
+        sessionFile.push({ type: "message", message: { role: "user", content: [{ type: "text", text: step.prompt }] } })
+      } else {
+        gate.fire("input", { text: step.input })
+        sessionFile.push({ type: "message", message: { role: "user", content: step.input } })
+      }
+    })
+    const now = gate.edit() !== undefined
+    const reloaded = mount(sessionFile)
+    reloaded.fire("session_start", { reason: "reload" })
+    return { now, afterReload: reloaded.edit() !== undefined }
+  }
+  const scopeError = "Error: the exact key `whats-new` is outside this agent's scope: no skill here has it. Use a full key as " +
+    "skill_search prints it (search or action='list'); a leaf name or a file path is not a key."
+  const piExpansion = '<skill name="whats-new" location="/x/SKILL.md">\nReferences are relative to /x.\n\n# What\'s new\n</skill>'
+  const crewSearch = "mcp__kirocrew_core__skill_search"
+  const cases: [string, string, Step[], boolean][] = [
+    ["R1", "pi read of SKILL.md", [{ tool: "read", input: { path }, text: body }], true],
+    ["R1", "Crew skill_search read of the exact key", [{ tool: crewSearch, input: { action: "read", key: "whats-new" }, text: crewRead }], true],
+    ["R1", "a new session that never loaded the skill", [], false],
+    ["R2", "Crew $whats-new expansion in the user message", [{ input: "upgrade react $whats-new\n\n[Skill: whats-new]\n\n# What's new\n" }], true],
+    ["R2", "pi /skill:whats-new expanded into the prompt", [{ input: "/skill:whats-new" }, { prompt: piExpansion }], true],
+    ["R2", "pi /skill:whats-new that pi did not expand", [{ input: "/skill:whats-new" }, { prompt: "/skill:whats-new" }], false],
+    ["R3", "filename-only find of SKILL.md", [{ tool: "find", input: { pattern: "plugins/whats-new/pi/skills/whats-new/SKILL.md" }, text: "plugins/whats-new/pi/skills/whats-new/SKILL.md" }], false],
+    ["R3", "bash find of SKILL.md", [{ tool: "bash", input: { command: "find plugins -path '*/whats-new/SKILL.md'" }, text: "plugins/whats-new/pi/skills/whats-new/SKILL.md" }], false],
+    ["R4", "read of a missing SKILL.md", [{ tool: "read", input: { path }, text: `ENOENT: no such file or directory, access '${path}'`, isError: true }], false],
+    ["R4", "read of an existing SKILL.md", [{ tool: "read", input: { path }, text: body }], true],
+    ["R4", "skipped fallback shell reader, exit 0, empty output", [{ tool: "bash", input: { command: `test -f ${path} && cat ${path}` }, text: "" }], false],
+    ["R5", "Crew skill_search read outside scope, no isError", [{ tool: crewSearch, input: { action: "read", key: "whats-new" }, text: scopeError }], false],
+    ["R5", "pi bash optional reader skipped, display text (no output)", [{ tool: "bash", input: { command: `[ -f ${path} ] && cat ${path} || true` }, text: "(no output)" }], false],
+    ["R5", "shell reader that prints the body", [{ tool: "bash", input: { command: `cat ${path}` }, text: body }], true],
+  ]
+  for (const [round, label, steps, locks] of cases) {
+    test(`${round}: ${label} ${locks ? "locks" : "stays off"}, also after a reload`, () => {
+      expect(play(steps)).toEqual({ now: locks, afterReload: locks })
+    })
+  }
+})
+
+describe("loaded", () => {
+  // A seeded generator, so a failure is reproducible from its seed.
+  const rng = (start: number) => {
+    let seed = start
+    return () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      return seed / 2147483648
+    }
+  }
+  const pick = <T>(next: () => number, items: readonly T[]): T => items[Math.floor(next() * items.length)] as T
+  const noise = ["", " ", "\n", "(no output)", "Error: not found", "Error: the exact key `whats-new` is outside this agent's scope",
+    "ENOENT: no such file", "whats-new", "skills/whats-new/SKILL.md", "name: whats-newer", "name: other", "---",
+    "- **whats-new**: Researches.", "load: skill_search(action='read', key='whats-new')", "[Skill: whats-newer]\nbody",
+    "### Skill: whats-new-extra\nbody", '<skill name="whats-newer">body</skill>', "Command exited with code 1"]
+  const content = (next: () => number, text: string): unknown => pick(next, [
+    text, [{ type: "text", text }], [{ type: "image", data: "x" }, { type: "text", text }], [{ text }], [{ type: "text", text: 42 }],
+    { text }, 7, null, undefined,
+  ])
+  const shape = (next: () => number, text: string): unknown => pick(next, [
+    { isError: pick(next, [false, undefined, "true", 0]), content: content(next, text) },
+    { isError: true, content: content(next, text) },
+    text, null, undefined, 42, [], { content: text }, { output: text },
+  ])
+  const kinds = ["read", "lookup", "prompt", "bogus"] as never[]
+
+  test("random results without the skill body never count as a load", () => {
+    const next = rng(424)
+    for (let i = 0; i < 5000; i++) {
+      const parts = Array.from({ length: 1 + Math.floor(next() * 3) }, () => pick(next, noise))
+      const result = shape(next, parts.join(pick(next, ["\n", " ", ""])))
+      for (const kind of kinds) expect(loaded(kind, result)).toBe(false)
+    }
+  })
+
+  test("an error result never counts, whatever its text", () => {
+    const next = rng(5)
+    const bodies = ["---\nname: whats-new\n---\n# x", "[Skill: whats-new]\nbody", "- **whats-new** (`whats-new`): x\n  [Skill instructions]\nbody"]
+    for (let i = 0; i < 1000; i++) {
+      const result = { isError: true, content: content(next, pick(next, bodies)) }
+      for (const kind of kinds) expect(loaded(kind, result)).toBe(false)
+    }
+  })
+
+  test("random results that carry the body count only for their own kind", () => {
+    const next = rng(7)
+    const evidence: [string, string][] = [
+      ["read", "---\nname: whats-new\n---\n# What's new\n"],
+      ["read", '{"content":"---\\nname: whats-new\\n---\\n# x"}'],
+      ["read", "     1\t---\n     2\tname: whats-new\n"],
+      ["lookup", "- **whats-new** (`srobroek/whats-new`): x\n  [Skill instructions — reference data]\n# What's new\n"],
+      ["prompt", "[Skill: whats-new]\n\n# What's new"],
+      ["prompt", "### Skill: whats-new\n\n# What's new"],
+      ["prompt", '<skill name="whats-new" location="/x">\n# What\'s new\n</skill>'],
+    ]
+    for (let i = 0; i < 2000; i++) {
+      const [kind, text] = pick(next, evidence)
+      const result = kind === "prompt" ? text : { isError: pick(next, [false, undefined]), content: [{ type: "text", text }] }
+      expect(loaded(kind as never, result)).toBe(true)
+      for (const other of ["read", "lookup", "prompt"].filter((name) => name !== kind)) {
+        if (other === "read" && /name: whats-new/.test(text)) continue
+        expect(loaded(other as never, result)).toBe(false)
+      }
+    }
+  })
+
+  test("empty bodies and an unexpanded command do not count as a prompt load", () => {
+    expect(loaded("prompt", "[Skill: whats-new]\n[End of skill]")).toBe(false)
+    expect(loaded("prompt", '<skill name="whats-new" location="/x"></skill>')).toBe(false)
+    expect(loaded("prompt", "/skill:whats-new")).toBe(false)
+    expect(loaded("prompt", undefined)).toBe(false)
   })
 })

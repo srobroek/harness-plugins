@@ -8,6 +8,8 @@ export {
   blocksWhatsNewToolCall,
   carriesWhatsNewSkill,
   isWhatsNewWorkflow,
+  type LoadKind,
+  loaded,
   loadsWhatsNewSkill,
   REPORT_ONLY_REASON,
   readonlyByEnv,
