@@ -146,6 +146,41 @@ describe("skill-keyed gate", () => {
     expect(call("write", manifestWrite)).toMatchObject({ block: true })
   })
 
+  test("finding, listing or naming SKILL.md keeps the gate off", () => {
+    const { call, sessionFile, start } = mount()
+    const path = "plugins/whats-new/pi/skills/whats-new/SKILL.md"
+    for (const [toolName, input] of [
+      ["find", { pattern: path }],
+      ["find", { pattern: "**/whats-new/SKILL.md", path: "plugins" }],
+      ["ls", { path: "plugins/whats-new/pi/skills/whats-new/SKILL.md" }],
+      ["grep", { pattern: "name:", path }],
+      ["bash", { command: `find plugins -path '*/whats-new/SKILL.md'` }],
+      ["bash", { command: `ls -l ${path}` }],
+      ["bash", { command: `grep -n name ${path}` }],
+      ["bash", { command: `git log --oneline -- ${path}` }],
+      ["bash", { command: `echo see ${path} | wc -l` }],
+      ["subagent", { task: `Review ${path}` }],
+    ] as const) {
+      call(toolName, input)
+    }
+    expect(sessionFile).toHaveLength(0)
+    expect(call("write", manifestWrite)).toBeUndefined()
+    start("reload")
+    expect(call("write", manifestWrite)).toBeUndefined()
+  })
+
+  test("a bash reader of SKILL.md in a chain or pipe still turns the gate on", () => {
+    for (const command of [
+      "cd /x && head -n 40 skills/whats-new/SKILL.md",
+      "sed -n 1,80p skills/whats-new/SKILL.md | less",
+      "ls skills; tail skills/whats-new/SKILL.md",
+    ]) {
+      const { call } = mount()
+      call("bash", { command })
+      expect(call("write", manifestWrite)).toMatchObject({ block: true })
+    }
+  })
+
   test("text that only names whats-new keeps the gate off", () => {
     const { handlers, call } = mount()
     for (const text of [
@@ -182,6 +217,8 @@ describe("skill-keyed gate", () => {
     expect(loadsWhatsNewSkill({ toolName: "read", input: { path: "skills/whats-new-extra/SKILL.md" } })).toBe(false)
     expect(loadsWhatsNewSkill({ toolName: "read", input: { path: "skills/whats-new/references/recipes.md" } })).toBe(false)
     expect(loadsWhatsNewSkill({ toolName: "write", input: { path: "skills/whats-new/SKILL.md" } })).toBe(false)
+    expect(loadsWhatsNewSkill({ toolName: "find", input: { pattern: "skills/whats-new/SKILL.md" } })).toBe(false)
+    expect(loadsWhatsNewSkill({ toolName: "mcp__kiro_space__fs_read", input: { path: "/x/whats-new/SKILL.md" } })).toBe(true)
     expect(runsWhatsNewSkillCommand("/skill:whats-new")).toBe(true)
     expect(loadsWhatsNewSkill({ toolName: "skill_search", input: { action: "read", key: "whats-new" } })).toBe(true)
     expect(loadsWhatsNewSkill({ toolName: "mcp__kirocrew_core__skill_search", input: { action: "read", key: "srobroek/whats-new" } })).toBe(true)

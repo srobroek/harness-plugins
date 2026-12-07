@@ -13,24 +13,32 @@ export function isWhatsNewWorkflow(systemPrompt: string, sessionName: string | u
 
 /**
  * True when a tool call loads the whats-new skill: pi loads a skill by reading its SKILL.md, and Kiro Crew
- * loads it natively with `skill_search` action `read` on the skill's key. Any non-writing call that names a
- * path ending `whats-new/SKILL.md` counts (pi's `read`, a `cat` in bash, a Crew file tool), whichever package
- * or harness tree it sits in; a Crew key counts when it is `whats-new` or ends in `/whats-new`.
+ * loads it natively with `skill_search` action `read` on the skill's key. Only a body read counts: a read tool
+ * (`read`, `read_file`, `fs_read`, MCP-prefixed or not) whose path ends `whats-new/SKILL.md`, or a bash command
+ * that runs a file reader (`cat`, `head`, `tail`, `less`, `more`, `bat`, `nl`, `sed`) on that path. Finding,
+ * listing, grepping or naming the path does not: those show the filename, not the instructions. A Crew key
+ * counts when it is `whats-new` or ends in `/whats-new`.
  */
 export function loadsWhatsNewSkill(event: ToolCallLike): boolean {
   const input = event.input && typeof event.input === "object" ? event.input as Record<string, unknown> : {}
   if (/(^|__)skill_search$/.test(event.toolName)) {
     return input.action === "read" && typeof input.key === "string" && /(^|\/)whats-new$/.test(input.key.trim())
   }
-  if (event.toolName === "write" || event.toolName === "edit") return false
-  return stringsIn(input).some((value) => /(^|[^\w-])whats-new[\\/]SKILL\.md\b/.test(value))
+  if (/(^|__)(read|read_file|fs_read)$/.test(event.toolName)) {
+    return [input.path, input.file_path, input.filePath].some((value) => typeof value === "string" && SKILL_FILE.test(value))
+  }
+  if (event.toolName === "bash" && typeof input.command === "string") {
+    // shortcut: splits on shell separators without parsing quotes; a reader hidden in a subshell or xargs is missed.
+    return input.command.split(/&&|\|\||[;|\n]/).some((segment) => {
+      const words = segment.trim().split(/\s+/)
+      return FILE_READERS.has(words[0] ?? "") && words.slice(1).some((word) => SKILL_FILE.test(word.replace(/^['"]|['"]$/g, "")))
+    })
+  }
+  return false
 }
 
-function stringsIn(value: unknown, depth = 0): string[] {
-  if (typeof value === "string") return [value]
-  if (!value || typeof value !== "object" || depth > 4) return []
-  return Object.values(value as Record<string, unknown>).flatMap((inner) => stringsIn(inner, depth + 1))
-}
+const SKILL_FILE = /(^|[^\w-])whats-new[\\/]SKILL\.md$/
+const FILE_READERS = new Set(["cat", "head", "tail", "less", "more", "bat", "nl", "sed"])
 
 /**
  * True when prompt or tool-result text carries the whats-new skill body. These are the shapes the skill arrives
@@ -103,8 +111,8 @@ export function activeInEntries(entries: readonly EntryLike[]): boolean {
 }
 
 /**
- * The gate is keyed on the skill: it turns on once the skill reaches the model by any load path (a read of its
- * SKILL.md by any tool, Crew's `skill_search` read or a search that inlines it, `/skill:whats-new`, Crew's
+ * The gate is keyed on the skill: it turns on once the skill reaches the model by any load path (a body read of
+ * its SKILL.md, Crew's `skill_search` read or a search that inlines it, `/skill:whats-new`, Crew's
  * `$whats-new` expansion, trigger or session-start delivery), when `WHATS_NEW_READONLY=1` is set, or in a
  * pi-subagents whats-new child. So the skill runs report-only in place in any pi session, a Kiro Crew-run one
  * included. Once on, it stays on for the rest of the session: the activation is written to the session file

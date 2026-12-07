@@ -549,17 +549,19 @@ function loadsWhatsNewSkill(event) {
   if (/(^|__)skill_search$/.test(event.toolName)) {
     return input.action === "read" && typeof input.key === "string" && /(^|\/)whats-new$/.test(input.key.trim());
   }
-  if (event.toolName === "write" || event.toolName === "edit")
-    return false;
-  return stringsIn(input).some((value) => /(^|[^\w-])whats-new[\\/]SKILL\.md\b/.test(value));
+  if (/(^|__)(read|read_file|fs_read)$/.test(event.toolName)) {
+    return [input.path, input.file_path, input.filePath].some((value) => typeof value === "string" && SKILL_FILE.test(value));
+  }
+  if (event.toolName === "bash" && typeof input.command === "string") {
+    return input.command.split(/&&|\|\||[;|\n]/).some((segment) => {
+      const words = segment.trim().split(/\s+/);
+      return FILE_READERS.has(words[0] ?? "") && words.slice(1).some((word) => SKILL_FILE.test(word.replace(/^['"]|['"]$/g, "")));
+    });
+  }
+  return false;
 }
-function stringsIn(value, depth = 0) {
-  if (typeof value === "string")
-    return [value];
-  if (!value || typeof value !== "object" || depth > 4)
-    return [];
-  return Object.values(value).flatMap((inner) => stringsIn(inner, depth + 1));
-}
+var SKILL_FILE = /(^|[^\w-])whats-new[\\/]SKILL\.md$/;
+var FILE_READERS = new Set(["cat", "head", "tail", "less", "more", "bat", "nl", "sed"]);
 function carriesWhatsNewSkill(text) {
   return runsWhatsNewSkillCommand(text) || /(^|\n)\[Skill: (?:[^\]\n]*\/)?whats-new\]/.test(text) || /(^|\n)### Skill: (?:\S*\/)?whats-new[ \t]*(\n|$)/.test(text) || /<skill name="whats-new"[\s>]/.test(text) || /(^|\n)- \*\*whats-new\*\* \(`[^`\n]*`\):[^\n]*\n\s*\[Skill instructions/.test(text);
 }
