@@ -112,6 +112,7 @@ VERDICTS_SCHEMA = {
                     "finding_id": {"type": "string"},
                     "verdict": {"type": "string"},
                     "rationale": {"type": "string"},
+                    "proposal": {"type": "string"},
                 },
                 "required": ["finding_id", "verdict", "rationale"],
             },
@@ -244,50 +245,123 @@ def open_leaves(table, batch):
     ]
 
 
+def proposal_key(value):
+    """A proposal's text, folded so spacing and case do not tell two proposals apart."""
+    return " ".join(value.split()).casefold() if isinstance(value, str) else ""
+
+
+def item_key(v):
+    # Two items for one id agree only if they give the same verdict on the same proposal.
+    value = verdict_value(v)
+    return (value if value else repr(v.get("verdict")), proposal_key(v.get("proposal")))
+
+
 def record_reply(table, reply, n, attempt, gaps):
     """Apply one refute reply of batch n to the table, appending a gap per rejected item.
 
     An item is accepted only as the first verdict on an open leaf of this batch, or as a new
     part of an unsplit, undecided finding (new parts of one finding only within one reply).
+    One leaf takes one verdict: items for one id that disagree leave it open. A part is its
+    proposal: new parts need distinct proposals, all of them or none of the split is kept,
+    and a verdict on a part must repeat that part's proposal.
     """
     where = f"refute batch {n}"
+    items = []
+    by_id = {}
     for v in as_list((reply if isinstance(reply, dict) else {}).get("verdicts")):
         if not isinstance(v, dict):
             gaps.append(f"{where}: rejected invalid verdict item {v!r}; not an object")
             continue
         vid = str(v.get("finding_id", ""))
-        rec = table.get(vid)
-        if rec is None:
-            parent = table.get(split_parent(vid) or "")
-            if parent is None or parent["batch"] != n or parent["parent"] is not None:
-                gaps.append(f"{where}: rejected verdict for unknown id {vid!r}")
-                continue
-            if parent["verdict"] is not None:
-                gaps.append(f"{where}: rejected part {vid!r}; {parent['id']} already has a verdict")
-                continue
-            if [c for c in parent["children"] if table[c]["attempt"] != attempt]:
-                gaps.append(
-                    f"{where}: rejected new part {vid!r}; {parent['id']} was split in an earlier "
-                    "reply and only its open parts are asked"
-                )
-                continue
-            rec = {
-                "id": vid, "finding": {"id": vid, "part_of": parent["finding"]}, "parent": parent["id"],
-                "children": [], "batch": n, "attempt": attempt, "verdict": None,
-            }
-            table[vid] = rec
-            parent["children"].append(vid)
-        elif rec["batch"] != n:
+        if vid not in by_id:
+            by_id[vid] = []
+            items.append(vid)
+        by_id[vid].append(v)
+
+    conflicted = set()
+    for vid in items:
+        if len(set(item_key(v) for v in by_id[vid])) > 1:
+            conflicted.add(vid)
+            gaps.append(
+                f"{where}: rejected conflicting verdicts for {vid!r} in one reply; "
+                "it stays open"
+            )
+        elif len(by_id[vid]) > 1:
+            gaps.append(f"{where}: rejected repeated verdict for {vid!r}; the first verdict stands")
+
+    # New parts per parent: kept only if every part of that parent in this reply is usable.
+    new_parts = {}
+    for vid in items:
+        if vid in table:
+            continue
+        parent = table.get(split_parent(vid) or "")
+        if parent is None or parent["batch"] != n or parent["parent"] is not None:
             gaps.append(f"{where}: rejected verdict for unknown id {vid!r}")
             continue
-        elif rec["children"]:
+        if parent["verdict"] is not None:
+            gaps.append(f"{where}: rejected part {vid!r}; {parent['id']} already has a verdict")
+            continue
+        if [c for c in parent["children"] if table[c]["attempt"] != attempt]:
+            gaps.append(
+                f"{where}: rejected new part {vid!r}; {parent['id']} was split in an earlier "
+                "reply and only its open parts are asked"
+            )
+            continue
+        new_parts.setdefault(parent["id"], []).append(vid)
+    for pid, vids in new_parts.items():
+        parent = table[pid]
+        seen = set(proposal_key(table[c]["finding"]["proposal"]) for c in parent["children"])
+        bad = ""
+        for vid in vids:
+            key = proposal_key(by_id[vid][0].get("proposal"))
+            if vid in conflicted:
+                bad = f"{vid!r} has conflicting verdicts"
+            elif not key:
+                bad = f"{vid!r} names no proposal"
+            elif key in seen:
+                bad = f"{vid!r} repeats the proposal {by_id[vid][0].get('proposal')!r}"
+            if bad:
+                break
+            seen.add(key)
+        if bad:
+            gaps.append(
+                f"{where}: rejected split of {pid} into {', '.join(vids)}; {bad}, so its parts "
+                f"cannot be told apart and {pid} stays open"
+            )
+            for vid in vids:
+                conflicted.add(vid)
+            continue
+        for vid in vids:
+            text = " ".join(by_id[vid][0]["proposal"].split())
+            table[vid] = {
+                "id": vid, "finding": {"id": vid, "proposal": text, "part_of": parent["finding"]},
+                "parent": pid, "children": [], "batch": n, "attempt": attempt, "verdict": None,
+            }
+            parent["children"].append(vid)
+
+    for vid in items:
+        rec = table.get(vid)
+        if rec is None or vid in conflicted:
+            continue
+        v = by_id[vid][0]
+        if rec["batch"] != n:
+            gaps.append(f"{where}: rejected verdict for unknown id {vid!r}")
+            continue
+        if rec["children"]:
             gaps.append(
                 f"{where}: rejected verdict for {vid!r}; it is split into "
                 f"{', '.join(rec['children'])}, which are decided one by one"
             )
             continue
-        elif rec["verdict"] is not None:
+        if rec["verdict"] is not None:
             gaps.append(f"{where}: rejected repeated verdict for {vid!r}; the first verdict stands")
+            continue
+        proposal = rec["finding"].get("proposal") if rec["parent"] else None
+        if proposal is not None and proposal_key(v.get("proposal")) != proposal_key(proposal):
+            gaps.append(
+                f"{where}: rejected verdict for {vid!r}; its proposal {v.get('proposal')!r} "
+                f"does not match {vid}'s proposal {proposal!r}; it stays open"
+            )
             continue
         value = verdict_value(v)
         if value is None:
@@ -298,6 +372,25 @@ def record_reply(table, reply, n, attempt, gaps):
             )
             continue
         rec["verdict"] = {**v, "verdict": value}
+        if proposal is not None:
+            rec["verdict"].update(proposal=proposal, part_of=rec["parent"])
+
+
+def ask(table, fid):
+    """What a refute prompt shows for fid: the finding, or a part with its proposal and siblings."""
+    rec = table[fid]
+    if rec["parent"] is None:
+        return rec["finding"]
+    siblings = [
+        {"id": c, "proposal": table[c]["finding"]["proposal"], "state": state(table, c)}
+        for c in table[rec["parent"]]["children"] if c != fid
+    ]
+    return {**rec["finding"], "siblings": siblings}
+
+
+def owed_line(table, fid):
+    rec = table[fid]
+    return f"{fid} (proposal {rec['finding']['proposal']!r})" if rec["parent"] else fid
 
 
 def summarize(table, gaps):
@@ -319,6 +412,7 @@ def summarize(table, gaps):
         "unrefuted": unrefuted,
         "gaps": list(gaps) + [
             f"refute batch {table[i]['batch']}: finding {i} has no verdict after one retry; unrefuted"
+            + (f" (proposal {table[i]['finding']['proposal']!r})" if table[i]["parent"] else "")
             for i in unrefuted
         ],
     }
@@ -514,13 +608,15 @@ async def workflow(ctx):
                         "Brief (code-challenge REFUTE): observable facts only. For each finding "
                         "give KEEP, DOWNGRADE or DROP with a cited rationale, under that "
                         "finding's id. Answer every finding below. Split a finding that bundles "
-                        "separately decidable proposals, giving the parts the ids <id>.1, <id>.2. "
-                        f"Research: {research}. Findings: {[table[i]['finding'] for i in owed]}"
+                        "separately decidable proposals, giving the parts the ids <id>.1, <id>.2, each "
+                        "with a proposal field that states what that part proposes; a part's "
+                        "verdict always repeats its proposal word for word. "
+                        f"Research: {research}. Findings: {[ask(table, i) for i in owed]}"
                     )
                     if attempt == 1:
                         brief += (
                             "\nYour last reply left these ids without a valid KEEP, DOWNGRADE or DROP "
-                            f"verdict and rationale; answer exactly these ids now: {', '.join(owed)}"
+                            f"verdict and rationale; answer exactly these ids now: {', '.join(owed_line(table, i) for i in owed)}"
                         )
                     r = await ctx.agent(
                         brief,

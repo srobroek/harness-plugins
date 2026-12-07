@@ -120,6 +120,11 @@ def verdict(fid):
     return {"finding_id": fid, "verdict": "KEEP", "rationale": "cited"}
 
 
+def part(fid, value="KEEP"):
+    # A split part names its proposal; tests use the part id as the proposal text.
+    return {"finding_id": fid, "verdict": value, "rationale": "cited", "proposal": f"proposal {fid}"}
+
+
 def run(ctx):
     return asyncio.run(load()(ctx))
 
@@ -216,7 +221,7 @@ class CodeChallengeWorkflow(unittest.TestCase):
         self.assertTrue(any("repeated verdict" in g for g in out["gaps"]))
 
     def test_split_verdicts_cover_their_parent(self):
-        vs = [verdict(f"F{i}") for i in range(2, 11)] + [verdict("F1.1"), verdict("F1.2")]
+        vs = [verdict(f"F{i}") for i in range(2, 11)] + [part("F1.1"), part("F1.2")]
         ctx = Ctx(args(), answers({"verdicts": vs}))
         out = run(ctx)
         self.assertEqual([label for label, _ in ctx.calls if label.startswith("refute")], ["refute:0"])
@@ -290,8 +295,8 @@ class CodeChallengeWorkflow(unittest.TestCase):
     def test_split_part_with_invalid_verdict_keeps_parent_open(self):
         def refute(label, _prompt):
             if label.endswith(":retry"):
-                return {"verdicts": [verdict("F1.2")]}
-            return {"verdicts": [verdict("F1.1"), {"finding_id": "F1.2", "verdict": "UNSURE", "rationale": "x"}]}
+                return {"verdicts": [part("F1.2")]}
+            return {"verdicts": [part("F1.1"), part("F1.2", "UNSURE")]}
 
         ctx, out = self.one_finding(refute)
         self.assertEqual(self.refute_labels(ctx), ["refute:0", "refute:0:retry"])
@@ -399,14 +404,92 @@ class CodeChallengeWorkflow(unittest.TestCase):
         self.assertIn("lens scope: Historical latency data unavailable", out["gaps"])
         self.assertFalse(any("references not read" in g for g in out["gaps"]))
 
+    # X88 round 6 regressions. I6: a split part is its proposal; every retry prompt names each
+    # owed part with its proposal, and a verdict is recorded only on the part whose proposal it
+    # repeats. I7: one verdict per leaf; conflicting verdicts in one reply leave the leaf open.
+
+    def swapped_run(self, keep_proposal, unsure_proposal, retry):
+        def refute(label, _prompt):
+            if label.endswith(":retry"):
+                return {"verdicts": [retry]}
+            return {"verdicts": [
+                dict(verdict("F1.1"), proposal=keep_proposal),
+                {"finding_id": "F1.2", "verdict": "UNSURE", "rationale": f"unsure about {unsure_proposal}",
+                 "proposal": unsure_proposal},
+            ]}
+
+        return self.one_finding(refute)
+
+    def test_i6_swapped_split_proposals_get_different_retry_prompts(self):
+        drop_index = {"finding_id": "F1.2", "verdict": "DROP", "rationale": "index is used",
+                      "proposal": "Remove index"}
+        ctx_a, out_a = self.swapped_run("Remove cache", "Remove index", drop_index)
+        ctx_b, out_b = self.swapped_run("Remove index", "Remove cache", drop_index)
+        retry_a = [p for label, p in ctx_a.calls if label == "refute:0:retry"][0]
+        retry_b = [p for label, p in ctx_b.calls if label == "refute:0:retry"][0]
+        self.assertNotEqual(retry_a, retry_b)
+        self.assertIn("answer exactly these ids now: F1.2 (proposal 'Remove index')", retry_a)
+        self.assertIn("answer exactly these ids now: F1.2 (proposal 'Remove cache')", retry_b)
+        # Run A: the DROP names the part it was asked about and is recorded on it.
+        self.assertEqual(out_a["refuted"], 2)
+        self.assertEqual(
+            sorted((v["finding_id"], v["proposal"], v["verdict"]) for v in sent_verdicts(ctx_a)),
+            [("F1.1", "Remove cache", "KEEP"), ("F1.2", "Remove index", "DROP")],
+        )
+        # Run B: the same DROP is about the index, which F1.1 already kept; F1.2 (cache) stays open.
+        self.assertEqual(out_b["refuted"], 1)
+        self.assertEqual(out_b["dropped"], 0)
+        self.assertEqual(
+            [(v["finding_id"], v["proposal"]) for v in sent_verdicts(ctx_b)], [("F1.1", "Remove index")]
+        )
+        self.assertTrue(any("proposal 'Remove index' does not match" in g for g in out_b["gaps"]))
+        self.assertTrue(any("finding F1.2 has no verdict" in g and "Remove cache" in g for g in out_b["gaps"]))
+
+    def test_i6_split_without_distinct_proposals_is_not_a_split(self):
+        for parts in (
+            [verdict("F1.1"), verdict("F1.2")],
+            [dict(verdict("F1.1"), proposal="Remove index"), verdict("F1.2")],
+            [dict(verdict("F1.1"), proposal="Remove index"),
+             {"finding_id": "F1.2", "verdict": "DROP", "rationale": "c", "proposal": " remove  INDEX"}],
+        ):
+            ctx, out = self.one_finding({"verdicts": parts})
+            self.assertEqual(out["refuted"], 0, parts)
+            self.assertEqual(sent_verdicts(ctx), [], parts)
+            retry = [p for label, p in ctx.calls if label == "refute:0:retry"][0]
+            self.assertIn("answer exactly these ids now: F1", retry, parts)
+            self.assertNotIn("F1.1", retry.split("Findings:")[1], parts)
+            self.assertTrue(any("finding F1 has no verdict" in g for g in out["gaps"]), parts)
+
+    def test_i7_conflicting_verdicts_in_one_reply_leave_the_leaf_open(self):
+        drop = {"finding_id": "F1", "verdict": "DROP", "rationale": "unused"}
+        ctx, out = self.one_finding({"verdicts": [verdict("F1"), drop]})
+        self.assertEqual(self.refute_labels(ctx), ["refute:0", "refute:0:retry"])
+        self.assertEqual(out["refuted"], 0)
+        self.assertTrue(any("conflicting verdicts for 'F1'" in g for g in out["gaps"]))
+        self.assertTrue(any("finding F1 has no verdict" in g for g in out["gaps"]))
+
+    def test_i7_conflicting_part_verdicts_do_not_split(self):
+        keep = dict(verdict("F1.1"), proposal="Remove index")
+        drop = {"finding_id": "F1.1", "verdict": "DROP", "rationale": "c", "proposal": "Remove index"}
+        cache = dict(verdict("F1.2"), proposal="Remove cache")
+        ctx, out = self.one_finding({"verdicts": [keep, drop, cache]})
+        self.assertEqual(out["refuted"], 0)
+        self.assertTrue(any("conflicting verdicts for 'F1.1'" in g for g in out["gaps"]))
+        self.assertTrue(any("finding F1 has no verdict" in g for g in out["gaps"]))
+
 
 def split_then_retry(retry):
     def refute(label, _prompt):
         if label.endswith(":retry"):
             return {"verdicts": [retry]}
-        return {"verdicts": [verdict("F1.1"), {"finding_id": "F1.2", "verdict": "UNSURE", "rationale": "x"}]}
+        return {"verdicts": [part("F1.1"), part("F1.2", "UNSURE")]}
 
     return refute
+
+
+def as_items(reply):
+    items = reply.get("verdicts") if isinstance(reply, dict) else None
+    return items if isinstance(items, list) else []
 
 
 def sent_verdicts(ctx):
@@ -418,6 +501,7 @@ class Properties(unittest.TestCase):
     """Invariants over random verdict, retry and split sequences (seeded, so a failure replays)."""
 
     CASES = 400
+    PROPOSALS = ["Remove index", "Remove cache", "remove  INDEX", "Inline helper", "", 3]
 
     def random_item(self, rng, roots):
         if rng.random() < 0.05:
@@ -428,6 +512,8 @@ class Properties(unittest.TestCase):
             item["verdict"] = rng.choice(["KEEP", "DOWNGRADE", "DROP", "drop", "UNSURE", "", None])
         if rng.random() < 0.9:
             item["rationale"] = rng.choice(["cited", "cited", ""])
+        if rng.random() < 0.8:
+            item["proposal"] = rng.choice(self.PROPOSALS)
         return item
 
     def random_reply(self, rng, roots):
@@ -474,6 +560,55 @@ class Properties(unittest.TestCase):
             self.assertTrue(all(v in vs for v in base_vs), msg)
             kept_gaps = [g for g in base["gaps"] if "has no verdict" not in g]
             self.assertTrue(all(g in out["gaps"] for g in kept_gaps), msg)
+
+    def test_split_parts_keep_their_proposals_and_one_verdict(self):
+        # I6: every retry prompt names each owed id, and each owed part with its own proposal;
+        # a recorded part verdict carries that part's proposal, distinct within its parent.
+        # I7: an open leaf whose items in one reply disagree is still open after that reply.
+        ns = load_ns()
+        key = ns["proposal_key"]
+        rng = random.Random(88)
+        for case in range(self.CASES):
+            roots = [f"F{i}" for i in range(1, rng.randint(1, 3) + 1)]
+            first, retry = self.random_reply(rng, roots), self.random_reply(rng, roots)
+            msg = f"case {case}: first={first!r} retry={retry!r}"
+            table = ns["new_table"]([{"id": r, "lens": "scope", "impact": "high"} for r in roots], {r: 0 for r in roots})
+            before = set(ns["open_leaves"](table, 0))
+            ns["record_reply"](table, first, 0, 0, [])
+            items = [v for v in as_items(first) if isinstance(v, dict)]
+            for fid in before:
+                mine = [v for v in items if str(v.get("finding_id", "")) == fid]
+                if len(set(ns["item_key"](v) for v in mine)) > 1:
+                    self.assertIsNone(table[fid]["verdict"], msg)
+            owed = ns["open_leaves"](table, 0)
+            found = [{"id": r, "lens": "scope", "impact": "high"} for r in roots]
+
+            def refute(label, _prompt):
+                return retry if label.endswith(":retry") else first
+
+            ctx = Ctx(args(), dict(answers(refute), merge={"findings": found}))
+            run(ctx)
+            prompts = [p for label, p in ctx.calls if label == "refute:0:retry"]
+            if not owed:
+                self.assertEqual(prompts, [], msg)
+                continue
+            line = prompts[0].split("answer exactly these ids now: ")[1]
+            shown = prompts[0].split("Findings: ")[1]
+            for fid in owed:
+                rec = table[fid]
+                if rec["parent"]:
+                    self.assertIn(f"{fid} (proposal {rec['finding']['proposal']!r})", line, msg)
+                    self.assertIn(repr(rec["finding"]["proposal"]), shown, msg)
+                else:
+                    self.assertIn(fid, line, msg)
+            vs = sent_verdicts(ctx)
+            for r in roots:
+                parts = [v for v in vs if v.get("part_of") == r]
+                self.assertEqual(len(parts), len(set(key(v["proposal"]) for v in parts)), msg)
+                for v in parts:
+                    self.assertTrue(key(v["proposal"]), msg)
+                    if v["finding_id"] in table:
+                        self.assertEqual(v["proposal"], table[v["finding_id"]]["finding"]["proposal"], msg)
 
     def test_every_gap_survives_lens_retries(self):
         rng = random.Random(84)
