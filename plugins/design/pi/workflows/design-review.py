@@ -32,9 +32,11 @@ META = {
 # - I3: a stage outcome is applied only when every item in it is fully applied: a writer batch is applied only on
 #   verdict COMPLETE with every id it was sent listed as fixed. PARTIAL, BLOCKED, ESCALATE, no verdict, a failure
 #   or no changes is kept as that unit's status with a reason naming the open ids, and is a gap on its surfaces.
-#   An id counts as fixed only when the writer listed it, changed files that include the defect's own file when
-#   it names one, and every surface it was seen on rechecked clean of it; otherwise it stays open.
-#   A recheck with any gap is incomplete, not rechecked.
+#   is_fixed is the one place an id becomes fixed: the writer listed it, changed files that include the defect's
+#   own file when it names one, and every surface it was seen on rechecked with no gap and no fresh finding
+#   still_reported against it; otherwise it stays open. A recheck with any gap is incomplete, not rechecked.
+# - I4: the recheck never clears a defect by a key mismatch. Exact keys are for dedup only; a fresh finding
+#   counts against a defect unless it names a different place or another defect's id (see still_reported).
 
 EVIDENCE = {
     "type": "object",
@@ -143,7 +145,7 @@ def unit_batches(fixes):
         if unit not in index:
             index[unit] = len(batches)
             batches.append({"unit": unit, "fixes": [], "urls": [], "status": "pending",
-                            "changed_files": [], "fixed": [], "open": []})
+                            "changed_files": [], "claimed": [], "fixed": [], "open": []})
         b = batches[index[unit]]
         b["fixes"].append(fx)
         b["urls"].extend(u for u in fx["urls"] if u not in b["urls"])
@@ -175,9 +177,10 @@ def _touches(fx, changed):
 
 
 def judge_batch(b, r):
-    """Set b's status from the writer reply r. applied only on COMPLETE with every sent id fixed (I3).
+    """Set b's status from the writer reply r. applied only on COMPLETE with every sent id claimed (I3).
 
-    An id is fixed only when the writer listed it on a COMPLETE or PARTIAL reply whose changed files can touch it.
+    b["claimed"] is what the writer listed on a COMPLETE or PARTIAL reply whose changed files can touch it. Nothing
+    is fixed yet: only confirm_fixes sets b["fixed"], through is_fixed, after the recheck.
     """
     unit = b["unit"]
     sent = [fx["id"] for fx in b["fixes"]]
@@ -186,9 +189,10 @@ def judge_batch(b, r):
     claimed = [str(i).strip() for i in (r.get("fixed") or [])]
     kind = b["verdict"].split()[0] if b["verdict"] else ""
     readable = kind in ("COMPLETE", "PARTIAL")
-    b["fixed"] = [fx["id"] for fx in b["fixes"]
-                  if readable and fx["id"] in claimed and _touches(fx, b["changed_files"])]
-    b["open"] = [i for i in sent if i not in b["fixed"]]
+    b["claimed"] = [fx["id"] for fx in b["fixes"]
+                    if readable and fx["id"] in claimed and _touches(fx, b["changed_files"])]
+    b["fixed"] = []
+    b["open"] = [i for i in sent if i not in b["claimed"]]
     why = r.get("escalation") or r.get("reason") or ""
     if kind == "ESCALATE":
         b["status"] = "escalated"
@@ -214,25 +218,52 @@ def judge_batch(b, r):
         b["reason"] += f"; it still changed {b['changed_files']}"
 
 
-def _recheck_clean(fx, again):
+def _places(f):
+    return {_exact(f[k]) for k in _WHERE if f.get(k)}
+
+
+def still_reported(fx, f, ids):
+    """I4: fresh finding f counts against defect fx unless it is provably about something else.
+
+    It names fx's id: it counts. It names another id sent for recheck: it is that defect. Both name places and no
+    place of one contains a place of the other: a different element. Anything else, a missing field included,
+    counts, so a fresh judge that reports the defect in other words keeps it open.
+    shortcut: two defects on one element stay open together until the judge tags each by id.
+    """
+    tag = str(f.get("id") or "").strip()
+    if tag == fx["id"]:
+        return True
+    if tag in ids:
+        return False
+    mine, theirs = _places(fx["finding"]), _places(f)
+    if mine and theirs and not any(a in b or b in a for a in mine for b in theirs):
+        return False
+    return True
+
+
+def _recheck_clean(fx, again, ids):
     """The surface rechecked with no gap, and neither fresh judge still reports this defect."""
     if (again or {}).get("status") != "rechecked":
         return False
-    key = _finding_key(fx["finding"])
     seen = [f for side in ("visual", "a11y") for f in ((again.get(side) or {}).get("findings") or [])
             if isinstance(f, dict)]
-    return key is None or all(_finding_key(f) != key for f in seen)
+    return not any(still_reported(fx, f, ids) for f in seen)
+
+
+def is_fixed(fx, b, by_url, ids):
+    """I3/I4, the one predicate for fixed: claimed by the writer and rechecked clean on every surface it was seen on."""
+    return fx["id"] in b.get("claimed", []) and all(_recheck_clean(fx, by_url.get(url), ids) for url in fx["urls"])
 
 
 def confirm_fixes(batches, by_url):
-    """I3: a writer's fixed id stands only when every surface it was seen on rechecked clean of that defect."""
+    """Set every batch's fixed list from is_fixed; an applied batch with any unconfirmed claim becomes unverified."""
+    ids = {fx["id"] for b in batches for fx in b["fixes"]}
     for b in batches:
-        unconfirmed = [fx["id"] for fx in b["fixes"] if fx["id"] in b["fixed"]
-                       and not all(_recheck_clean(fx, by_url.get(url)) for url in fx["urls"])]
+        b["fixed"] = [fx["id"] for fx in b["fixes"] if is_fixed(fx, b, by_url, ids)]
+        b["open"] = [fx["id"] for fx in b["fixes"] if fx["id"] not in b["fixed"]]
+        unconfirmed = [i for i in b.get("claimed", []) if i not in b["fixed"]]
         if not unconfirmed:
             continue
-        b["fixed"] = [i for i in b["fixed"] if i not in unconfirmed]
-        b["open"] = [fx["id"] for fx in b["fixes"] if fx["id"] not in b["fixed"]]
         note = f"recheck did not confirm {unconfirmed} on {b['unit']}; still open: {b['open']}"
         if b["status"] == "applied":
             b["status"] = "unverified"
@@ -291,15 +322,19 @@ async def workflow(ctx):
             raise ValueError(f"surface unreachable: {s.get('url')}")
         return {**s, "evidence": r, "gaps": measured_gaps(r, "")}
 
-    def brief(s, changed, ev):
+    def brief(s, changed, ev, prior):
+        ask = ""
+        if prior:
+            ask = (f" Defects under recheck, each with its id: {prior}. Report every one still present, in any form, "
+                   "as a finding whose id field is that id; leave out only those you measured as gone.")
         return (
             f"Brief: URL {s.get('url')}; changed paths {changed}; widths {widths}; tokens {a.get('token_paths')}; "
-            f"detector {a.get('detector_json')}; measured evidence {ev}. Do not edit files."
+            f"detector {a.get('detector_json')}; measured evidence {ev}.{ask} Do not edit files."
         )
 
-    async def judge(s, changed, ev, tag, phase):
+    async def judge(s, changed, ev, tag, phase, prior=None):
         url = s.get("url")
-        text = brief(s, changed, ev)
+        text = brief(s, changed, ev, prior)
         crit, aud = await ctx.parallel([
             lambda: ctx.agent(_act(root, "design-critic") + text, label=f"critic{tag}:{url}", phase=phase,
                               model=models["strong"], cwd=repo, schema=VERDICT),
@@ -395,7 +430,11 @@ async def workflow(ctx):
         if not fresh:
             return {"status": "failed", "gaps": ["recheck failed: fresh evidence after the fix could not be collected"]}
         gaps = measured_gaps(fresh, "recheck evidence: ")
-        visual, a11y, failed = await judge(s, changed, fresh, ":recheck", "Recheck")
+        url = s.get("url")
+        # Only what names the defect: its pre-fix measurement stays out, so the judges measure fresh.
+        prior = [{"id": fx["id"], **{k: fx["finding"][k] for k in _WHERE + _WHAT if fx["finding"].get(k)}}
+                 for b in result_fix["batches"] for fx in b["fixes"] if url in fx["urls"]]
+        visual, a11y, failed = await judge(s, changed, fresh, ":recheck", "Recheck", prior)
         gaps += [f"recheck {name} failed: no verdict, the fix is unverified" for name in failed]
         return {"status": "incomplete" if gaps else "rechecked", "gaps": gaps,
                 "evidence": fresh, "visual": visual, "a11y": a11y}

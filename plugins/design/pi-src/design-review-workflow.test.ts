@@ -489,6 +489,59 @@ test("a fix with an incomplete recheck is not fixed", () => {
   expect(r.result?.fix.status).not.toBe("applied")
 })
 
+// Round 6 (X100): the recheck must not clear a defect because the fresh judge's raw finding lacks a field the
+// reconcile added. I4: a fresh finding counts unless it names another place or another defect's id.
+// The first three tests failed against 5e658675.
+const SAVE = { rank: "MAJOR", selector: "#save", rule: "1.4.3", title: "save button contrast", measured: 2.32, required: 4.5 }
+const RECONCILED_SAVE = { ...SAVE, root_cause: "#save" }
+const recheckSays = (findings: unknown[]): [string, unknown][] => [["a11y:recheck", two(findings)]]
+
+test("the same raw finding after the fix keeps the reconciled defect open", () => {
+  const r = run(ONE, [...recheckSays([SAVE]), ["tweak", DONE(["style.css"], ["D1"])], ...LONE([RECONCILED_SAVE])])
+  expect(r.result?.fix.fixed).toEqual([])
+  expect(r.result?.fix.batches[0]?.open).toEqual(["D1"])
+  expect(r.result?.fix.status).toBe("unverified")
+})
+
+test("a fresh finding tagged with the defect id keeps it open in any words", () => {
+  const r = run(ONE, [
+    ...recheckSays([{ id: "D1", rank: "MINOR", title: "still a bit low" }]),
+    ["tweak", DONE(["style.css"], ["D1"])],
+    ...LONE([RECONCILED_SAVE]),
+  ])
+  expect(r.result?.fix.fixed).toEqual([])
+})
+
+test("a fresh finding with no location keeps the defect open", () => {
+  const r = run(ONE, [
+    ...recheckSays([{ rank: "MAJOR", rule: "1.4.3", title: "contrast too low" }]),
+    ["tweak", DONE(["style.css"], ["D1"])],
+    ...LONE([RECONCILED_SAVE]),
+  ])
+  expect(r.result?.fix.fixed).toEqual([])
+})
+
+test("a fresh finding on another element or another id does not hold the fix", () => {
+  const other = { rank: "MAJOR", selector: "#cancel", rule: "1.4.3", title: "cancel contrast" }
+  const r = run(ONE, [
+    ...recheckSays([other, { id: "D2", rank: "MAJOR", title: "still unnamed" }]),
+    ["tweak", DONE(["style.css"], ["D1", "D2"])],
+    ...LONE([RECONCILED_SAVE, { rank: "MAJOR", selector: "#save", rule: "4.1.2", title: "save has no name" }]),
+  ])
+  expect(r.result?.fix.fixed).toEqual(["D1"])
+  expect(r.result?.fix.batches[0]?.open).toEqual(["D2"])
+})
+
+test("recheck judges are given each defect under recheck with its id", () => {
+  const r = run(ONE, [["tweak", DONE(["style.css"], ["D1"])], ...LONE([RECONCILED_SAVE])])
+  for (const side of ["critic:recheck", "a11y:recheck"]) {
+    const prompt = r.calls.find((c) => c.label.startsWith(side))?.prompt ?? ""
+    expect(prompt).toContain("'id': 'D1'")
+    expect(prompt).toContain("#save")
+  }
+  expect(r.calls.find((c) => c.label.startsWith("critic:http"))?.prompt).not.toContain("Defects under recheck")
+})
+
 // Property: over random findings and writer replies, (I2) two findings that differ in any locator
 // character never share an id, and (I3) an id counts as fixed only when the batch changed files,
 // those include the defect's own file when it names one, and the writer listed it.
@@ -525,16 +578,35 @@ for seed in range(400):
         reply = {"verdict": rnd.choice(["COMPLETE", "PARTIAL", "BLOCKED", "ESCALATE", ""]),
                  "changed_files": changed, "fixed": rnd.sample(sent + ["D99"], rnd.randint(0, len(sent)))}
         ns["judge_batch"](b, reply)
-        if sorted(b["fixed"] + b["open"]) != sorted(sent) or set(b["fixed"]) & set(b["open"]):
-            bad.append(["fixed/open not a split of sent", seed, b["fixed"], b["open"]])
+        if b["fixed"]:
+            bad.append(["fixed before the recheck", seed, b["fixed"]])
+        if sorted(b["claimed"] + b["open"]) != sorted(sent) or set(b["claimed"]) & set(b["open"]):
+            bad.append(["claimed/open not a split of sent", seed, b["claimed"], b["open"]])
         for fx in b["fixes"]:
-            if fx["id"] not in b["fixed"]:
+            if fx["id"] not in b["claimed"]:
                 continue
             f = fx["finding"]
             if not changed or fx["id"] not in reply["fixed"] or (f.get("file") and str(f["file"]).strip() not in changed):
-                bad.append(["fixed without a diff that can touch it", seed, f, changed])
-        if b["status"] == "applied" and b["open"]:
+                bad.append(["claimed without a diff that can touch it", seed, f, changed])
+        was_applied = b["status"] == "applied"
+        if was_applied and b["open"]:
             bad.append(["applied with open ids", seed, b["open"]])
+        # I4: a random recheck re-reporting a random subset of the defects, raw (reconcile-only fields dropped).
+        again_seen = []
+        for fx in rnd.sample(b["fixes"], rnd.randint(0, len(b["fixes"]))):
+            raw = {k: v for k, v in fx["finding"].items() if k != "root_cause" and rnd.random() < 0.7}
+            again_seen.append(fx["id"])
+            b.setdefault("_seen", []).append(raw)
+        again = {"status": rnd.choice(["rechecked", "rechecked", "incomplete"]),
+                 "visual": {"findings": b.get("_seen", [])}, "a11y": {"findings": []}}
+        ns["confirm_fixes"]([b], {"u": again})
+        for i in b["fixed"]:
+            if i not in b["claimed"] or i in again_seen or again["status"] != "rechecked":
+                bad.append(["fixed though claimed, reported again or not rechecked failed", seed, i, again_seen])
+        if sorted(b["fixed"] + b["open"]) != sorted(sent):
+            bad.append(["fixed/open not a split of sent", seed, b["fixed"], b["open"]])
+        if b["status"] == "applied" and b["open"]:
+            bad.append(["applied with open ids after recheck", seed, b["open"]])
 print(json.dumps(bad[:5]))
 `
   const p = spawnSync("python3", ["-c", prop, WORKFLOW], { encoding: "utf8" })
