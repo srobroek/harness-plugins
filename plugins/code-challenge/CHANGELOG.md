@@ -1,3 +1,9 @@
+## code-challenge [2.7.0](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.6.0...code-challenge--v2.7.0) (2026-12-07)
+
+### Features
+
+* **code-challenge:** run SCAN to REFUTE as a Kiro Crew workflow ([2d52070](https://github.com/srobroek/harness-plugins/commit/2d52070e7cdc08900ce33812d103de2c7443b641))
+
 ## code-challenge [2.6.0](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.5.5...code-challenge--v2.6.0) (2026-12-07)
 
 ### Features
