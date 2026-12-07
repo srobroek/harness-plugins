@@ -33,7 +33,8 @@ args:
     frozen          list of frozen surfaces
     design_sources  list of design sources (scope lens only)
     allow_code      bool; True only after the skill asked, or the user trusts the repo
-    models          {"strong": id, "cheap": id, "review": id}; review is another family
+    models          {"strong": id, "cheap": id, "review": id}, all required; review is
+                    another family and must differ from strong
 """
 
 META = {
@@ -148,9 +149,18 @@ async def workflow(ctx):
     if not isinstance(allow_code, bool):
         raise ValueError("args.allow_code must be a JSON boolean, not " + repr(allow_code))
     models = a.get("models") if isinstance(a.get("models"), dict) else {}
-    strong = models.get("strong")
-    cheap = models.get("cheap")
-    review = models.get("review")
+    pins = {k: models.get(k) for k in ("strong", "cheap", "review")}
+    unpinned = [k for k, v in pins.items() if not isinstance(v, str) or not v.strip()]
+    if unpinned:
+        raise ValueError(
+            "args.models must pin strong, cheap and review; missing: " + ", ".join(unpinned)
+        )
+    strong, cheap, review = pins["strong"], pins["cheap"], pins["review"]
+    if review.strip() == strong.strip():
+        raise ValueError(
+            "args.models.review must differ from models.strong: the refuter checks the "
+            "challengers and must come from another model family"
+        )
     depth = a.get("depth") or "standard"
     lenses = list(a.get("lenses") or [])
     only = list(a.get("only_lenses") or [])
@@ -279,17 +289,32 @@ async def workflow(ctx):
         # --- REFUTE: refactor-challenger per batch, another model family ---
         ctx.phase("Refute")
         to_refute = findings if depth == "deep" else [f for f in findings if f.get("impact") != "low"]
+        # Verdicts are matched to finding ids, so every finding sent out needs one.
+        to_refute = [
+            f if f.get("id") else {**f, "id": f"finding-{i + 1}"} for i, f in enumerate(to_refute)
+        ]
         batches = [to_refute[i : i + REFUTE_BATCH] for i in range(0, len(to_refute), REFUTE_BATCH)]
+
+        def covers(vid, fid):
+            # A split finding answers as <id>.1, <id>.2, ...
+            return vid == fid or vid.startswith(fid + ".")
 
         def refute_task(n, batch):
             async def run():
-                brief = (
-                    act_as(root, "refactor-challenger") + READ_ONLY + "\n"
-                    "Brief (code-challenge REFUTE): observable facts only. For each finding "
-                    "give KEEP, DOWNGRADE or DROP with a cited rationale. Split a finding that "
-                    f"bundles separately decidable proposals. Research: {research}. Findings: {batch}"
-                )
+                pending = list(batch)
+                accepted = []
+                notes = []
                 for attempt in range(2):
+                    brief = (
+                        act_as(root, "refactor-challenger") + READ_ONLY + "\n"
+                        "Brief (code-challenge REFUTE): observable facts only. For each finding "
+                        "give KEEP, DOWNGRADE or DROP with a cited rationale, under that "
+                        "finding's id. Answer every finding below. Split a finding that bundles "
+                        "separately decidable proposals, giving the parts the ids <id>.1, <id>.2. "
+                        f"Research: {research}. Findings: {pending}"
+                    )
+                    if attempt == 1:
+                        brief += "\nYour last reply left these findings without a verdict; answer them now."
                     r = await ctx.agent(
                         brief,
                         label=f"refute:{n}" if attempt == 0 else f"refute:{n}:retry",
@@ -297,9 +322,22 @@ async def workflow(ctx):
                         cwd=repo,
                         schema=VERDICTS_SCHEMA,
                     )
-                    if r and r.get("verdicts"):
-                        return r
-                raise ValueError(f"refute batch {n}: empty twice")
+                    ids = [str(f["id"]) for f in pending]
+                    answered = set()
+                    for v in (r or {}).get("verdicts") or []:
+                        vid = str(v.get("finding_id", ""))
+                        owner = next((fid for fid in ids if covers(vid, fid)), None)
+                        if owner is None:
+                            notes.append(f"refute batch {n}: rejected verdict for unknown id {vid!r}")
+                            continue
+                        accepted.append(v)
+                        answered.add(owner)
+                    pending = [f for f in pending if str(f["id"]) not in answered]
+                    if not pending:
+                        break
+                for f in pending:
+                    notes.append(f"refute batch {n}: finding {f['id']} has no verdict after one retry; unrefuted")
+                return {"verdicts": accepted, "gaps": notes}
 
             return run
 
@@ -307,8 +345,9 @@ async def workflow(ctx):
         for n, r in enumerate(refuted or []):
             if r:
                 verdicts.extend(r.get("verdicts") or [])
+                gaps.extend(r.get("gaps") or [])
             else:
-                gaps.append(f"refute batch {n}: empty twice; its findings are unrefuted")
+                gaps.append(f"refute batch {n}: failed; its findings are unrefuted")
 
     # --- WRITE: the only step that writes, so a failed write reruns alone ---
     ctx.phase("Write")
