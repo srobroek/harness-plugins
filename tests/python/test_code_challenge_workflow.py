@@ -3,8 +3,10 @@
 import ast
 import asyncio
 import builtins
+import copy
 import glob
 import os
+import random
 import symtable
 import unittest
 
@@ -46,12 +48,16 @@ def free_builtins(path):
     return {n for n in used - defined if hasattr(builtins, n)}
 
 
-def load():
+def load_ns():
     # Run with only the sandbox's builtins, as Crew does, so a stray builtin fails here too.
     ns = {"__builtins__": {n: getattr(builtins, n) for n in SANDBOX_BUILTINS | {"__build_class__"}}}
     with open(SRC, encoding="utf-8") as fh:
         exec(compile(fh.read(), SRC, "exec"), ns)
-    return ns["workflow"]
+    return ns
+
+
+def load():
+    return load_ns()["workflow"]
 
 
 class Ctx:
@@ -356,6 +362,159 @@ class CodeChallengeWorkflow(unittest.TestCase):
         self.assertEqual(out["failed_lenses"], ["scope"])
         self.assertTrue(any("lens scope: no reply" in g for g in out["gaps"]))
         self.assertTrue(any("refute batch 0: failed" in g for g in out["gaps"]))
+
+
+    # X79 round 5 regressions. I4: a retry asks for the exact open parts, and a whole-finding
+    # verdict or an unrelated new part never closes them. I5: a lens retry keeps earlier gaps.
+
+    def test_i4_whole_finding_verdict_on_retry_does_not_close_open_part(self):
+        drop = {"finding_id": "F1", "verdict": "DROP", "rationale": "c"}
+        ctx, out = self.one_finding(split_then_retry(drop))
+        retry_prompt = [p for label, p in ctx.calls if label == "refute:0:retry"][0]
+        self.assertIn("answer exactly these ids now: F1.2", retry_prompt)
+        self.assertEqual(out["refuted"], 1)
+        self.assertEqual(out["dropped"], 0)
+        self.assertEqual([v["finding_id"] for v in sent_verdicts(ctx)], ["F1.1"])
+        self.assertTrue(any("rejected verdict for 'F1'; it is split" in g for g in out["gaps"]))
+        self.assertTrue(any("finding F1.2 has no verdict" in g for g in out["gaps"]))
+
+    def test_i4_unrelated_new_part_on_retry_does_not_close_open_part(self):
+        ctx, out = self.one_finding(split_then_retry(verdict("F1.3")))
+        self.assertEqual(out["refuted"], 1)
+        self.assertEqual([v["finding_id"] for v in sent_verdicts(ctx)], ["F1.1"])
+        self.assertTrue(any("rejected new part 'F1.3'" in g for g in out["gaps"]))
+        self.assertTrue(any("finding F1.2 has no verdict" in g for g in out["gaps"]))
+
+    def test_i5_lens_retry_keeps_the_first_replys_gaps(self):
+        def lens(label, _prompt):
+            if label.endswith(":retry"):
+                return {"verdict": "ok", "findings": [], "references_read": ["lens-scope.md", "evidence.md"], "gaps": []}
+            return {
+                "verdict": "ok", "findings": [], "references_read": ["lens-scope.md"],
+                "gaps": ["Historical latency data unavailable"],
+            }
+
+        ctx = Ctx(args(), dict(answers({"verdicts": [verdict(f"F{i}") for i in range(1, 11)]}), **{"lens:": lens}))
+        out = run(ctx)
+        self.assertIn("lens scope: Historical latency data unavailable", out["gaps"])
+        self.assertFalse(any("references not read" in g for g in out["gaps"]))
+
+
+def split_then_retry(retry):
+    def refute(label, _prompt):
+        if label.endswith(":retry"):
+            return {"verdicts": [retry]}
+        return {"verdicts": [verdict("F1.1"), {"finding_id": "F1.2", "verdict": "UNSURE", "rationale": "x"}]}
+
+    return refute
+
+
+def sent_verdicts(ctx):
+    write = [p for label, p in ctx.calls if label == "write"][0]
+    return ast.literal_eval(write.split("\nVerdicts: ")[1].split("\nGaps: ")[0])
+
+
+class Properties(unittest.TestCase):
+    """Invariants over random verdict, retry and split sequences (seeded, so a failure replays)."""
+
+    CASES = 400
+
+    def random_item(self, rng, roots):
+        if rng.random() < 0.05:
+            return rng.choice(["F1 KEEP", None, 3])
+        pool = roots + [f"{r}.{k}" for r in roots for k in (1, 2, 3)] + ["X9", "F1.0", "F1.1.2", "F99"]
+        item = {"finding_id": rng.choice(pool)}
+        if rng.random() < 0.95:
+            item["verdict"] = rng.choice(["KEEP", "DOWNGRADE", "DROP", "drop", "UNSURE", "", None])
+        if rng.random() < 0.9:
+            item["rationale"] = rng.choice(["cited", "cited", ""])
+        return item
+
+    def random_reply(self, rng, roots):
+        if rng.random() < 0.08:
+            return rng.choice([None, {}, {"verdicts": "KEEP"}])
+        return {"verdicts": [self.random_item(rng, roots) for _ in range(rng.randint(0, 6))]}
+
+    def run_refute(self, roots, first, retry):
+        found = [{"id": r, "lens": "scope", "impact": "high"} for r in roots]
+
+        def refute(label, _prompt):
+            return retry if label.endswith(":retry") else first
+
+        ctx = Ctx(args(), dict(answers(refute), merge={"findings": found}))
+        out = run(ctx)
+        return out, sent_verdicts(ctx)
+
+    def test_refute_invariants(self):
+        rng = random.Random(417)
+        for case in range(self.CASES):
+            roots = [f"F{i}" for i in range(1, rng.randint(1, 4) + 1)]
+            first, retry = self.random_reply(rng, roots), self.random_reply(rng, roots)
+            out, vs = self.run_refute(roots, first, retry)
+            base, base_vs = self.run_refute(roots, first, {"verdicts": []})
+            msg = f"case {case}: first={first!r} retry={retry!r}"
+            ids = [v["finding_id"] for v in vs]
+            open_ids = [g.split("finding ")[1].split(" ")[0] for g in out["gaps"] if "has no verdict" in g]
+            # One verdict per id, a valid one, and counts derived from them.
+            self.assertEqual(len(ids), len(set(ids)), msg)
+            self.assertTrue(all(v["verdict"] in ("KEEP", "DOWNGRADE", "DROP") for v in vs), msg)
+            self.assertEqual(out["refuted"], len(vs), msg)
+            self.assertEqual(out["dropped"], len([v for v in vs if v["verdict"] == "DROP"]), msg)
+            self.assertFalse(set(ids) & set(open_ids), msg)
+            for r in roots:
+                parts = [i for i in ids + open_ids if i.startswith(r + ".")]
+                # A split parent's state comes from its parts: it never carries its own verdict.
+                if parts:
+                    self.assertNotIn(r, ids, msg)
+                    self.assertNotIn(r, open_ids, msg)
+                else:
+                    # Every unsplit finding ends decided or reported open, never silently lost.
+                    self.assertEqual((r in ids) + (r in open_ids), 1, msg)
+            # A retry only adds verdicts and gaps: nothing from the first reply is undone.
+            self.assertTrue(all(v in vs for v in base_vs), msg)
+            kept_gaps = [g for g in base["gaps"] if "has no verdict" not in g]
+            self.assertTrue(all(g in out["gaps"] for g in kept_gaps), msg)
+
+    def test_every_gap_survives_lens_retries(self):
+        rng = random.Random(84)
+        for case in range(self.CASES):
+            g0 = [f"g0-{i}" for i in range(rng.randint(0, 2))]
+            g1 = [f"g1-{i}" for i in range(rng.randint(0, 2))]
+            read0 = rng.choice([["lens-scope.md", "evidence.md"], ["lens-scope.md"], []])
+            retry_reply = rng.choice([None, {"verdict": "ok", "findings": [], "references_read": ["lens-scope.md", "evidence.md"], "gaps": g1}])
+
+            def lens(label, _prompt, read0=read0, g0=g0, retry_reply=retry_reply):
+                if label.endswith(":retry"):
+                    return retry_reply
+                return {"verdict": "ok", "findings": [], "references_read": read0, "gaps": g0}
+
+            a = dict(answers({"verdicts": [verdict(f"F{i}") for i in range(1, 11)]}), **{"lens:": lens})
+            a.update(scan={"scan_json": "/run/scan.json", "gaps": ["scan-gap"]}, merge={"findings": FINDINGS, "gaps": ["merge-gap"]})
+            ctx = Ctx(args(), a)
+            out = run(ctx)
+            msg = f"case {case}"
+            expected = ["scan-gap", "merge-gap"] + [f"lens scope: {g}" for g in g0]
+            if len(read0) < 2 and retry_reply:
+                expected += [f"lens scope (retry): {g}" for g in g1]
+            for g in expected:
+                self.assertIn(g, out["gaps"], msg)
+            write = [p for label, p in ctx.calls if label == "write"][0]
+            self.assertIn(repr(out["gaps"]), write, msg)
+
+    def test_summarize_is_pure(self):
+        ns = load_ns()
+        rng = random.Random(5)
+        for _ in range(self.CASES):
+            roots = [f"F{i}" for i in range(1, rng.randint(1, 4) + 1)]
+            table = ns["new_table"]([{"id": r} for r in roots], {r: 0 for r in roots})
+            gaps = ["g"]
+            for attempt in range(2):
+                ns["record_reply"](table, self.random_reply(rng, roots), 0, attempt, gaps)
+            before = (copy.deepcopy(table), list(gaps))
+            first = ns["summarize"](table, gaps)
+            self.assertEqual(ns["summarize"](table, gaps), first)
+            self.assertEqual((table, gaps), before)
+            self.assertEqual(first["gaps"][: len(gaps)], gaps)
 
 
 if __name__ == "__main__":

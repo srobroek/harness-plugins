@@ -130,6 +130,7 @@ WRITE_SCHEMA = {
 
 REFUTE_BATCH = 10
 VERDICTS = ("KEEP", "DOWNGRADE", "DROP")
+STATES = {"KEEP": "kept", "DOWNGRADE": "downgraded", "DROP": "dropped"}
 
 
 def verdict_value(v):
@@ -198,14 +199,129 @@ def number_findings(findings):
     return out, notes
 
 
-def verdict_owner(vid, ids):
-    """The finding id a verdict answers: the exact id, or a split part <id>.<n> with n >= 1."""
-    if vid in ids:
-        return vid
+def split_parent(vid):
+    """The parent id of a split part <id>.<n> (n >= 1, one level deep), else None."""
     head, dot, part = vid.partition(".")
-    if dot and head in ids and is_number(part) and part[0] != "0":
+    if dot and is_finding_id(head) and is_number(part) and part[0] != "0":
         return head
     return None
+
+
+# --- The findings table ---------------------------------------------------------------
+#
+# One record per finding id, roots and split parts alike. A record's verdict is written
+# at most once, and only on an open leaf (no verdict, no parts); that write is the only
+# state transition (open -> kept, downgraded or dropped). A split adds part records and
+# keeps the parent, whose state is derived from its parts and never written. Nothing is
+# ever removed, so a retry can only add verdicts. Gaps are an append-only list that no
+# step replaces or filters. summarize() derives the result from the table and the gaps.
+
+
+def new_table(findings, batch_of):
+    """One record per finding; batch_of maps an id to its refute batch (absent: not refuted)."""
+    table = {}
+    for f in findings:
+        table[f["id"]] = {
+            "id": f["id"], "finding": f, "parent": None, "children": [],
+            "batch": batch_of.get(f["id"]), "attempt": None, "verdict": None,
+        }
+    return table
+
+
+def state(table, fid):
+    """open, kept, downgraded, dropped, or split (every part decided). A parent is derived."""
+    rec = table[fid]
+    if rec["children"]:
+        return "open" if "open" in [state(table, c) for c in rec["children"]] else "split"
+    return STATES[rec["verdict"]["verdict"]] if rec["verdict"] else "open"
+
+
+def open_leaves(table, batch):
+    """The ids batch still owes a verdict: its records with no verdict and no parts."""
+    return [
+        r["id"] for r in table.values()
+        if r["batch"] is not None and r["batch"] == batch and not r["children"] and r["verdict"] is None
+    ]
+
+
+def record_reply(table, reply, n, attempt, gaps):
+    """Apply one refute reply of batch n to the table, appending a gap per rejected item.
+
+    An item is accepted only as the first verdict on an open leaf of this batch, or as a new
+    part of an unsplit, undecided finding (new parts of one finding only within one reply).
+    """
+    where = f"refute batch {n}"
+    for v in as_list((reply if isinstance(reply, dict) else {}).get("verdicts")):
+        if not isinstance(v, dict):
+            gaps.append(f"{where}: rejected invalid verdict item {v!r}; not an object")
+            continue
+        vid = str(v.get("finding_id", ""))
+        rec = table.get(vid)
+        if rec is None:
+            parent = table.get(split_parent(vid) or "")
+            if parent is None or parent["batch"] != n or parent["parent"] is not None:
+                gaps.append(f"{where}: rejected verdict for unknown id {vid!r}")
+                continue
+            if parent["verdict"] is not None:
+                gaps.append(f"{where}: rejected part {vid!r}; {parent['id']} already has a verdict")
+                continue
+            if [c for c in parent["children"] if table[c]["attempt"] != attempt]:
+                gaps.append(
+                    f"{where}: rejected new part {vid!r}; {parent['id']} was split in an earlier "
+                    "reply and only its open parts are asked"
+                )
+                continue
+            rec = {
+                "id": vid, "finding": {"id": vid, "part_of": parent["finding"]}, "parent": parent["id"],
+                "children": [], "batch": n, "attempt": attempt, "verdict": None,
+            }
+            table[vid] = rec
+            parent["children"].append(vid)
+        elif rec["batch"] != n:
+            gaps.append(f"{where}: rejected verdict for unknown id {vid!r}")
+            continue
+        elif rec["children"]:
+            gaps.append(
+                f"{where}: rejected verdict for {vid!r}; it is split into "
+                f"{', '.join(rec['children'])}, which are decided one by one"
+            )
+            continue
+        elif rec["verdict"] is not None:
+            gaps.append(f"{where}: rejected repeated verdict for {vid!r}; the first verdict stands")
+            continue
+        value = verdict_value(v)
+        if value is None:
+            # Only KEEP, DOWNGRADE or DROP with a rationale moves a finding out of open.
+            gaps.append(
+                f"{where}: rejected invalid verdict {v.get('verdict')!r} for {vid!r}; "
+                "needs KEEP, DOWNGRADE or DROP with a rationale"
+            )
+            continue
+        rec["verdict"] = {**v, "verdict": value}
+
+
+def summarize(table, gaps):
+    """The run's counts, verdicts and full gap list, from the table and the gaps alone.
+
+    Pure: reads both, changes neither. Every gap is returned, plus one per open leaf of a
+    refute batch.
+    """
+    verdicts = [r["verdict"] for r in table.values() if r["verdict"] is not None]
+    unrefuted = [
+        r["id"] for r in table.values()
+        if r["batch"] is not None and not r["children"] and r["verdict"] is None
+    ]
+    return {
+        "findings": len([r for r in table.values() if r["parent"] is None]),
+        "refuted": len(verdicts),
+        "dropped": len([v for v in verdicts if v["verdict"] == "DROP"]),
+        "verdicts": verdicts,
+        "unrefuted": unrefuted,
+        "gaps": list(gaps) + [
+            f"refute batch {table[i]['batch']}: finding {i} has no verdict after one retry; unrefuted"
+            for i in unrefuted
+        ],
+    }
 
 
 def act_as(root, name):
@@ -280,6 +396,8 @@ async def workflow(ctx):
                 f"{', '.join(refs)}. List every reference you read in references_read."
             )
             last = None
+            missing = refs
+            lens_gaps = []
             for attempt in range(2):
                 r = await ctx.agent(
                     brief,
@@ -289,19 +407,21 @@ async def workflow(ctx):
                     cwd=repo,
                     schema=LENS_SCHEMA,
                 )
-                if r:
-                    last = r
-                    read = [str(x) for x in as_list(r.get("references_read"))]
-                    missing = [p for p in refs if not any(p.split("/")[-1] in x for x in read)]
-                    if not missing:
-                        return {"lens": lens, "unread": [], **r}
-                    if attempt == 1:
-                        return {"lens": lens, "unread": missing, **r}
-                    brief = brief + f"\nYour last reply did not read: {', '.join(missing)}. Read them now."
-            if last:
-                # The retry for unread references got no reply: keep the first reply's findings.
-                return {"lens": lens, "unread": missing, **last}
-            raise ValueError(f"lens {lens}: no reply")
+                if not r:
+                    continue
+                last = r
+                # Every attempt's gaps are kept: a retry that reads more never takes one back.
+                tag = f"lens {lens}" if attempt == 0 else f"lens {lens} (retry)"
+                lens_gaps.extend(f"{tag}: {g}" for g in as_list(r.get("gaps")))
+                read = [str(x) for x in as_list(r.get("references_read"))]
+                missing = [p for p in refs if not any(p.split("/")[-1] in x for x in read)]
+                if not missing:
+                    break
+                brief = brief + f"\nYour last reply did not read: {', '.join(missing)}. Read them now."
+            if last is None:
+                raise ValueError(f"lens {lens}: no reply")
+            # The last reply's findings, with the gaps of every attempt.
+            return {**last, "lens": lens, "unread": missing, "gaps": lens_gaps}
 
         return run
 
@@ -314,7 +434,7 @@ async def workflow(ctx):
             replies.append(r)
             if r.get("unread"):
                 gaps.append(f"lens {lens}: references not read: {', '.join(r.get('unread'))}")
-            gaps.extend(f"lens {lens}: {g}" for g in as_list(r.get("gaps")))
+            gaps.extend(as_list(r.get("gaps")))
         else:
             failed.append(lens)
             gaps.append(f"lens {lens}: no reply after one retry")
@@ -348,7 +468,7 @@ async def workflow(ctx):
     gaps.extend(renumbered)
 
     research = []
-    verdicts = []
+    table = new_table(findings, {})
     if depth != "quick":
         # --- RESEARCH: one call per library-lens finding, no barrier ---
         ctx.phase("Research")
@@ -380,24 +500,28 @@ async def workflow(ctx):
         ctx.phase("Refute")
         to_refute = findings if depth == "deep" else [f for f in findings if f.get("impact") != "low"]
         batches = [to_refute[i : i + REFUTE_BATCH] for i in range(0, len(to_refute), REFUTE_BATCH)]
+        table = new_table(findings, {f["id"]: n for n, b in enumerate(batches) for f in b})
 
-        def refute_task(n, batch):
+        def refute_task(n):
             async def run():
-                pending = list(batch)
-                accepted = []
                 notes = []
-                seen = set()
                 for attempt in range(2):
+                    owed = open_leaves(table, n)
+                    if not owed:
+                        break
                     brief = (
                         act_as(root, "refactor-challenger") + READ_ONLY + "\n"
                         "Brief (code-challenge REFUTE): observable facts only. For each finding "
                         "give KEEP, DOWNGRADE or DROP with a cited rationale, under that "
                         "finding's id. Answer every finding below. Split a finding that bundles "
                         "separately decidable proposals, giving the parts the ids <id>.1, <id>.2. "
-                        f"Research: {research}. Findings: {pending}"
+                        f"Research: {research}. Findings: {[table[i]['finding'] for i in owed]}"
                     )
                     if attempt == 1:
-                        brief += "\nYour last reply left these findings without a valid KEEP, DOWNGRADE or DROP verdict and rationale; answer them now."
+                        brief += (
+                            "\nYour last reply left these ids without a valid KEEP, DOWNGRADE or DROP "
+                            f"verdict and rationale; answer exactly these ids now: {', '.join(owed)}"
+                        )
                     r = await ctx.agent(
                         brief,
                         label=f"refute:{n}" if attempt == 0 else f"refute:{n}:retry",
@@ -405,56 +529,22 @@ async def workflow(ctx):
                         cwd=repo,
                         schema=VERDICTS_SCHEMA,
                     )
-                    ids = set(str(f["id"]) for f in pending)
-                    valid = {}
-                    invalid = set()
-                    for v in as_list((r if isinstance(r, dict) else {}).get("verdicts")):
-                        if not isinstance(v, dict):
-                            notes.append(f"refute batch {n}: rejected invalid verdict item {v!r}; not an object")
-                            continue
-                        vid = str(v.get("finding_id", ""))
-                        owner = verdict_owner(vid, ids)
-                        if owner is None:
-                            notes.append(f"refute batch {n}: rejected verdict for unknown id {vid!r}")
-                            continue
-                        if vid in seen or vid in valid:
-                            notes.append(f"refute batch {n}: rejected repeated verdict for {vid!r}")
-                            continue
-                        value = verdict_value(v)
-                        if value is None:
-                            # I4: only KEEP, DOWNGRADE or DROP with a rationale closes a finding.
-                            notes.append(
-                                f"refute batch {n}: rejected invalid verdict {v.get('verdict')!r} for {vid!r}; "
-                                "needs KEEP, DOWNGRADE or DROP with a rationale"
-                            )
-                            invalid.add(owner)
-                            continue
-                        valid[vid] = (owner, {**v, "verdict": value})
-                    # A finding closes when it has a valid verdict and no invalid one in this reply.
-                    answered = set(o for o, _ in valid.values()) - invalid
-                    for vid, (owner, v) in valid.items():
-                        seen.add(vid)
-                        accepted.append(v)
-                    pending = [f for f in pending if str(f["id"]) not in answered]
-                    if not pending:
-                        break
-                for f in pending:
-                    notes.append(f"refute batch {n}: finding {f['id']} has no verdict after one retry; unrefuted")
-                return {"verdicts": accepted, "gaps": notes}
+                    record_reply(table, r, n, attempt, notes)
+                return {"gaps": notes}
 
             return run
 
-        refuted = await ctx.parallel([refute_task(n, b) for n, b in enumerate(batches)])
+        refuted = await ctx.parallel([refute_task(n) for n in range(len(batches))])
         for n in range(len(batches)):
             r = nth(refuted, n)
             if r:
-                verdicts.extend(r.get("verdicts") or [])
-                gaps.extend(r.get("gaps") or [])
+                gaps.extend(as_list(r.get("gaps")))
             else:
                 gaps.append(f"refute batch {n}: failed; its findings are unrefuted")
 
     # --- WRITE: the only step that writes, so a failed write reruns alone ---
     ctx.phase("Write")
+    result = summarize(table, gaps)
     files = ["findings.json", "lenses/<lens>.json (one per lens reply)"]
     if depth != "quick":
         files += ["research.json", "verdicts.json"]
@@ -466,7 +556,7 @@ async def workflow(ctx):
         "you wrote. Do not write report.json and do not call challenge_validate: the skill "
         "writes report.json at DELIVER and validates both files then. Do not touch any file outside the run directory.\n"
         f"Lens replies: {replies}\nFindings: {findings}\nResearch: {research}\n"
-        f"Verdicts: {verdicts}\nGaps: {gaps}",
+        f"Verdicts: {result['verdicts']}\nGaps: {result['gaps']}",
         label="write",
         model=cheap,
         cwd=repo,
@@ -475,14 +565,13 @@ async def workflow(ctx):
     if not written or not written.get("files"):
         raise RuntimeError("write: no run files written; rerun from the write step")
 
-    dropped = len([v for v in verdicts if v.get("verdict") == "DROP"])
     return {
         "run_dir": run_dir,
         "lenses_run": run_lenses,
         "failed_lenses": failed,
-        "findings": len(findings),
-        "refuted": len(verdicts),
-        "dropped": dropped,
-        "gaps": gaps,
+        "findings": result["findings"],
+        "refuted": result["refuted"],
+        "dropped": result["dropped"],
+        "gaps": result["gaps"],
         "written": written,
     }
