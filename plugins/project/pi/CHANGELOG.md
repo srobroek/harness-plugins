@@ -1,3 +1,9 @@
+## project [2.3.0](https://github.com/srobroek/harness-plugins/compare/project--v2.2.0...project--v2.3.0) (2026-12-07)
+
+### Features
+
+* **beads:** new ledgers turn on the events journal ([#404](https://github.com/srobroek/harness-plugins/issues/404)) ([7e61eaa](https://github.com/srobroek/harness-plugins/commit/7e61eaaf51b194af218996ee50554788853c22f0))
+
 ## project [2.2.0](https://github.com/srobroek/harness-plugins/compare/project--v2.1.0...project--v2.2.0) (2026-12-06)
 
 ### Features
