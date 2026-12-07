@@ -75,8 +75,8 @@ type Surface = {
   gaps: string[]
   recheck: { status: string; gaps?: string[] }
 }
-type Batch = { unit: string; status: string; reason?: string; urls: string[] }
-type Fix = { status: string; fixes: { urls: string[] }[]; batches: Batch[] }
+type Batch = { unit: string; status: string; reason?: string; urls: string[]; fixed: string[]; open: string[] }
+type Fix = { status: string; fixed: string[]; fixes: { urls: string[] }[]; batches: Batch[] }
 type Run = { result?: { surfaces: Surface[]; fix: Fix }; error?: string; calls: Call[]; max_writers?: number }
 
 function run(args: Record<string, unknown>, replies: [string, unknown][]): Run {
@@ -232,14 +232,14 @@ const UNRELATED: [string, unknown][] = [
 ]
 test("unrelated components get one sequential writer each", () => {
   const r = run({ fix: true }, [
-    ["tweak:primarybutton", DONE(["button.css"], ["D1"])],
-    ["tweak:searchbox", DONE(["search.css"], ["D2"])],
+    ["tweak:PrimaryButton", DONE(["button.css"], ["D1"])],
+    ["tweak:SearchBox", DONE(["search.css"], ["D2"])],
     ...UNRELATED,
   ])
   const writers = r.calls.filter((c) => c.phase === "Tweak")
   expect(writers).toHaveLength(2)
   expect(r.max_writers).toBe(1)
-  const button = writers.find((c) => c.label === "tweak:primarybutton")
+  const button = writers.find((c) => c.label === "tweak:PrimaryButton")
   expect(button?.prompt).toContain("PrimaryButton")
   expect(button?.prompt).not.toContain("SearchBox")
   expect(r.result?.fix.status).toBe("applied")
@@ -249,11 +249,11 @@ test("unrelated components get one sequential writer each", () => {
 test("an escalation keeps its reason and is not no changes", () => {
   const reason = "needs a new focus token"
   const r = run({ fix: true }, [
-    ["tweak:primarybutton", DONE(["button.css"], ["D1"])],
-    ["tweak:searchbox", { changed_files: [], verdict: "ESCALATE", escalation: reason }],
+    ["tweak:PrimaryButton", DONE(["button.css"], ["D1"])],
+    ["tweak:SearchBox", { changed_files: [], verdict: "ESCALATE", escalation: reason }],
     ...UNRELATED,
   ])
-  const search = r.result?.fix.batches.find((b) => b.unit === "searchbox")
+  const search = r.result?.fix.batches.find((b) => b.unit === "SearchBox")
   expect(search?.status).toBe("escalated")
   expect(search?.reason).toContain(reason)
   expect(r.result?.fix.status).toBe("partial")
@@ -265,7 +265,7 @@ test("an escalation keeps its reason and is not no changes", () => {
 })
 
 test("a failed writer stops later writers on the shared checkout", () => {
-  const r = run({ fix: true }, [["tweak:searchbox", DONE(["search.css"], ["D2"])], ...UNRELATED])
+  const r = run({ fix: true }, [["tweak:SearchBox", DONE(["search.css"], ["D2"])], ...UNRELATED])
   expect(r.calls.filter((c) => c.phase === "Tweak")).toHaveLength(1)
   expect(r.result?.fix.batches.map((b) => b.status)).toEqual(["failed", "not_run"])
   expect(r.result?.fix.status).toBe("failed")
@@ -354,13 +354,13 @@ test("two defects on one component under one rule stay two fixes for the writer"
       ]),
     ],
     ["reconcile:http://x/b", SHARED(375)],
-    ["tweak:searchbox", DONE(["search.tsx"], ["D1", "D2"])],
-    ["tweak:primarybutton", DONE(["button.css"], ["D3"])],
+    ["tweak:SearchBox", DONE(["search.tsx"], ["D1", "D2"])],
+    ["tweak:PrimaryButton", DONE(["button.css"], ["D3"])],
   ])
   const fixes = r.result?.fix.fixes ?? []
   expect(fixes).toHaveLength(3)
   expect(fixes[2]?.urls).toEqual(["http://x/a", "http://x/b"])
-  const search = r.calls.find((c) => c.label === "tweak:searchbox")
+  const search = r.calls.find((c) => c.label === "tweak:SearchBox")
   expect(search?.prompt).toContain("button.clear")
   expect(search?.prompt).toContain("input reports the wrong role")
   expect(search?.prompt).not.toContain("PrimaryButton")
@@ -383,7 +383,7 @@ const NAV: [string, unknown][] = [
 const ONE = { surfaces: [{ url: "http://x/a" }], fix: true }
 test("a PARTIAL writer is partial with a gap naming the open finding", () => {
   const r = run(ONE, [
-    ["tweak:nav", { verdict: "PARTIAL", changed_files: ["nav.css"], fixed: ["D1"], reason: "contrast needs a token" }],
+    ["tweak:Nav", { verdict: "PARTIAL", changed_files: ["nav.css"], fixed: ["D1"], reason: "contrast needs a token" }],
     ...NAV,
   ])
   const nav = r.result?.fix.batches[0]
@@ -398,14 +398,14 @@ test("a PARTIAL writer is partial with a gap naming the open finding", () => {
 })
 
 test("COMPLETE that leaves a finding unlisted is partial, not applied", () => {
-  const r = run(ONE, [["tweak:nav", DONE(["nav.css"], ["D1", "D9"])], ...NAV])
+  const r = run(ONE, [["tweak:Nav", DONE(["nav.css"], ["D1", "D9"])], ...NAV])
   expect(r.result?.fix.batches[0]?.status).toBe("partial")
   expect(r.result?.fix.status).toBe("partial")
   expect(r.result?.surfaces[0]?.gaps.join(" ")).toContain("D2")
 })
 
 test("a BLOCKED writer is blocked with its reason, not no changes", () => {
-  const r = run(ONE, [["tweak:nav", { verdict: "BLOCKED", changed_files: [], reason: "dev server down" }], ...NAV])
+  const r = run(ONE, [["tweak:Nav", { verdict: "BLOCKED", changed_files: [], reason: "dev server down" }], ...NAV])
   const nav = r.result?.fix.batches[0]
   expect(nav?.status).toBe("blocked")
   expect(nav?.reason).toContain("dev server down")
@@ -415,8 +415,129 @@ test("a BLOCKED writer is blocked with its reason, not no changes", () => {
 })
 
 test("a writer reply with no verdict is not applied", () => {
-  const r = run(ONE, [["tweak:nav", { changed_files: ["nav.css"], fixed: ["D1", "D2"] }], ...NAV])
+  const r = run(ONE, [["tweak:Nav", { changed_files: ["nav.css"], fixed: ["D1", "D2"] }], ...NAV])
   expect(r.result?.fix.batches[0]?.status).not.toBe("applied")
   expect(r.result?.fix.status).not.toBe("applied")
   expect(r.result?.surfaces[0]?.gaps.join(" ")).toContain("verdict")
+})
+
+// Round 5 (X87): a defect's identity keeps its exact locator, and "fixed" needs a diff that can
+// touch it plus a passing recheck. Each test below failed against fc20c323.
+const LONE = (findings: unknown[]): [string, unknown][] => [
+  ["evidence:", EVIDENCE],
+  ["critic:", CLEAN],
+  ["a11y:", CLEAN],
+  ["reconcile:", two(findings)],
+]
+test("selectors that differ only in case stay two defects and two open ids", () => {
+  const r = run(ONE, [
+    ["tweak", DONE(["nav.css"], ["D1"])],
+    ...LONE([
+      { rank: "MAJOR", root_cause: "Nav", selector: "#nav", rule: "1.4.3 contrast" },
+      { rank: "MAJOR", root_cause: "Nav", selector: "#Nav", rule: "1.4.3 contrast" },
+    ]),
+  ])
+  expect(r.result?.fix.fixes).toHaveLength(2)
+  expect(r.result?.fix.batches[0]?.open).toEqual(["D2"])
+  expect(r.result?.fix.status).not.toBe("applied")
+})
+
+test("same file, rule and title at different locations stay two defects", () => {
+  const f = { rank: "MAJOR", file: "src/nav.css", rule: "1.4.3 contrast", title: "low contrast" }
+  const r = run(ONE, LONE([
+    { ...f, location: "src/nav.css:12" },
+    { ...f, location: "src/nav.css:40" },
+  ]))
+  expect(r.result?.fix.fixes).toHaveLength(2)
+})
+
+test("a COMPLETE writer that changed no files fixes nothing", () => {
+  const r = run(ONE, [["tweak", { verdict: "COMPLETE", changed_files: [], fixed: ["D1"] }], ...NAV])
+  const nav = r.result?.fix.batches[0]
+  expect(nav?.status).toBe("no_changes")
+  expect(nav?.fixed).toEqual([])
+  expect(nav?.open).toEqual(["D1", "D2"])
+  expect(r.result?.fix.fixed).toEqual([])
+})
+
+test("a fix whose diff misses the defect's own file is not fixed", () => {
+  const r = run(ONE, [
+    ["tweak", DONE(["src/other.css"], ["D1"])],
+    ...LONE([{ rank: "MAJOR", file: "src/nav.css", rule: "1.4.3 contrast", title: "low contrast" }]),
+  ])
+  expect(r.result?.fix.fixed).toEqual([])
+  expect(r.result?.fix.batches[0]?.open).toEqual(["D1"])
+  expect(r.result?.fix.status).not.toBe("applied")
+})
+
+test("a fix the recheck still finds is not fixed", () => {
+  const defect = { rank: "MAJOR", root_cause: "Nav", selector: "#nav", rule: "1.4.3 contrast" }
+  const r = run(ONE, [
+    ["a11y:recheck", two([defect])],
+    ["tweak", DONE(["nav.css"], ["D1"])],
+    ...LONE([defect]),
+  ])
+  expect(r.result?.fix.fixed).toEqual([])
+  expect(r.result?.fix.status).not.toBe("applied")
+  expect(r.result?.surfaces[0]?.gaps.join(" ")).toContain("D1")
+})
+
+test("a fix with an incomplete recheck is not fixed", () => {
+  const r = run(ONE, [["critic:recheck", null], ["tweak", DONE(["nav.css"], ["D1", "D2"])], ...NAV])
+  expect(r.result?.surfaces[0]?.recheck.status).toBe("incomplete")
+  expect(r.result?.fix.fixed).toEqual([])
+  expect(r.result?.fix.status).not.toBe("applied")
+})
+
+// Property: over random findings and writer replies, (I2) two findings that differ in any locator
+// character never share an id, and (I3) an id counts as fixed only when the batch changed files,
+// those include the defect's own file when it names one, and the writer listed it.
+test("random findings and replies keep locator identity and honest fixed lists", () => {
+  const prop = `
+import json, random, sys
+ns = {}
+exec(open(sys.argv[1]).read(), ns)
+bad = []
+SEL = ["#nav", "#Nav", "#NAV", "nav", ".Nav", "#nav ", None]
+LOC = ["a.css:1", "a.css:2", "A.css:1", None]
+FILE = ["a.css", "A.css", "b.css", None]
+RULE = ["1.4.3", "2.4.7", None]
+for seed in range(400):
+    rnd = random.Random(seed)
+    fs = []
+    for _ in range(rnd.randint(1, 6)):
+        f = {"rank": "MAJOR"}
+        for k, pool in (("selector", SEL), ("location", LOC), ("file", FILE), ("rule", RULE), ("root_cause", ["Nav", "nav", None])):
+            v = rnd.choice(pool)
+            if v is not None:
+                f[k] = v
+        fs.append(f)
+    fixes = ns["dedupe_majors"]([{"url": "u", "merged": {"findings": fs}}])
+    LOCATORS = ("root_cause", "component", "selector", "element", "file", "location", "line", "lines")
+    for i, a in enumerate(fs):
+        for b in fs[i + 1:]:
+            if len(ns["dedupe_majors"]([{"url": "u", "merged": {"findings": [a, b]}}])) == 1:
+                if {k: str(a.get(k) or "").strip() for k in LOCATORS} != {k: str(b.get(k) or "").strip() for k in LOCATORS}:
+                    bad.append(["merged distinct locators", seed, a, b])
+    for b in ns["unit_batches"](fixes):
+        sent = [fx["id"] for fx in b["fixes"]]
+        changed = rnd.choice([[], ["a.css"], ["b.css"], ["A.css", "b.css"]])
+        reply = {"verdict": rnd.choice(["COMPLETE", "PARTIAL", "BLOCKED", "ESCALATE", ""]),
+                 "changed_files": changed, "fixed": rnd.sample(sent + ["D99"], rnd.randint(0, len(sent)))}
+        ns["judge_batch"](b, reply)
+        if sorted(b["fixed"] + b["open"]) != sorted(sent) or set(b["fixed"]) & set(b["open"]):
+            bad.append(["fixed/open not a split of sent", seed, b["fixed"], b["open"]])
+        for fx in b["fixes"]:
+            if fx["id"] not in b["fixed"]:
+                continue
+            f = fx["finding"]
+            if not changed or fx["id"] not in reply["fixed"] or (f.get("file") and str(f["file"]).strip() not in changed):
+                bad.append(["fixed without a diff that can touch it", seed, f, changed])
+        if b["status"] == "applied" and b["open"]:
+            bad.append(["applied with open ids", seed, b["open"]])
+print(json.dumps(bad[:5]))
+`
+  const p = spawnSync("python3", ["-c", prop, WORKFLOW], { encoding: "utf8" })
+  if (p.status !== 0) throw new Error(p.stderr)
+  expect(JSON.parse(p.stdout)).toEqual([])
 })

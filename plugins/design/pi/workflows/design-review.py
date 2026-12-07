@@ -27,10 +27,13 @@ META = {
 #   no imports. The tests run it with only those builtins and scan every shipped copy.
 # - I2: dedup never merges defects that differ in location or in kind, at any stage: two findings merge only
 #   when every location field and every defect field they carry match; a finding missing either is kept on its
-#   own. A writer batch groups one UI unit but lists each defect under its own id and tracks each one.
+#   own. Location fields (selector, file, line, ...) are compared exactly, only trimmed: #nav and #Nav select
+#   different elements. A writer batch groups one UI unit but lists each defect under its own id and tracks each one.
 # - I3: a stage outcome is applied only when every item in it is fully applied: a writer batch is applied only on
 #   verdict COMPLETE with every id it was sent listed as fixed. PARTIAL, BLOCKED, ESCALATE, no verdict, a failure
 #   or no changes is kept as that unit's status with a reason naming the open ids, and is a gap on its surfaces.
+#   An id counts as fixed only when the writer listed it, changed files that include the defect's own file when
+#   it names one, and every surface it was seen on rechecked clean of it; otherwise it stays open.
 #   A recheck with any gap is incomplete, not rechecked.
 
 EVIDENCE = {
@@ -71,7 +74,7 @@ UNVERIFIED = {"verdict": "unverified", "findings": []}
 
 # Fields a reconciled finding may carry that name the thing to fix, in order of preference.
 # The width, the measured value and the URL differ between routes for the same defect, so they are not part of it.
-_WHERE = ("root_cause", "component", "selector", "element", "file")
+_WHERE = ("root_cause", "component", "selector", "element", "file", "location", "line", "lines")
 _WHAT = ("rule", "criterion", "title", "issue", "summary")
 
 
@@ -86,15 +89,20 @@ def _norm(v):
     return " ".join(str(v).lower().split())
 
 
+def _exact(v):
+    """A locator as reported, only trimmed: case and inner spacing can change what it selects."""
+    return str(v).strip()
+
+
 def _first(f, keys):
     for k in keys:
         if f.get(k):
-            return _norm(f[k])
+            return _exact(f[k])
     return ""
 
 
-def _fields(f, keys):
-    return tuple((k, _norm(f[k])) for k in keys if f.get(k))
+def _fields(f, keys, form):
+    return tuple((k, form(f[k])) for k in keys if f.get(k))
 
 
 def _finding_key(f):
@@ -102,8 +110,9 @@ def _finding_key(f):
 
     Two findings share a key only when they match on all of them, so a different selector or a different
     title under one component and rule stays a separate defect. An ambiguous finding is never merged.
+    Locations are exact (trimmed); defect words are case- and space-folded, since they name no element.
     """
-    where, what = _fields(f, _WHERE), _fields(f, _WHAT)
+    where, what = _fields(f, _WHERE, _exact), _fields(f, _WHAT, _norm)
     return (where, what) if where and what else None
 
 
@@ -146,7 +155,9 @@ def fix_status(batches):
     statuses = {b["status"] for b in batches}
     if statuses == {"applied"}:
         return "applied"
-    if statuses & {"applied", "partial"}:
+    if statuses == {"unverified"}:
+        return "unverified"
+    if statuses & {"applied", "partial", "unverified"}:
         return "partial"
     for s in ("failed", "escalated", "blocked", "unknown"):
         if s in statuses:
@@ -154,17 +165,31 @@ def fix_status(batches):
     return "no_changes"
 
 
+def _touches(fx, changed):
+    """The diff can reach the defect: some file changed, and the defect's own file when it names one.
+
+    shortcut: only the finding's `file` field is checked; a component or selector is not mapped to a file.
+    """
+    own = _exact(fx["finding"].get("file") or "")
+    return bool(changed) and (not own or own in changed)
+
+
 def judge_batch(b, r):
-    """Set b's status from the writer reply r. applied only on COMPLETE with every sent id fixed (I3)."""
+    """Set b's status from the writer reply r. applied only on COMPLETE with every sent id fixed (I3).
+
+    An id is fixed only when the writer listed it on a COMPLETE or PARTIAL reply whose changed files can touch it.
+    """
     unit = b["unit"]
     sent = [fx["id"] for fx in b["fixes"]]
     b["verdict"] = str(r.get("verdict") or "").strip().upper()
-    b["changed_files"] = [str(f) for f in (r.get("changed_files") or [])]
+    b["changed_files"] = [_exact(f) for f in (r.get("changed_files") or [])]
     claimed = [str(i).strip() for i in (r.get("fixed") or [])]
-    b["fixed"] = [i for i in sent if i in claimed]
+    kind = b["verdict"].split()[0] if b["verdict"] else ""
+    readable = kind in ("COMPLETE", "PARTIAL")
+    b["fixed"] = [fx["id"] for fx in b["fixes"]
+                  if readable and fx["id"] in claimed and _touches(fx, b["changed_files"])]
     b["open"] = [i for i in sent if i not in b["fixed"]]
     why = r.get("escalation") or r.get("reason") or ""
-    kind = b["verdict"].split()[0] if b["verdict"] else ""
     if kind == "ESCALATE":
         b["status"] = "escalated"
         b["reason"] = f"writer escalated {unit}: {why or b['verdict']}"
@@ -187,6 +212,33 @@ def judge_batch(b, r):
         b["reason"] += f"; still open: {b['open']}"
     if b["status"] != "partial" and b["changed_files"]:
         b["reason"] += f"; it still changed {b['changed_files']}"
+
+
+def _recheck_clean(fx, again):
+    """The surface rechecked with no gap, and neither fresh judge still reports this defect."""
+    if (again or {}).get("status") != "rechecked":
+        return False
+    key = _finding_key(fx["finding"])
+    seen = [f for side in ("visual", "a11y") for f in ((again.get(side) or {}).get("findings") or [])
+            if isinstance(f, dict)]
+    return key is None or all(_finding_key(f) != key for f in seen)
+
+
+def confirm_fixes(batches, by_url):
+    """I3: a writer's fixed id stands only when every surface it was seen on rechecked clean of that defect."""
+    for b in batches:
+        unconfirmed = [fx["id"] for fx in b["fixes"] if fx["id"] in b["fixed"]
+                       and not all(_recheck_clean(fx, by_url.get(url)) for url in fx["urls"])]
+        if not unconfirmed:
+            continue
+        b["fixed"] = [i for i in b["fixed"] if i not in unconfirmed]
+        b["open"] = [fx["id"] for fx in b["fixes"] if fx["id"] not in b["fixed"]]
+        note = f"recheck did not confirm {unconfirmed} on {b['unit']}; still open: {b['open']}"
+        if b["status"] == "applied":
+            b["status"] = "unverified"
+            b["reason"] = f"writer COMPLETE on {b['unit']} but {note}"
+        else:
+            b["reason"] = f"{b['reason']}; {note}" if b.get("reason") else note
 
 
 def _args(ctx):
@@ -268,7 +320,8 @@ async def workflow(ctx):
             "Reconcile two design review reports. Merge two findings only when they name the same component and "
             "the same defect; keep every distinct defect as its own finding, with its rule or title. Keep the accessibility "
             "verdict apart from the visual verdict. Mark each finding measured or unverified, give its width and "
-            "measured value, name the component or selector at fault as root_cause, rank it MAJOR or MINOR, "
+            "measured value, name the component or selector at fault as root_cause, copy every selector, file and "
+            "location exactly as reported (case included, never folded), rank it MAJOR or MINOR, "
             f"worst first. An unverified side stays unverified. Visual: {s.get('visual')} "
             f"Accessibility: {s.get('a11y')}",
             label=f"reconcile:{url}",
@@ -325,12 +378,6 @@ async def workflow(ctx):
                     broken = unit
                     continue
                 judge_batch(b, r)
-            for b in batches:
-                result_fix["changed_files"].extend(f for f in b["changed_files"] if f not in result_fix["changed_files"])
-                result_fix["fixed"].extend(b["fixed"])
-                if b.get("reason"):
-                    result_fix["gaps"].append(b["reason"])
-            result_fix["status"] = fix_status(batches)
 
     def applied_changes(url):
         """Files any writer changed for url, whatever its verdict; empty means nothing to recheck there."""
@@ -354,6 +401,15 @@ async def workflow(ctx):
                 "evidence": fresh, "visual": visual, "a11y": a11y}
 
     rechecks = await ctx.parallel([(lambda s=s: recheck(s)) for s in reviewed]) if reviewed else []
+
+    confirm_fixes(result_fix["batches"], {r.get("url"): again for r, again in zip(reviewed, rechecks)})
+    if result_fix["batches"]:
+        for b in result_fix["batches"]:
+            result_fix["changed_files"].extend(f for f in b["changed_files"] if f not in result_fix["changed_files"])
+            result_fix["fixed"].extend(b["fixed"])
+            if b.get("reason"):
+                result_fix["gaps"].append(b["reason"])
+        result_fix["status"] = fix_status(result_fix["batches"])
 
     done = []
     for r, again in zip(reviewed, rechecks):
