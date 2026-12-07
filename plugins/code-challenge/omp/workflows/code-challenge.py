@@ -113,6 +113,7 @@ VERDICTS_SCHEMA = {
                     "verdict": {"type": "string"},
                     "rationale": {"type": "string"},
                     "proposal": {"type": "string"},
+                    "proposals": {"type": "array", "items": {"type": "string"}},
                 },
                 "required": ["finding_id", "verdict", "rationale"],
             },
@@ -135,9 +136,11 @@ STATES = {"KEEP": "kept", "DOWNGRADE": "downgraded", "DROP": "dropped"}
 # The one split rule, sent to the Crew refuter and stated word for word in the pi skill's own
 # REFUTE step, so both paths split and close a finding the same way.
 SPLIT_RULE = (
-    "A split finding has two or more parts, one per distinct proposal. It is decided only when "
-    "every part has its own KEEP, DOWNGRADE or DROP verdict; a part without one is asked again "
-    "once and then reported unrefuted, and the finding stays open."
+    "A split finding has two or more parts, one per distinct proposal, and each part gets its "
+    "own id <id>.1, <id>.2, ... before any verdict counts. It is decided only when every part "
+    "has its own KEEP, DOWNGRADE or DROP verdict. The retry asks for exactly the stored parts "
+    "that have no verdict, whatever the order or count of the replies; a part still without one "
+    "is reported unrefuted, and the finding stays open."
 )
 
 
@@ -226,7 +229,11 @@ def split_parent(vid):
 
 
 def new_table(findings, batch_of):
-    """One record per finding; batch_of maps an id to its refute batch (absent: not refuted)."""
+    """One record per finding; batch_of maps an id to its refute batch (absent: not refuted).
+
+    A finding that already lists two or more distinct proposals (its ``proposals`` field) is
+    split here, before any refute prompt, the way the pi lead splits before REFUTE.
+    """
     table = {}
     for f in findings:
         table[f["id"]] = {
@@ -234,38 +241,71 @@ def new_table(findings, batch_of):
             "batch": batch_of.get(f["id"]), "attempt": None, "verdict": None,
             "proposals": [],
         }
+        if isinstance(f.get("proposals"), list) and len(f["proposals"]) >= 2:
+            store_parts(table, f["id"], f["proposals"], table[f["id"]]["batch"], None)
     return table
 
 
-def parent_state(table, fid):
-    """A split finding's state, from the proposals stored when it was split.
+def store_parts(table, pid, proposals, batch, attempt):
+    """Give each proposal of finding pid its own part id <pid>.1, <pid>.2, ... and store it.
 
-    Open unless every stored proposal has a part with its own verdict; a proposal with no
-    part counts as open. The parts' replies are never read here, only their records.
+    Returns None, or why the split is refused (a refused split stores nothing). The stored
+    parts are the only source of the retry set: nothing a reply leaves out can drop one.
     """
-    rec = table[fid]
-    by_key = {proposal_key(table[c]["finding"]["proposal"]): c for c in rec["children"]}
-    for key in rec["proposals"]:
-        child = by_key.get(key)
-        if child is None or table[child]["verdict"] is None:
-            return "open"
+    texts = [" ".join(p.split()) if isinstance(p, str) else "" for p in as_list(proposals)]
+    keys = [proposal_key(t) for t in texts]
+    if not all(keys):
+        return "a proposal is empty or not text"
+    if len(set(keys)) != len(keys):
+        return "two proposals are the same"
+    if len(keys) < 2:
+        return "a split needs two or more distinct proposals"
+    parent = table[pid]
+    for k, text in enumerate(texts, 1):
+        vid = f"{pid}.{k}"
+        table[vid] = {
+            "id": vid, "finding": {"id": vid, "proposal": text, "part_of": parent["finding"]},
+            "parent": pid, "children": [], "batch": batch, "attempt": attempt, "verdict": None,
+            "proposals": [],
+        }
+        parent["children"].append(vid)
+        parent["proposals"].append(keys[k - 1])
+    return None
+
+
+def parent_state(table, fid):
+    """A split finding's state: open unless every stored part has its own verdict."""
+    if any(table[c]["verdict"] is None for c in table[fid]["children"]):
+        return "open"
     return "split"
 
 
 def state(table, fid):
     """open, kept, downgraded, dropped, or split (every part decided). A parent is derived."""
     rec = table[fid]
-    if rec["proposals"]:
+    if rec["children"]:
         return parent_state(table, fid)
     return STATES[rec["verdict"]["verdict"]] if rec["verdict"] else "open"
 
 
 def open_leaves(table, batch):
-    """The ids batch still owes a verdict: its records with no verdict and no parts."""
-    return [
+    """The retry set of a batch: its stored leaf ids minus the ids that have a verdict.
+
+    A set difference over stored ids (findings, and the parts stored when one was split), in
+    table order. The order and count of the replies never enter it. Crew and the pi lead
+    use this one rule.
+    """
+    stored = [
         r["id"] for r in table.values()
-        if r["batch"] is not None and r["batch"] == batch and not r["children"] and r["verdict"] is None
+        if r["batch"] is not None and r["batch"] == batch and not r["children"]
     ]
+    decided = {r["id"] for r in table.values() if r["verdict"] is not None}
+    return [i for i in stored if i not in decided]
+
+
+def is_split(v):
+    value = v.get("verdict") if isinstance(v, dict) else None
+    return isinstance(value, str) and value.strip().upper() == "SPLIT"
 
 
 def proposal_key(value):
@@ -274,7 +314,9 @@ def proposal_key(value):
 
 
 def item_key(v):
-    # Two items for one id agree only if they give the same verdict on the same proposal.
+    # Two items for one id agree only if they give the same verdict on the same proposal(s).
+    if is_split(v):
+        return ("SPLIT", tuple(proposal_key(p) for p in as_list(v.get("proposals"))))
     value = verdict_value(v)
     return (value if value else repr(v.get("verdict")), proposal_key(v.get("proposal")))
 
@@ -282,11 +324,10 @@ def item_key(v):
 def record_reply(table, reply, n, attempt, gaps):
     """Apply one refute reply of batch n to the table, appending a gap per rejected item.
 
-    An item is accepted only as the first verdict on an open leaf of this batch, or as a new
-    part of an unsplit, undecided finding (new parts of one finding only within one reply).
-    One leaf takes one verdict: items for one id that disagree leave it open. A part is its
-    proposal: new parts need distinct proposals, all of them or none of the split is kept,
-    and a verdict on a part must repeat that part's proposal.
+    An item is accepted only as the first verdict on an open leaf of this batch. A SPLIT item
+    on an open, unsplit finding stores one part per listed proposal before any verdict is
+    read; a part id with no stored part is rejected. One leaf takes one verdict: items for
+    one id that disagree leave it open. A verdict on a part must repeat that part's proposal.
     """
     where = f"refute batch {n}"
     items = []
@@ -312,63 +353,47 @@ def record_reply(table, reply, n, attempt, gaps):
         elif len(by_id[vid]) > 1:
             gaps.append(f"{where}: rejected repeated verdict for {vid!r}; the first verdict stands")
 
-    # New parts per parent: kept only if every part of that parent in this reply is usable.
-    new_parts = {}
+    # A split is declared, never inferred from the parts a reply happens to answer: one SPLIT
+    # item on an open, unsplit finding of this batch lists every proposal. Its parts are
+    # stored before any part verdict is read, so a part the reply omits stays in the retry set.
     for vid in items:
-        if vid in table:
+        v = by_id[vid][0]
+        if not is_split(v):
             continue
-        parent = table.get(split_parent(vid) or "")
-        if parent is None or parent["batch"] != n or parent["parent"] is not None:
-            gaps.append(f"{where}: rejected verdict for unknown id {vid!r}")
+        skip = vid in conflicted
+        conflicted.add(vid)  # a SPLIT item is never itself a verdict
+        if skip:
             continue
-        if parent["verdict"] is not None:
-            gaps.append(f"{where}: rejected part {vid!r}; {parent['id']} already has a verdict")
-            continue
-        if [c for c in parent["children"] if table[c]["attempt"] != attempt]:
+        rec = table.get(vid)
+        if rec is None or rec["batch"] != n:
+            gaps.append(f"{where}: rejected split of unknown id {vid!r}")
+        elif rec["parent"] is not None:
+            gaps.append(f"{where}: rejected split of {vid!r}; a part cannot be split again")
+        elif rec["children"]:
             gaps.append(
-                f"{where}: rejected new part {vid!r}; {parent['id']} was split in an earlier "
-                "reply and only its open parts are asked"
+                f"{where}: rejected split of {vid!r}; it is already split into "
+                f"{', '.join(rec['children'])}, and only its open parts are asked"
             )
-            continue
-        new_parts.setdefault(parent["id"], []).append(vid)
-    for pid, vids in new_parts.items():
-        parent = table[pid]
-        seen = set(proposal_key(table[c]["finding"]["proposal"]) for c in parent["children"])
-        bad = ""
-        for vid in vids:
-            key = proposal_key(by_id[vid][0].get("proposal"))
-            if vid in conflicted:
-                bad = f"{vid!r} has conflicting verdicts"
-            elif not key:
-                bad = f"{vid!r} names no proposal"
-            elif key in seen:
-                bad = f"{vid!r} repeats the proposal {by_id[vid][0].get('proposal')!r}"
-            if bad:
-                break
-            seen.add(key)
-        if not bad and len(vids) < 2:
-            bad = "a split needs two or more distinct proposals"
-        if bad:
-            gaps.append(
-                f"{where}: rejected split of {pid} into {', '.join(vids)}; {bad}, so its parts "
-                f"cannot be told apart and {pid} stays open"
-            )
-            for vid in vids:
-                conflicted.add(vid)
-            continue
-        for vid in vids:
-            text = " ".join(by_id[vid][0]["proposal"].split())
-            table[vid] = {
-                "id": vid, "finding": {"id": vid, "proposal": text, "part_of": parent["finding"]},
-                "parent": pid, "children": [], "batch": n, "attempt": attempt, "verdict": None,
-                "proposals": [],
-            }
-            parent["children"].append(vid)
-            parent["proposals"].append(proposal_key(text))
+        elif rec["verdict"] is not None:
+            gaps.append(f"{where}: rejected split of {vid!r}; it already has a verdict")
+        else:
+            why = store_parts(table, vid, v.get("proposals"), n, attempt)
+            if why:
+                gaps.append(f"{where}: rejected split of {vid}; {why}, so {vid} stays open")
 
     for vid in items:
         rec = table.get(vid)
-        if rec is None or vid in conflicted:
+        if vid in conflicted:
+            continue
+        if rec is None:
+            pid = split_parent(vid)
+            if pid in table and table[pid]["batch"] == n and not table[pid]["children"]:
+                gaps.append(
+                    f"{where}: rejected part {vid!r}; {pid} was not split by a SPLIT item listing "
+                    f"every proposal, so {pid} stays open"
+                )
+            else:
+                gaps.append(f"{where}: rejected verdict for unknown id {vid!r}")
             continue
         v = by_id[vid][0]
         if rec["batch"] != n:
@@ -571,7 +596,8 @@ async def workflow(ctx):
         "Merge these code-challenge lens replies into one findings list per "
         f"{ref}schemas.md (findings.json): collapse one root cause into one finding, keep "
         "each finding's lens, locator, impact, blast radius, evidence tier and test "
-        "protection, and give each a unique id F1, F2, ... . A finding from a lens with unread references "
+        "protection, and give each a unique id F1, F2, ... . A finding that bundles separately "
+        "decidable proposals lists each one in a proposals array. A finding from a lens with unread references "
         f"is marked read_without_reference. {earlier}Replies: {replies}",
         label="merge",
         model=strong,
@@ -634,10 +660,11 @@ async def workflow(ctx):
                         act_as(root, "refactor-challenger") + READ_ONLY + "\n"
                         "Brief (code-challenge REFUTE): observable facts only. For each finding "
                         "give KEEP, DOWNGRADE or DROP with a cited rationale, under that "
-                        "finding's id. Answer every finding below. Split a finding that bundles "
-                        "separately decidable proposals, giving the parts the ids <id>.1, <id>.2, each "
-                        "with a proposal field that states what that part proposes; a part's "
-                        "verdict always repeats its proposal word for word. "
+                        "finding's id. Answer every finding below. To split a finding that bundles "
+                        "separately decidable proposals, reply with one item under its id with "
+                        "verdict SPLIT and a proposals list naming every proposal, in order; its "
+                        "parts are then <id>.1, <id>.2, ... in that order. Give each part its own "
+                        "item with a proposal field that repeats that part's proposal word for word. "
                         f"{SPLIT_RULE} "
                         f"Research: {research}. Findings: {[ask(table, i) for i in owed]}"
                     )
