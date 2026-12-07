@@ -94,6 +94,7 @@ Follow `new-project` for harness configuration, project-local plugins or package
 
 - Beads: load the beads plugin's `beads-guide` skill and follow its setup reference after confirming the repository does not already use another tracker.
   If the repository's git hooks are managed by another tool, use `bd init --skip-hooks`.
+  The setup reference also turns on the events journal (`events-journal: true` in `.beads/config.yaml`); keep it on.
 - SpecKit: `speckit-setup` (needs `bd`). Journeys: `journey-init`.
 - Release: `trunk-dev-release-setup`; release-please is the GitHub alternative.
 - CI on the selected forge: use GitHub Actions or GitLab CI and the language's CI notes in its

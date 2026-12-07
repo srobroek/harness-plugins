@@ -50,27 +50,27 @@
     },
     "plugins/agent-coder": {
       "name": "agent-coder",
-      "version": "0.19.1",
+      "version": "0.20.0",
     },
     "plugins/agent-efficiency": {
       "name": "agent-efficiency",
-      "version": "1.0.0",
+      "version": "1.0.2",
     },
     "plugins/agent-mechanic": {
       "name": "agent-mechanic",
-      "version": "0.11.3",
+      "version": "0.12.0",
     },
     "plugins/agent-researcher": {
       "name": "agent-researcher",
-      "version": "0.15.3",
+      "version": "0.16.0",
     },
     "plugins/agent-reviewer": {
       "name": "agent-reviewer",
-      "version": "0.19.4",
+      "version": "0.20.0",
     },
     "plugins/agent-seance": {
       "name": "agent-seance",
-      "version": "1.0.0",
+      "version": "1.0.4",
     },
     "plugins/architecture": {
       "name": "architecture",
@@ -78,27 +78,27 @@
     },
     "plugins/ast-grep": {
       "name": "ast-grep",
-      "version": "1.4.0",
+      "version": "1.4.1",
     },
     "plugins/authoring": {
       "name": "authoring",
-      "version": "0.0.0",
+      "version": "1.0.1",
     },
     "plugins/autopilot": {
       "name": "autopilot",
-      "version": "2.1.1",
+      "version": "2.1.7",
     },
     "plugins/aws": {
       "name": "aws",
-      "version": "0.11.0",
+      "version": "0.11.1",
     },
     "plugins/beads": {
       "name": "beads",
-      "version": "2.3.2",
+      "version": "2.6.9",
     },
     "plugins/build": {
       "name": "build",
-      "version": "0.13.3",
+      "version": "0.13.4",
     },
     "plugins/business-rules": {
       "name": "business-rules",
@@ -110,15 +110,15 @@
     },
     "plugins/child-gates": {
       "name": "child-gates",
-      "version": "1.0.2",
+      "version": "1.0.3",
     },
     "plugins/claude-compat": {
       "name": "claude-compat",
-      "version": "0.6.0",
+      "version": "0.6.2",
     },
     "plugins/code-challenge": {
       "name": "code-challenge",
-      "version": "2.4.2",
+      "version": "2.5.5",
     },
     "plugins/debate": {
       "name": "debate",
@@ -126,19 +126,19 @@
     },
     "plugins/delivery": {
       "name": "delivery",
-      "version": "1.1.1",
+      "version": "1.2.7",
     },
     "plugins/dep-update": {
       "name": "dep-update",
-      "version": "1.0.0",
+      "version": "1.0.1",
     },
     "plugins/design": {
       "name": "design",
-      "version": "0.14.2",
+      "version": "0.15.0",
     },
     "plugins/docs": {
       "name": "docs",
-      "version": "0.5.1",
+      "version": "0.5.3",
     },
     "plugins/eli5": {
       "name": "eli5",
@@ -146,19 +146,19 @@
     },
     "plugins/find-tools": {
       "name": "find-tools",
-      "version": "1.0.0",
+      "version": "1.0.2",
     },
     "plugins/herdr-core": {
       "name": "herdr-core",
-      "version": "1.1.0",
+      "version": "1.1.1",
     },
     "plugins/journeys": {
       "name": "journeys",
-      "version": "0.6.5",
+      "version": "0.6.7",
     },
     "plugins/lang-go": {
       "name": "lang-go",
-      "version": "0.13.0",
+      "version": "0.13.1",
     },
     "plugins/lang-python": {
       "name": "lang-python",
@@ -174,27 +174,27 @@
     },
     "plugins/lsp": {
       "name": "lsp",
-      "version": "1.0.0",
+      "version": "1.0.1",
     },
     "plugins/model-roles": {
       "name": "model-roles",
-      "version": "1.0.0",
+      "version": "1.0.1",
     },
     "plugins/modes": {
       "name": "modes",
-      "version": "2.0.4",
+      "version": "2.2.0",
     },
     "plugins/parley": {
       "name": "parley",
-      "version": "0.5.3",
+      "version": "0.5.6",
     },
     "plugins/plugin-audit": {
       "name": "plugin-audit",
-      "version": "0.2.0",
+      "version": "0.2.2",
     },
     "plugins/project": {
       "name": "project",
-      "version": "2.1.0",
+      "version": "2.2.0",
     },
     "plugins/project-secrets": {
       "name": "project-secrets",
@@ -202,47 +202,47 @@
     },
     "plugins/quality": {
       "name": "quality",
-      "version": "0.24.0",
+      "version": "0.24.1",
     },
     "plugins/ratchet": {
       "name": "ratchet",
-      "version": "1.4.0",
+      "version": "1.4.3",
     },
     "plugins/remote-workers": {
       "name": "remote-workers",
-      "version": "1.1.0",
+      "version": "1.5.0",
     },
     "plugins/repomix": {
       "name": "repomix",
-      "version": "0.8.0",
+      "version": "0.8.2",
     },
     "plugins/secret-store": {
       "name": "secret-store",
-      "version": "2.0.2",
+      "version": "2.0.4",
     },
     "plugins/session": {
       "name": "session",
-      "version": "1.0.0",
+      "version": "1.0.4",
     },
     "plugins/speckit-beads": {
       "name": "speckit-beads",
-      "version": "3.2.1",
+      "version": "3.3.0",
     },
     "plugins/statusline": {
       "name": "statusline",
-      "version": "0.4.0",
+      "version": "0.4.1",
     },
     "plugins/subagent-worktree": {
       "name": "subagent-worktree",
-      "version": "0.9.9",
+      "version": "0.9.14",
     },
     "plugins/toolchain": {
       "name": "toolchain",
-      "version": "0.13.0",
+      "version": "0.14.0",
     },
     "plugins/trunk-dev": {
       "name": "trunk-dev",
-      "version": "2.1.0",
+      "version": "2.1.2",
     },
     "plugins/whats-new": {
       "name": "whats-new",
@@ -250,7 +250,7 @@
     },
     "plugins/worktrunk": {
       "name": "worktrunk",
-      "version": "1.0.1",
+      "version": "1.0.4",
     },
   },
   "overrides": {
