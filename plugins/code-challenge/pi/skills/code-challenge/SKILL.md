@@ -67,6 +67,17 @@ One reference per lens, each with what to look for, the evidence needed and the 
 
 `challenge_lib_facts` returns library facts from deps.dev, OSV, the registries and GitHub (see [references/library-scoring.md](references/library-scoring.md) for its input and output). `challenge_scan` runs the SCAN analyzers (see [references/scan.md](references/scan.md) for its input and output). `challenge_validate` checks a run's `report.json` and `decisions.jsonl` against the schemas (see [references/schemas.md](references/schemas.md)).
 
+## Kiro Crew workflow
+
+When the `workflow_run` tool is available and depth is not `quick`, run SCAN through REFUTE as a Kiro Crew workflow instead of spawning the subagents yourself. INTAKE, DECIDE and DELIVER stay with you.
+
+1. After INTAKE, read `workflows/code-challenge.py` from the package root, two directories above this skill's base directory.
+2. Call `workflow_run(source=<its text>, name="code-challenge", title=<run_id>, budget_total=<tokens>, args={...})`. The args are listed at the top of the script: `pkg_root`, `repo_dir`, `run_dir`, `run_id`, `target`, `depth`, `lenses`, `frozen`, `design_sources`, `allow_code` and `models` (`strong`, `cheap`, and `review` from another model family). Set `allow_code` only as the GATES allow.
+3. The run writes `scan.json`, `findings.json`, `lenses/<lens>.json`, `research.json`, `verdicts.json` and `decisions.jsonl` lines in the run directory, and returns `failed_lenses` and `gaps`. Add the gaps to the report, then go on at DECIDE.
+4. Each lens is its own step. To redo one lens, start a new run with the same `run_dir` and `only_lenses: [<lens>]`, or call `workflow_rerun_subtree` from that lens's `lens:<lens>` step, which also reruns every step after it.
+
+Without `workflow_run`, follow the steps below.
+
 ## Workflow
 
 1. INTAKE: LOAD [references/intake-questions.md](references/intake-questions.md) and ask its batch (interactive), or infer the answers and ask only for a missing target or depth (autonomous). Create the run directory and `run_id`. -> `intake.json` written; the pluggability answer and its signal logged to `decisions.jsonl`.
