@@ -23,12 +23,15 @@ META = {
 # TIME, because the surfaces share one checkout and ui-implementer accepts one unit per brief.
 #
 # Invariants (each has tests in pi-src/design-review-workflow.test.ts):
-# - A dedup key never collapses distinct defects: findings merge only when both name the same location and
-#   the same defect; a finding missing either is kept on its own.
-# - A writer only gets a batch it may accept: one UI unit per call, calls run sequentially, and an ESCALATE,
-#   a failure or no changes is kept as that unit's status and reason, never read as a fix.
-# - A stage is complete only when every step in it returned: a missing judge, unmeasured evidence or an
-#   unapplied fix is a named gap, and a recheck with any gap is incomplete, not rechecked.
+# - I1: the script uses only names Crew's sandbox provides (safe builtins, ctx, module-level helpers): no next,
+#   no imports. The tests run it with only those builtins and scan every shipped copy.
+# - I2: dedup never merges defects that differ in location or in kind, at any stage: two findings merge only
+#   when every location field and every defect field they carry match; a finding missing either is kept on its
+#   own. A writer batch groups one UI unit but lists each defect under its own id and tracks each one.
+# - I3: a stage outcome is applied only when every item in it is fully applied: a writer batch is applied only on
+#   verdict COMPLETE with every id it was sent listed as fixed. PARTIAL, BLOCKED, ESCALATE, no verdict, a failure
+#   or no changes is kept as that unit's status with a reason naming the open ids, and is a gap on its surfaces.
+#   A recheck with any gap is incomplete, not rechecked.
 
 EVIDENCE = {
     "type": "object",
@@ -58,9 +61,10 @@ CHANGED = {
         "changed_files": {"type": "array", "items": {"type": "string"}},
         "fixed": {"type": "array", "items": {"type": "string"}},
         "verdict": {"type": "string"},
+        "reason": {"type": "string"},
         "escalation": {"type": "string"},
     },
-    "required": ["changed_files"],
+    "required": ["verdict", "changed_files", "fixed"],
 }
 
 UNVERIFIED = {"verdict": "unverified", "findings": []}
@@ -83,17 +87,28 @@ def _norm(v):
 
 
 def _first(f, keys):
-    return next((_norm(f[k]) for k in keys if f.get(k)), "")
+    for k in keys:
+        if f.get(k):
+            return _norm(f[k])
+    return ""
+
+
+def _fields(f, keys):
+    return tuple((k, _norm(f[k])) for k in keys if f.get(k))
 
 
 def _finding_key(f):
-    """(location, defect), or None when either is missing: an ambiguous finding is never merged."""
-    where, what = _first(f, _WHERE), _first(f, _WHAT)
+    """Every location and defect field the finding carries, or None when either side is empty.
+
+    Two findings share a key only when they match on all of them, so a different selector or a different
+    title under one component and rule stays a separate defect. An ambiguous finding is never merged.
+    """
+    where, what = _fields(f, _WHERE), _fields(f, _WHAT)
     return (where, what) if where and what else None
 
 
 def dedupe_majors(reviewed):
-    """MAJOR findings across surfaces, one entry per defect, each naming every URL it was seen on."""
+    """MAJOR findings across surfaces, one entry per defect with its own id D<n>, each naming every URL it was seen on."""
     fixes, index = [], {}
     for s in reviewed:
         for f in ((s.get("merged") or {}).get("findings") or []):
@@ -107,7 +122,7 @@ def dedupe_majors(reviewed):
                 continue
             if key is not None:
                 index[key] = len(fixes)
-            fixes.append({"finding": f, "urls": [s.get("url")]})
+            fixes.append({"id": f"D{len(fixes) + 1}", "finding": f, "urls": [s.get("url")]})
     return fixes
 
 
@@ -119,7 +134,7 @@ def unit_batches(fixes):
         if unit not in index:
             index[unit] = len(batches)
             batches.append({"unit": unit, "fixes": [], "urls": [], "status": "pending",
-                            "changed_files": [], "fixed": []})
+                            "changed_files": [], "fixed": [], "open": []})
         b = batches[index[unit]]
         b["fixes"].append(fx)
         b["urls"].extend(u for u in fx["urls"] if u not in b["urls"])
@@ -127,15 +142,51 @@ def unit_batches(fixes):
 
 
 def fix_status(batches):
+    """applied only when every batch is applied; any applied or partial work otherwise makes the run partial."""
     statuses = {b["status"] for b in batches}
     if statuses == {"applied"}:
         return "applied"
-    if "applied" in statuses:
+    if statuses & {"applied", "partial"}:
         return "partial"
-    for s in ("failed", "escalated"):
+    for s in ("failed", "escalated", "blocked", "unknown"):
         if s in statuses:
             return s
     return "no_changes"
+
+
+def judge_batch(b, r):
+    """Set b's status from the writer reply r. applied only on COMPLETE with every sent id fixed (I3)."""
+    unit = b["unit"]
+    sent = [fx["id"] for fx in b["fixes"]]
+    b["verdict"] = str(r.get("verdict") or "").strip().upper()
+    b["changed_files"] = [str(f) for f in (r.get("changed_files") or [])]
+    claimed = [str(i).strip() for i in (r.get("fixed") or [])]
+    b["fixed"] = [i for i in sent if i in claimed]
+    b["open"] = [i for i in sent if i not in b["fixed"]]
+    why = r.get("escalation") or r.get("reason") or ""
+    kind = b["verdict"].split()[0] if b["verdict"] else ""
+    if kind == "ESCALATE":
+        b["status"] = "escalated"
+        b["reason"] = f"writer escalated {unit}: {why or b['verdict']}"
+    elif kind == "BLOCKED":
+        b["status"] = "blocked"
+        b["reason"] = f"writer blocked on {unit}: {why or 'no reason given'}"
+    elif kind not in ("COMPLETE", "PARTIAL"):
+        b["status"] = "unknown"
+        b["reason"] = f"writer for {unit} gave no COMPLETE or PARTIAL verdict ({b['verdict'] or 'none'}): not read as a fix"
+    elif not b["changed_files"]:
+        b["status"] = "no_changes"
+        b["reason"] = f"writer made no changes for {unit}: its MAJOR findings stay unfixed"
+    elif kind == "COMPLETE" and not b["open"]:
+        b["status"] = "applied"
+        return
+    else:
+        b["status"] = "partial"
+        b["reason"] = f"writer {kind} on {unit}" + (f": {why}" if why else "")
+    if b["open"]:
+        b["reason"] += f"; still open: {b['open']}"
+    if b["status"] != "partial" and b["changed_files"]:
+        b["reason"] += f"; it still changed {b['changed_files']}"
 
 
 def _args(ctx):
@@ -235,7 +286,7 @@ async def workflow(ctx):
     dropped = [s.get("url") for s, r in zip(surfaces, out) if not r]
 
     # One writer per UI unit, one at a time: every surface shares repo_dir, and ui-implementer takes one unit.
-    result_fix = {"status": "off", "changed_files": [], "fixed": [], "fixes": [], "batches": []}
+    result_fix = {"status": "off", "changed_files": [], "fixed": [], "fixes": [], "batches": [], "gaps": []}
     if fix:
         fixes = dedupe_majors(reviewed)
         batches = unit_batches(fixes)
@@ -248,6 +299,7 @@ async def workflow(ctx):
             broken = None
             for b in batches:
                 unit = b["unit"]
+                b["open"] = [fx["id"] for fx in b["fixes"]]
                 if broken:
                     b["status"] = "not_run"
                     b["reason"] = f"writer for {unit} not run: the writer for {broken} failed, checkout may be partly changed"
@@ -255,10 +307,12 @@ async def workflow(ctx):
                 r = await ctx.agent(
                     _act(root, "ui-implementer")
                     + f"This brief is one UI unit: {unit}. Fix only these MAJOR findings in it, using the project's "
-                    f"tokens {a.get('token_paths')}. Each names the URLs it was seen on; one defect gets one change. "
-                    "Touch nothing else. If the fix needs more than this unit, a new token or a design direction, "
-                    "return verdict ESCALATE with the reason in escalation. Return the files you changed and the "
-                    f"findings you fixed. Findings: {b['fixes']}",
+                    f"tokens {a.get('token_paths')}. Each has an id and names the URLs it was seen on; each is its own "
+                    "defect, so do not fold two into one. Touch nothing else. If the fix needs more than this unit, a "
+                    "new token or a design direction, return verdict ESCALATE with the reason in escalation. Return "
+                    "verdict COMPLETE only when every finding below is fixed; PARTIAL when some stay open, BLOCKED when "
+                    "you could not work, each with the reason in reason. Return the files you changed, and in fixed "
+                    f"the ids of the findings you fully fixed. Findings: {b['fixes']}",
                     label=f"tweak:{unit}",
                     phase="Tweak",
                     model=models["strong"],
@@ -270,29 +324,19 @@ async def workflow(ctx):
                     b["reason"] = f"implementer failed for {unit}: no result, files may be partly changed"
                     broken = unit
                     continue
-                b["changed_files"] = list(r.get("changed_files") or [])
-                b["fixed"] = list(r.get("fixed") or [])
-                if str(r.get("verdict") or "").strip().upper().startswith("ESCALATE"):
-                    b["status"] = "escalated"
-                    b["reason"] = f"writer escalated {unit}: {r.get('escalation') or r.get('verdict')}"
-                    if b["changed_files"]:
-                        b["reason"] += f"; it still changed {b['changed_files']}"
-                elif b["changed_files"]:
-                    b["status"] = "applied"
-                else:
-                    b["status"] = "no_changes"
-                    b["reason"] = f"writer made no changes for {unit}: its MAJOR findings stay unfixed"
+                judge_batch(b, r)
             for b in batches:
                 result_fix["changed_files"].extend(f for f in b["changed_files"] if f not in result_fix["changed_files"])
-                if b["status"] == "applied":
-                    result_fix["fixed"].extend(b["fixed"])
+                result_fix["fixed"].extend(b["fixed"])
+                if b.get("reason"):
+                    result_fix["gaps"].append(b["reason"])
             result_fix["status"] = fix_status(batches)
 
     def applied_changes(url):
-        """Files changed by applied batches that cover url; empty means nothing was fixed there."""
+        """Files any writer changed for url, whatever its verdict; empty means nothing to recheck there."""
         files = []
         for b in result_fix["batches"]:
-            if b["status"] == "applied" and url in b["urls"]:
+            if url in b["urls"]:
                 files.extend(f for f in b["changed_files"] if f not in files)
         return files
 

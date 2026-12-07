@@ -6,8 +6,19 @@ import { join } from "node:path"
 // parallel and pipeline turn a raising thunk or stage into None, agent returns the scripted reply for its label.
 const WORKFLOW = join(import.meta.dir, "..", "common", "workflows", "design-review.pi.py")
 
+// Kiro Crew's workflow sandbox exposes only these builtins (kiro_crew/workflows/validate.py,
+// SAFE_BUILTINS and SAFE_EXCEPTIONS, 0.14.2.6). The harness runs the workflow with only these, as Crew does.
+const SANDBOX_BUILTINS =
+  "abs all any bool dict enumerate filter float frozenset int isinstance issubclass len list " +
+  "map max min range repr reversed round set sorted str sum tuple zip " +
+  "Exception BaseException ValueError TypeError KeyError IndexError RuntimeError StopIteration " +
+  "StopAsyncIteration ArithmeticError ZeroDivisionError AttributeError LookupError " +
+  "AssertionError NotImplementedError OverflowError RecursionError TimeoutError"
+const SHIPPED = [WORKFLOW, join(import.meta.dir, "..", "pi", "workflows", "design-review.py")]
+
 const HARNESS = `
-import asyncio, json, sys
+import asyncio, builtins, json, sys
+SANDBOX = set(${JSON.stringify(SANDBOX_BUILTINS)}.split()) | {"__build_class__"}
 scenario = json.load(sys.stdin)
 calls = []
 
@@ -48,7 +59,7 @@ class Ctx:
     def log(self, message):
         pass
 
-ns = {}
+ns = {"__builtins__": {n: getattr(builtins, n) for n in SANDBOX}}
 exec(open(sys.argv[1]).read(), ns)
 try:
     result = asyncio.run(ns["workflow"](Ctx()))
@@ -85,6 +96,8 @@ const BASE = {
 }
 const EVIDENCE = { reachable: true, browser: true, gaps: [], computed: [{ contrast: 3.1 }] }
 const CLEAN = { verdict: "pass", findings: [] }
+// A writer that fully fixed the given finding ids (dedupe_majors numbers them D1, D2, ... in order).
+const DONE = (changed_files: string[], fixed: string[]) => ({ verdict: "COMPLETE", changed_files, fixed })
 // The same defect seen on two routes: widths and measured values differ, the component and rule do not.
 const SHARED = (width: number) => ({
   verdict: "fail",
@@ -118,7 +131,7 @@ test("overlapping routes share one writer and one deduplicated fix", () => {
   const r = run({ fix: true }, [
     ["evidence:recheck", { ...EVIDENCE, computed: [{ contrast: 4.8 }] }],
     ...REVIEW,
-    ["tweak", { changed_files: ["button.css"], fixed: ["PrimaryButton contrast"] }],
+    ["tweak", DONE(["button.css"], ["D1"])],
   ])
   const writers = r.calls.filter((c) => c.phase === "Tweak")
   expect(writers).toHaveLength(1)
@@ -135,7 +148,7 @@ test("recheck judges fresh evidence, not the pre-fix measurement", () => {
   const r = run({ fix: true }, [
     ["evidence:recheck", { ...EVIDENCE, computed: [{ contrast: 4.8 }] }],
     ...REVIEW,
-    ["tweak", { changed_files: ["button.css"] }],
+    ["tweak", DONE(["button.css"], ["D1"])],
   ])
   const fresh = r.calls.filter((c) => c.label.startsWith("evidence:recheck"))
   expect(fresh).toHaveLength(2)
@@ -161,7 +174,7 @@ test("a failed reconcile is an explicit gap and is not fixed", () => {
   const r = run({ fix: true }, [
     ["reconcile:http://x/b", null],
     ...REVIEW.filter(([k]) => k !== "reconcile:http://x/b"),
-    ["tweak", { changed_files: ["button.css"] }],
+    ["tweak", DONE(["button.css"], ["D1"])],
   ])
   const b = r.result?.surfaces.find((s) => s.url === "http://x/b")
   if (!b) throw new Error("surface b missing")
@@ -219,8 +232,8 @@ const UNRELATED: [string, unknown][] = [
 ]
 test("unrelated components get one sequential writer each", () => {
   const r = run({ fix: true }, [
-    ["tweak:primarybutton", { changed_files: ["button.css"] }],
-    ["tweak:searchbox", { changed_files: ["search.css"] }],
+    ["tweak:primarybutton", DONE(["button.css"], ["D1"])],
+    ["tweak:searchbox", DONE(["search.css"], ["D2"])],
     ...UNRELATED,
   ])
   const writers = r.calls.filter((c) => c.phase === "Tweak")
@@ -236,7 +249,7 @@ test("unrelated components get one sequential writer each", () => {
 test("an escalation keeps its reason and is not no changes", () => {
   const reason = "needs a new focus token"
   const r = run({ fix: true }, [
-    ["tweak:primarybutton", { changed_files: ["button.css"] }],
+    ["tweak:primarybutton", DONE(["button.css"], ["D1"])],
     ["tweak:searchbox", { changed_files: [], verdict: "ESCALATE", escalation: reason }],
     ...UNRELATED,
   ])
@@ -252,7 +265,7 @@ test("an escalation keeps its reason and is not no changes", () => {
 })
 
 test("a failed writer stops later writers on the shared checkout", () => {
-  const r = run({ fix: true }, [["tweak:searchbox", { changed_files: ["search.css"] }], ...UNRELATED])
+  const r = run({ fix: true }, [["tweak:searchbox", DONE(["search.css"], ["D2"])], ...UNRELATED])
   expect(r.calls.filter((c) => c.phase === "Tweak")).toHaveLength(1)
   expect(r.result?.fix.batches.map((b) => b.status)).toEqual(["failed", "not_run"])
   expect(r.result?.fix.status).toBe("failed")
@@ -267,7 +280,7 @@ for (const failed of [["critic"], ["a11y"], ["critic", "a11y"]]) {
       ...failed.map((j): [string, unknown] => [`${j}:recheck`, null]),
       ["evidence:recheck", { ...EVIDENCE, computed: [{ contrast: 4.8 }] }],
       ...REVIEW,
-      ["tweak", { changed_files: ["button.css"] }],
+      ["tweak", DONE(["button.css"], ["D1"])],
     ])
     for (const s of r.result?.surfaces ?? []) {
       expect(s.recheck.status).toBe("incomplete")
@@ -289,10 +302,121 @@ test("recheck evidence without a browser is incomplete, not rechecked", () => {
   const r = run({ fix: true }, [
     ["evidence:recheck", { ...EVIDENCE, browser: false, gaps: ["no browser tool"] }],
     ...REVIEW,
-    ["tweak", { changed_files: ["button.css"] }],
+    ["tweak", DONE(["button.css"], ["D1"])],
   ])
   for (const s of r.result?.surfaces ?? []) {
     expect(s.recheck.status).toBe("incomplete")
     expect(s.recheck.gaps?.join(" ")).toContain("no browser tool")
   }
+})
+
+// Invariant I1: the workflow uses only names Crew's sandbox provides (every test above runs under them too).
+test("shipped copies use only sandbox builtins", () => {
+  const scan = `
+import ast, builtins, json, symtable, sys
+allowed = set(sys.argv[1].split())
+out = {}
+for path in sys.argv[2:]:
+    src = open(path).read()
+    tree = ast.parse(src)
+    defined = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    defined |= {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    used = set()
+    def walk(t):
+        for sym in t.get_symbols():
+            if sym.is_global() or (t.get_type() == "module" and sym.is_referenced()):
+                used.add(sym.get_name())
+        for c in t.get_children():
+            walk(c)
+    walk(symtable.symtable(src, path, "exec"))
+    out[path] = sorted(n for n in used - defined - allowed if hasattr(builtins, n))
+print(json.dumps(out))
+`
+  const p = spawnSync("python3", ["-c", scan, SANDBOX_BUILTINS, ...SHIPPED], { encoding: "utf8" })
+  if (p.status !== 0) throw new Error(p.stderr)
+  const out = JSON.parse(p.stdout) as Record<string, string[]>
+  expect(Object.keys(out)).toHaveLength(2)
+  for (const path of SHIPPED) expect(out[path]).toEqual([])
+})
+
+// Invariant I2: dedup never merges defects that differ in location or in kind, at any stage.
+test("two defects on one component under one rule stay two fixes for the writer", () => {
+  const r = run({ fix: true }, [
+    ["evidence:", EVIDENCE],
+    ["critic:", CLEAN],
+    ["a11y:", CLEAN],
+    [
+      "reconcile:http://x/a",
+      two([
+        { rank: "MAJOR", root_cause: "SearchBox", rule: "4.1.2", selector: "button.clear", title: "clear button has no name" },
+        { rank: "MAJOR", root_cause: "SearchBox", rule: "4.1.2", selector: "input", title: "input reports the wrong role" },
+        { rank: "MAJOR", root_cause: "PrimaryButton", rule: "1.4.3 contrast", width: 1440, measured: 3.1 },
+      ]),
+    ],
+    ["reconcile:http://x/b", SHARED(375)],
+    ["tweak:searchbox", DONE(["search.tsx"], ["D1", "D2"])],
+    ["tweak:primarybutton", DONE(["button.css"], ["D3"])],
+  ])
+  const fixes = r.result?.fix.fixes ?? []
+  expect(fixes).toHaveLength(3)
+  expect(fixes[2]?.urls).toEqual(["http://x/a", "http://x/b"])
+  const search = r.calls.find((c) => c.label === "tweak:searchbox")
+  expect(search?.prompt).toContain("button.clear")
+  expect(search?.prompt).toContain("input reports the wrong role")
+  expect(search?.prompt).not.toContain("PrimaryButton")
+  expect(r.result?.fix.status).toBe("applied")
+})
+
+// Invariant I3: a stage outcome is applied only when every item in it is fully applied.
+const NAV: [string, unknown][] = [
+  ["evidence:", EVIDENCE],
+  ["critic:", CLEAN],
+  ["a11y:", CLEAN],
+  [
+    "reconcile:",
+    two([
+      { rank: "MAJOR", root_cause: "Nav", rule: "2.4.7 focus" },
+      { rank: "MAJOR", root_cause: "Nav", rule: "1.4.3 contrast" },
+    ]),
+  ],
+]
+const ONE = { surfaces: [{ url: "http://x/a" }], fix: true }
+test("a PARTIAL writer is partial with a gap naming the open finding", () => {
+  const r = run(ONE, [
+    ["tweak:nav", { verdict: "PARTIAL", changed_files: ["nav.css"], fixed: ["D1"], reason: "contrast needs a token" }],
+    ...NAV,
+  ])
+  const nav = r.result?.fix.batches[0]
+  expect(nav?.status).toBe("partial")
+  expect(nav?.reason).toContain("D2")
+  expect(nav?.reason).toContain("contrast needs a token")
+  expect(r.result?.fix.status).toBe("partial")
+  const a = r.result?.surfaces[0]
+  expect(a?.gaps.join(" ")).toContain("D2")
+  // The changed file is still rechecked, apart from the open work.
+  expect(a?.recheck.status).toBe("rechecked")
+})
+
+test("COMPLETE that leaves a finding unlisted is partial, not applied", () => {
+  const r = run(ONE, [["tweak:nav", DONE(["nav.css"], ["D1", "D9"])], ...NAV])
+  expect(r.result?.fix.batches[0]?.status).toBe("partial")
+  expect(r.result?.fix.status).toBe("partial")
+  expect(r.result?.surfaces[0]?.gaps.join(" ")).toContain("D2")
+})
+
+test("a BLOCKED writer is blocked with its reason, not no changes", () => {
+  const r = run(ONE, [["tweak:nav", { verdict: "BLOCKED", changed_files: [], reason: "dev server down" }], ...NAV])
+  const nav = r.result?.fix.batches[0]
+  expect(nav?.status).toBe("blocked")
+  expect(nav?.reason).toContain("dev server down")
+  expect(r.result?.fix.status).toBe("blocked")
+  expect(r.result?.surfaces[0]?.gaps.join(" ")).toContain("dev server down")
+  expect(r.result?.surfaces[0]?.recheck.status).toBe("skipped")
+})
+
+test("a writer reply with no verdict is not applied", () => {
+  const r = run(ONE, [["tweak:nav", { changed_files: ["nav.css"], fixed: ["D1", "D2"] }], ...NAV])
+  expect(r.result?.fix.batches[0]?.status).not.toBe("applied")
+  expect(r.result?.fix.status).not.toBe("applied")
+  expect(r.result?.surfaces[0]?.gaps.join(" ")).toContain("verdict")
 })
