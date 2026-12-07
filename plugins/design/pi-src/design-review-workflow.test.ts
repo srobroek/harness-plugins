@@ -96,6 +96,13 @@ const BASE = {
 }
 const EVIDENCE = { reachable: true, browser: true, gaps: [], computed: [{ contrast: 3.1 }] }
 const CLEAN = { verdict: "pass", findings: [] }
+// A recheck judge that measured each id gone at one named element: the only reply that proves a fix (I4).
+const SAVE_BUTTON = 'button "Save"'
+const PASS = (ids: string[], element = SAVE_BUTTON) => ({
+  verdict: "pass",
+  findings: [],
+  checks: ids.map((id) => ({ id, result: "PASS", element, measured: "4.8:1" })),
+})
 // A writer that fully fixed the given finding ids (dedupe_majors numbers them D1, D2, ... in order).
 const DONE = (changed_files: string[], fixed: string[]) => ({ verdict: "COMPLETE", changed_files, fixed })
 // The same defect seen on two routes: widths and measured values differ, the component and rule do not.
@@ -129,6 +136,7 @@ test("fix omitted or false starts no writer", () => {
 
 test("overlapping routes share one writer and one deduplicated fix", () => {
   const r = run({ fix: true }, [
+    ["a11y:recheck", PASS(["D1"])],
     ["evidence:recheck", { ...EVIDENCE, computed: [{ contrast: 4.8 }] }],
     ...REVIEW,
     ["tweak", DONE(["button.css"], ["D1"])],
@@ -234,6 +242,7 @@ test("unrelated components get one sequential writer each", () => {
   const r = run({ fix: true }, [
     ["tweak:PrimaryButton", DONE(["button.css"], ["D1"])],
     ["tweak:SearchBox", DONE(["search.css"], ["D2"])],
+    ["a11y:recheck", PASS(["D1", "D2"])],
     ...UNRELATED,
   ])
   const writers = r.calls.filter((c) => c.phase === "Tweak")
@@ -342,6 +351,7 @@ print(json.dumps(out))
 // Invariant I2: dedup never merges defects that differ in location or in kind, at any stage.
 test("two defects on one component under one rule stay two fixes for the writer", () => {
   const r = run({ fix: true }, [
+    ["a11y:recheck", PASS(["D1", "D2", "D3"])],
     ["evidence:", EVIDENCE],
     ["critic:", CLEAN],
     ["a11y:", CLEAN],
@@ -431,6 +441,7 @@ const LONE = (findings: unknown[]): [string, unknown][] => [
 ]
 test("selectors that differ only in case stay two defects and two open ids", () => {
   const r = run(ONE, [
+    ["a11y:recheck", PASS(["D1"])],
     ["tweak", DONE(["nav.css"], ["D1"])],
     ...LONE([
       { rank: "MAJOR", root_cause: "Nav", selector: "#nav", rule: "1.4.3 contrast" },
@@ -521,10 +532,11 @@ test("a fresh finding with no location keeps the defect open", () => {
   expect(r.result?.fix.fixed).toEqual([])
 })
 
-test("a fresh finding on another element or another id does not hold the fix", () => {
-  const other = { rank: "MAJOR", selector: "#cancel", rule: "1.4.3", title: "cancel contrast" }
+test("a fresh finding at another element does not hold the fix", () => {
+  const other = { rank: "MAJOR", selector: "#cancel", element: 'button "Cancel"', rule: "1.4.3", title: "cancel contrast" }
   const r = run(ONE, [
-    ...recheckSays([other, { id: "D2", rank: "MAJOR", title: "still unnamed" }]),
+    ["critic:recheck", PASS(["D1"])],
+    ...recheckSays([other, { id: "D2", rank: "MAJOR", element: 'button "Cancel"', title: "still unnamed" }]),
     ["tweak", DONE(["style.css"], ["D1", "D2"])],
     ...LONE([RECONCILED_SAVE, { rank: "MAJOR", selector: "#save", rule: "4.1.2", title: "save has no name" }]),
   ])
@@ -612,4 +624,120 @@ print(json.dumps(bad[:5]))
   const p = spawnSync("python3", ["-c", prop, WORKFLOW], { encoding: "utf8" })
   if (p.status !== 0) throw new Error(p.stderr)
   expect(JSON.parse(p.stdout)).toEqual([])
+})
+
+// Round 7 (X106): a recheck proves a fix only by an explicit, measured PASS for that id at a named element.
+// A missing match, UNVERIFIED, a FAIL, or any open finding at the same element keeps it open with a gap.
+// The first two are X106's cases; both marked D1 fixed on 9126025d.
+const SAVE_FIX: [string, unknown][] = [["tweak", DONE(["style.css"], ["D1"])], ...LONE([RECONCILED_SAVE])]
+const stillOpen = (r: Run, needle: string) => {
+  expect(r.result?.fix.fixed).toEqual([])
+  expect(r.result?.fix.batches[0]?.open).toEqual(["D1"])
+  expect(r.result?.fix.status).toBe("unverified")
+  expect(r.result?.surfaces[0]?.gaps.join(" ")).toContain(needle)
+}
+
+test("X106-1: the same button under another selector keeps D1 open", () => {
+  const alt = { ...SAVE, selector: '[data-testid="submit"]' }
+  stillOpen(run(ONE, [...recheckSays([alt]), ...SAVE_FIX]), "no recheck judge measured a PASS")
+  // Even beside a PASS, an open finding at the same element (by identity, not selector) holds it.
+  stillOpen(run(ONE, [["critic:recheck", PASS(["D1"])], ...recheckSays([{ ...alt, element: 'Button  "save"' }]), ...SAVE_FIX]),
+    "still open at its element")
+})
+
+test("X106-2: an unverified recheck judge keeps D1 open and names the judge", () => {
+  stillOpen(run(ONE, [["a11y:recheck", { verdict: "unverified", findings: [] }], ...SAVE_FIX]), "a11y judge is unverified")
+  stillOpen(run(ONE, [["critic:recheck", PASS(["D1"])], ["a11y:recheck", { verdict: "UNVERIFIED", findings: [] }], ...SAVE_FIX]),
+    "a11y judge is unverified")
+})
+
+test("a PASS without a measurement, or beside a FAIL or UNVERIFIED check, is not proof", () => {
+  const check = (c: Record<string, unknown>) => ({ verdict: "pass", findings: [], checks: [{ id: "D1", ...c }] })
+  stillOpen(run(ONE, [["a11y:recheck", check({ result: "PASS", element: SAVE_BUTTON })], ...SAVE_FIX]), "names no measured value")
+  stillOpen(run(ONE, [["a11y:recheck", check({ result: "PASS", measured: "4.8:1" })], ...SAVE_FIX]), "names no measured value")
+  for (const result of ["FAIL", "UNVERIFIED", "error", ""]) {
+    stillOpen(run(ONE, [["critic:recheck", PASS(["D1"])], ["a11y:recheck", check({ result, element: SAVE_BUTTON, measured: "x" })], ...SAVE_FIX]),
+      "judge says")
+  }
+})
+
+test("a measured PASS at a named element with nothing open there fixes D1", () => {
+  const r = run(ONE, [["a11y:recheck", PASS(["D1"])], ...SAVE_FIX])
+  expect(r.result?.fix.fixed).toEqual(["D1"])
+  expect(r.result?.fix.status).toBe("applied")
+})
+
+// Property: over random recheck replies, recheck_outcome passes an id only on the positive proof I4 names,
+// and confirm_fixes reaches fixed only through it. The oracle below is written apart from the workflow.
+test("random recheck replies reach fixed only on explicit verified proof", () => {
+  const prop = `
+import json, random, sys
+ns = {}
+exec(open(sys.argv[1]).read(), ns)
+EL = ['button "Save"', 'BUTTON  "save"', 'button "Cancel"', "", None]
+def norm(v):
+    return " ".join(str(v).lower().split()) if v else ""
+def oracle(fid, again):
+    if again.get("status") != "rechecked":
+        return False
+    passes, finds = set(), []
+    for side in ("visual", "a11y"):
+        v = again.get(side)
+        if not isinstance(v, dict) or norm(v.get("verdict")).startswith("unverified"):
+            return False
+        for c in v.get("checks") or []:
+            if str(c.get("id") or "").strip() != fid:
+                continue
+            if str(c.get("result") or "").strip().upper() != "PASS" or not c.get("measured") or not norm(c.get("element")):
+                return False
+            passes.add(norm(c.get("element")))
+        finds += v.get("findings") or []
+    if len(passes) != 1:
+        return False
+    return not any(str(f.get("id") or "").strip() == fid or not norm(f.get("element")) or norm(f.get("element")) in passes
+                   for f in finds)
+bad, passed = [], 0
+for seed in range(3000):
+    rnd = random.Random(seed)
+    def side():
+        if rnd.random() < 0.05:
+            return None
+        v = {"verdict": rnd.choice(["pass", "fail", "unverified", "Unverified ", "", "PASS"]), "findings": []}
+        for _ in range(rnd.randint(0, 3)):
+            c = {"id": rnd.choice(["D1", "D1", " D1", "D2", None])}
+            for k, pool in (("result", ["PASS", "pass", "FAIL", "UNVERIFIED", "", None]), ("element", EL), ("measured", ["4.8:1", "", None])):
+                x = rnd.choice(pool)
+                if x is not None:
+                    c[k] = x
+            v.setdefault("checks", []).append(c)
+        for _ in range(rnd.choice([0, 0, 1, 2])):
+            f = {"rank": "MAJOR", "selector": rnd.choice(["#save", '[data-testid="submit"]', "#cancel"])}
+            for k, pool in (("id", ["D1", "D2", None]), ("element", EL)):
+                x = rnd.choice(pool)
+                if x is not None:
+                    f[k] = x
+            v["findings"].append(f)
+        return v
+    again = {"status": rnd.choice(["rechecked", "rechecked", "rechecked", "incomplete", "failed", "skipped"]),
+             "visual": side(), "a11y": side()}
+    ok, why = ns["recheck_outcome"]("D1", again)
+    if ok != oracle("D1", again):
+        bad.append(["outcome differs from oracle", seed, ok, again])
+    if not ok and not why:
+        bad.append(["open with no reason", seed])
+    b = {"unit": "u", "status": "applied", "claimed": ["D1"], "fixed": [], "open": [],
+         "fixes": [{"id": "D1", "finding": {"selector": "#save"}, "urls": ["u"]}]}
+    ns["confirm_fixes"]([b], {"u": again})
+    if (b["fixed"] == ["D1"]) != ok:
+        bad.append(["confirm_fixes disagrees with recheck_outcome", seed, b["fixed"], ok])
+    if not ok and ("D1" not in b.get("reason", "") or b["status"] == "applied"):
+        bad.append(["open without a gap", seed, b])
+    passed += ok
+print(json.dumps({"bad": bad[:5], "passed": passed}))
+`
+  const p = spawnSync("python3", ["-c", prop, WORKFLOW], { encoding: "utf8" })
+  if (p.status !== 0) throw new Error(p.stderr)
+  const out = JSON.parse(p.stdout) as { bad: unknown[]; passed: number }
+  expect(out.bad).toEqual([])
+  expect(out.passed).toBeGreaterThan(0)
 })

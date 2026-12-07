@@ -33,10 +33,12 @@ META = {
 #   verdict COMPLETE with every id it was sent listed as fixed. PARTIAL, BLOCKED, ESCALATE, no verdict, a failure
 #   or no changes is kept as that unit's status with a reason naming the open ids, and is a gap on its surfaces.
 #   is_fixed is the one place an id becomes fixed: the writer listed it, changed files that include the defect's
-#   own file when it names one, and every surface it was seen on rechecked with no gap and no fresh finding
-#   still_reported against it; otherwise it stays open. A recheck with any gap is incomplete, not rechecked.
-# - I4: the recheck never clears a defect by a key mismatch. Exact keys are for dedup only; a fresh finding
-#   counts against a defect unless it names a different place or another defect's id (see still_reported).
+#   own file when it names one, and recheck_outcome passed it on every surface it was seen on; otherwise it stays
+#   open. A recheck with any gap is incomplete, not rechecked.
+# - I4: fixed needs positive proof, never the lack of a match. recheck_outcome passes an id only on an explicit,
+#   measured PASS for that id at a named element, from a recheck where no judge is unverified, no judge reports the
+#   id as anything but PASS, and no fresh finding is open at that element (matched by element identity, never by
+#   selector text) or names no element. Anything else keeps the id open with a reason that becomes a gap.
 
 EVIDENCE = {
     "type": "object",
@@ -56,6 +58,7 @@ VERDICT = {
     "properties": {
         "verdict": {"type": "string"},
         "findings": {"type": "array", "items": {"type": "object"}},
+        "checks": {"type": "array", "items": {"type": "object"}},
     },
     "required": ["verdict", "findings"],
 }
@@ -218,53 +221,68 @@ def judge_batch(b, r):
         b["reason"] += f"; it still changed {b['changed_files']}"
 
 
-def _places(f):
-    return {_exact(f[k]) for k in _WHERE if f.get(k)}
+def _element(v):
+    """An element's identity as the judge names it (role and accessible name), case- and space-folded."""
+    return _norm(v) if v else ""
 
 
-def still_reported(fx, f, ids):
-    """I4: fresh finding f counts against defect fx unless it is provably about something else.
+def recheck_outcome(fid, again):
+    """I4, pure: (True, "") only on positive proof that defect fid is gone from this surface, else (False, reason).
 
-    It names fx's id: it counts. It names another id sent for recheck: it is that defect. Both name places and no
-    place of one contains a place of the other: a different element. Anything else, a missing field included,
-    counts, so a fresh judge that reports the defect in other words keeps it open.
-    shortcut: two defects on one element stay open together until the judge tags each by id.
+    Proof is a check {id: fid, result: PASS, element, measured} from a fresh judge, on a recheck with no gap, where
+    no judge's verdict is unverified, no judge checks fid as anything but PASS, and no fresh finding is tagged fid,
+    sits at the PASS element, or names no element. A different selector is not a different element.
     """
-    tag = str(f.get("id") or "").strip()
-    if tag == fx["id"]:
-        return True
-    if tag in ids:
-        return False
-    mine, theirs = _places(fx["finding"]), _places(f)
-    if mine and theirs and not any(a in b or b in a for a in mine for b in theirs):
-        return False
-    return True
+    if not isinstance(again, dict) or again.get("status") != "rechecked":
+        status = again.get("status") if isinstance(again, dict) else "missing"
+        return False, f"{fid}: recheck {status or 'missing'}, not rechecked"
+    passes, findings = set(), []
+    for side in ("visual", "a11y"):
+        v = again.get(side)
+        if not isinstance(v, dict):
+            return False, f"{fid}: recheck {side} judge gave no reply"
+        if _norm(v.get("verdict") or "").startswith("unverified"):
+            return False, f"{fid}: recheck {side} judge is unverified"
+        for c in v.get("checks") or []:
+            if not isinstance(c, dict) or str(c.get("id") or "").strip() != fid:
+                continue
+            result = str(c.get("result") or "").strip().upper()
+            if result != "PASS":
+                return False, f"{fid}: recheck {side} judge says {result or 'no result'}"
+            if not c.get("measured") or not _element(c.get("element")):
+                return False, f"{fid}: recheck {side} judge PASS names no measured value or element"
+            passes.add(_element(c.get("element")))
+        findings += [f for f in (v.get("findings") or []) if isinstance(f, dict)]
+    if not passes:
+        return False, f"{fid}: no recheck judge measured a PASS for it"
+    if len(passes) > 1:
+        return False, f"{fid}: recheck judges passed it at different elements {sorted(passes)}"
+    for f in findings:
+        where = _element(f.get("element"))
+        if str(f.get("id") or "").strip() == fid or not where or where in passes:
+            return False, f"{fid}: a fresh finding is still open at its element ({f.get('title') or f.get('rule') or where or 'no element'})"
+    return True, ""
 
 
-def _recheck_clean(fx, again, ids):
-    """The surface rechecked with no gap, and neither fresh judge still reports this defect."""
-    if (again or {}).get("status") != "rechecked":
-        return False
-    seen = [f for side in ("visual", "a11y") for f in ((again.get(side) or {}).get("findings") or [])
-            if isinstance(f, dict)]
-    return not any(still_reported(fx, f, ids) for f in seen)
+def is_fixed(fx, b, by_url):
+    """I3/I4, the one predicate for fixed: claimed by the writer and recheck_outcome passed it on every surface it was seen on."""
+    return fx["id"] in b.get("claimed", []) and all(recheck_outcome(fx["id"], by_url.get(url))[0] for url in fx["urls"])
 
 
-def is_fixed(fx, b, by_url, ids):
-    """I3/I4, the one predicate for fixed: claimed by the writer and rechecked clean on every surface it was seen on."""
-    return fx["id"] in b.get("claimed", []) and all(_recheck_clean(fx, by_url.get(url), ids) for url in fx["urls"])
+def _why_open(fx, by_url):
+    return "; ".join(r for r in (recheck_outcome(fx["id"], by_url.get(u))[1] for u in fx["urls"]) if r)
 
 
 def confirm_fixes(batches, by_url):
     """Set every batch's fixed list from is_fixed; an applied batch with any unconfirmed claim becomes unverified."""
-    ids = {fx["id"] for b in batches for fx in b["fixes"]}
     for b in batches:
-        b["fixed"] = [fx["id"] for fx in b["fixes"] if is_fixed(fx, b, by_url, ids)]
+        b["fixed"] = [fx["id"] for fx in b["fixes"] if is_fixed(fx, b, by_url)]
         b["open"] = [fx["id"] for fx in b["fixes"] if fx["id"] not in b["fixed"]]
         unconfirmed = [i for i in b.get("claimed", []) if i not in b["fixed"]]
         if not unconfirmed:
             continue
-        note = f"recheck did not confirm {unconfirmed} on {b['unit']}; still open: {b['open']}"
+        why = "; ".join(_why_open(fx, by_url) for fx in b["fixes"] if fx["id"] in unconfirmed)
+        note = f"recheck did not confirm {unconfirmed} on {b['unit']} ({why}); still open: {b['open']}"
         if b["status"] == "applied":
             b["status"] = "unverified"
             b["reason"] = f"writer COMPLETE on {b['unit']} but {note}"
@@ -325,8 +343,11 @@ async def workflow(ctx):
     def brief(s, changed, ev, prior):
         ask = ""
         if prior:
-            ask = (f" Defects under recheck, each with its id: {prior}. Report every one still present, in any form, "
-                   "as a finding whose id field is that id; leave out only those you measured as gone.")
+            ask = (f" Defects under recheck, each with its id: {prior}. For each one in your domain, add to checks "
+                   "{id, result, element, measured}: result PASS only when you measured it gone, FAIL when it is still "
+                   "there, UNVERIFIED when you could not measure it; element is the element's role and accessible name "
+                   "from the ARIA snapshot; measured is the value you read. Report every one still present as a "
+                   "finding whose id field is that id. Give every finding an element field the same way.")
         return (
             f"Brief: URL {s.get('url')}; changed paths {changed}; widths {widths}; tokens {a.get('token_paths')}; "
             f"detector {a.get('detector_json')}; measured evidence {ev}.{ask} Do not edit files."
