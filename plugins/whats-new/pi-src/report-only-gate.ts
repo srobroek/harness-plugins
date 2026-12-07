@@ -12,12 +12,17 @@ export function isWhatsNewWorkflow(systemPrompt: string, sessionName: string | u
 }
 
 /**
- * True when a tool call loads the whats-new skill: pi loads a skill by reading its SKILL.md.
- * Any path ending `whats-new/SKILL.md` counts, whichever package or harness tree it sits in.
+ * True when a tool call loads the whats-new skill: pi loads a skill by reading its SKILL.md, and Kiro Crew
+ * loads it natively with `skill_search` action `read` on the skill's key. Any path ending
+ * `whats-new/SKILL.md` counts, whichever package or harness tree it sits in; a Crew key counts when it is
+ * `whats-new` or ends in `/whats-new`.
  */
 export function loadsWhatsNewSkill(event: ToolCallLike): boolean {
-  if (event.toolName !== "read") return false
   const input = event.input && typeof event.input === "object" ? event.input as Record<string, unknown> : {}
+  if (/(^|__)skill_search$/.test(event.toolName)) {
+    return input.action === "read" && typeof input.key === "string" && /(^|\/)whats-new$/.test(input.key.trim())
+  }
+  if (event.toolName !== "read") return false
   const target = [input.path, input.file_path].find((value): value is string => typeof value === "string")
   return target !== undefined && /(^|[\\/])whats-new[\\/]SKILL\.md$/.test(target.trim())
 }
@@ -56,24 +61,40 @@ export function blocksWhatsNewToolCall(
   return isWhatsNewWorkflow(systemPrompt, sessionName, isChild) && reportOnlyBlockReason(event) !== undefined
 }
 
+/** The session entry that records the gate turned on, so a reload or resume keeps it on. */
+export const ACTIVE_ENTRY = "whats-new-report-only"
+
+type EntryLike = { type: string; customType?: string }
+
+/** True when the session file already records the gate as on. */
+export function activeInEntries(entries: readonly EntryLike[]): boolean {
+  return entries.some((entry) => entry.type === "custom" && entry.customType === ACTIVE_ENTRY)
+}
+
 /**
  * The gate is keyed on the skill: it turns on once the session loads the whats-new skill (a read of its
- * SKILL.md or `/skill:whats-new`), when `WHATS_NEW_READONLY=1` is set, or in a pi-subagents whats-new child.
- * So the skill runs report-only in place in any pi session, a Kiro Crew-run one included. Once on, it stays
- * on for the rest of the session.
+ * SKILL.md, Crew's `skill_search` read, or `/skill:whats-new`), when `WHATS_NEW_READONLY=1` is set, or in a
+ * pi-subagents whats-new child. So the skill runs report-only in place in any pi session, a Kiro Crew-run one
+ * included. Once on, it stays on for the rest of the session: the activation is written to the session file
+ * and read back on every `session_start`, so a reload or resume keeps it and a new session starts without it.
  */
 export default function registerReportOnlyGate(pi: ExtensionAPI): void {
   let skillLoaded = false
-  pi.on("session_start", () => {
-    skillLoaded = false
+  const activate = () => {
+    if (skillLoaded) return
+    skillLoaded = true
+    pi.appendEntry(ACTIVE_ENTRY, { active: true })
+  }
+  pi.on("session_start", (_event, ctx) => {
+    skillLoaded = activeInEntries(ctx.sessionManager.getEntries() as readonly EntryLike[])
   })
   pi.on("input", (event) => {
-    if (runsWhatsNewSkillCommand(event.text)) skillLoaded = true
+    if (runsWhatsNewSkillCommand(event.text)) activate()
     return { action: "continue" as const }
   })
   pi.on("tool_call", (event, ctx) => {
     if (loadsWhatsNewSkill(event)) {
-      skillLoaded = true
+      activate()
       return undefined
     }
     const header = ctx.sessionManager.getHeader() as { parentSession?: unknown } | undefined

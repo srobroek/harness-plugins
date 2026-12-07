@@ -3,6 +3,8 @@ import registerReportOnlyGate from "./report-only-gate.js"
 import registerVersionGapScan from "./version-gap-scan.js"
 
 export {
+  ACTIVE_ENTRY,
+  activeInEntries,
   blocksWhatsNewToolCall,
   isWhatsNewWorkflow,
   loadsWhatsNewSkill,

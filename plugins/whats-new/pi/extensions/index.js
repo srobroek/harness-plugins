@@ -545,9 +545,12 @@ function isWhatsNewWorkflow(systemPrompt, sessionName, isChild) {
   return isPiChildAgent("whats-new", systemPrompt, sessionName, isChild);
 }
 function loadsWhatsNewSkill(event) {
+  const input = event.input && typeof event.input === "object" ? event.input : {};
+  if (/(^|__)skill_search$/.test(event.toolName)) {
+    return input.action === "read" && typeof input.key === "string" && /(^|\/)whats-new$/.test(input.key.trim());
+  }
   if (event.toolName !== "read")
     return false;
-  const input = event.input && typeof event.input === "object" ? event.input : {};
   const target = [input.path, input.file_path].find((value) => typeof value === "string");
   return target !== undefined && /(^|[\\/])whats-new[\\/]SKILL\.md$/.test(target.trim());
 }
@@ -573,19 +576,29 @@ function reportOnlyBlockReason(event) {
 function blocksWhatsNewToolCall(event, systemPrompt, sessionName, isChild) {
   return isWhatsNewWorkflow(systemPrompt, sessionName, isChild) && reportOnlyBlockReason(event) !== undefined;
 }
+var ACTIVE_ENTRY = "whats-new-report-only";
+function activeInEntries(entries) {
+  return entries.some((entry) => entry.type === "custom" && entry.customType === ACTIVE_ENTRY);
+}
 function registerReportOnlyGate(pi) {
   let skillLoaded = false;
-  pi.on("session_start", () => {
-    skillLoaded = false;
+  const activate = () => {
+    if (skillLoaded)
+      return;
+    skillLoaded = true;
+    pi.appendEntry(ACTIVE_ENTRY, { active: true });
+  };
+  pi.on("session_start", (_event, ctx) => {
+    skillLoaded = activeInEntries(ctx.sessionManager.getEntries());
   });
   pi.on("input", (event) => {
     if (runsWhatsNewSkillCommand(event.text))
-      skillLoaded = true;
+      activate();
     return { action: "continue" };
   });
   pi.on("tool_call", (event, ctx) => {
     if (loadsWhatsNewSkill(event)) {
-      skillLoaded = true;
+      activate();
       return;
     }
     const header = ctx.sessionManager.getHeader();
@@ -1997,7 +2010,9 @@ function registerWhatsNew(pi) {
   registerReportOnlyGate(pi);
 }
 export {
+  ACTIVE_ENTRY,
   REPORT_ONLY_REASON,
+  activeInEntries,
   blocksWhatsNewToolCall,
   registerWhatsNew as default,
   isWhatsNewWorkflow,
