@@ -457,12 +457,25 @@ The pi package (`@srobroek/pi-delivery`, `plugins/delivery/pi`) ships these part
 - The `delivery-git-workflow` skill.
 - The `orchestrator` and `shepherd` agents for pi-subagents, in `agents/`. Their
   source is the hand-written `common/agents/<id>.pi.md`, not a translation of the
-  OpenCode form. Both need `pi-subagents`, and the orchestrator's web tools need
-  `pi-web-access`.
-  - The orchestrator asks the lead for decisions through `contact_supervisor`.
+  OpenCode form. Both need `pi-subagents` to launch on standalone pi, and the
+  orchestrator's web tools need `pi-web-access`. Under Kiro Crew, where
+  pi-subagents' `subagent` tool is blocked, their prompts name Kiro Crew's tools
+  instead: `spawn_run` for one child or several independent ones (a `model` per
+  task), `workflow_run` for multi-phase work that reruns failed steps,
+  `spawn_steer`, `spawn_continue` and `spawn_list` to steer, resume and list runs.
+  They call `work_brief` first: a worker bound to a work item asks and updates
+  the lead with `work_report`, and a `spawn_run` child returns numbered questions
+  in its result and is resumed with `spawn_continue`. Remote-host work goes through
+  `session_create(crew=..., work_item=...)` from the owner's conductor only.
+  - The orchestrator asks the lead for decisions through `contact_supervisor` on
+    pi. Under Kiro Crew it uses `work_report` status `question` when bound to a
+    work item, and otherwise numbered questions in its result.
+  - Every change the orchestrator directs, a narrow delta included, needs the
+    different-family reviewer's approval of the new head before `READY`.
   - The orchestrator may launch these agents: `coder`, `mechanic`, `researcher`,
     `scout`, `debug`, `code-reviewer`, `pr-reviewer` and `shepherd`.
-  - The shepherd has no `subagent` tool.
+  - The shepherd launches no children: it has no `subagent` tool on pi and calls
+    no spawn tool under Kiro Crew.
   - Neither agent has `delivery_land` or `delivery_cleanup`. A subagent has no UI,
     and with `"delivery": {"confirm": false}` `delivery_land` would merge there
     unasked.

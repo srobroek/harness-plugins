@@ -182,6 +182,17 @@ test("the delivery pi tree ships only the orchestrator and shepherd, from their 
     )
 })
 
+test("the delivery orchestrator routes a spawn_run child's questions through its result and never self-approves a delta", () => {
+  const body = readFileSync(path.join(PLUGINS, "delivery", "common", "agents", "orchestrator.pi.md"), "utf8")
+  // work_report reaches the lead only from a bound worker; a spawn_run child returns questions and is resumed.
+  expect(body).toContain("call `work_brief` first")
+  expect(body).toMatch(/`spawn_run` child: end your turn with numbered questions in your result, and the lead resumes you with `spawn_continue`/)
+  // A changed head needs the different-family reviewer's approval of the new SHA, never the orchestrator's own.
+  expect(body).not.toMatch(/narrow delta[^\n]*needs no new reviewer/i)
+  expect(body).not.toContain("post it with your verdict")
+  expect(body).toContain("Never post your own verdict on a head you changed")
+})
+
 test("no two pi packages ship different agents of one name", () => {
   // pi-subagents loads every package's agents; two different ones of a name make the pick arbitrary.
   // A byte-identical copy (one agent several plugins share) is the same agent.
