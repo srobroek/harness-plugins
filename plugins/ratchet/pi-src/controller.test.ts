@@ -459,6 +459,26 @@ describe("finish: review fixes", () => {
     await h.run.finishAndPublish()
     expect(calls.filter((c) => c.cmd === "gh")).toHaveLength(1)
   })
+  test("726b.2#9: abortPublication stops a holdout that blocks until aborted, before the approved push destination is touched", async () => {
+    const marker = join(tmpdir(), `ratchet-holdout-started-${process.pid}-${Date.now()}`)
+    const { h, calls } = await keptRun("rf-ab4", { final_cases: ["f1"], command: `touch '${marker}'; sleep 60; echo METRIC score=10` })
+    try {
+      const started = Date.now()
+      const flight = h.run.finishAndPublish()
+      // Wait until the holdout command is really running, so the abort lands on a blocked measurement.
+      while (!existsSync(marker) && Date.now() - started < 20_000) await new Promise((r) => setTimeout(r, 25))
+      expect(existsSync(marker)).toBe(true)
+      await h.run.abortPublication()
+      const r = await flight
+      expect(Date.now() - started).toBeLessThan(25_000)
+      expect(r.text).toContain("publication interrupted")
+      expect(out(calls)).toEqual([])
+      expect(h.run.state().published).toBeUndefined()
+      expect(h.run.state().publishRequested).toBeFalsy()
+    } finally {
+      rmSync(marker, { force: true })
+    }
+  })
   test("a reloaded run with a publication requested records it as interrupted instead of skipping the holdout", async () => {
     const { h, calls } = await keptRun("rf-ab3", { final_cases: ["f1"] })
     const s = h.run.state()

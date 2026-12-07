@@ -69,3 +69,24 @@ describe("pairing is tracked per comparison", () => {
     expect(JSON.stringify(target)).toBe(JSON.stringify(comparisonFor("lower", "cost", cand, ref, ["a"], { singleCase: true, interleaved: true })))
   })
 })
+
+describe("726b.1: decimal-equal gains are flat at the minimum effect", () => {
+  const base = [70, 70, 70, 70, 70, 70, 70, 70, 30, 110]
+  const gains = (gain: number, mk: (i: number, v: number) => ResultRow, mkRef: (i: number, v: number) => ResultRow) => ({
+    candidate: base.map((b, i) => mk(i, b + gain)),
+    reference: base.map((b, i) => mkRef(i, b)),
+  })
+  const verdictOf = (s: GateSettings, gain: number, shape: "cases" | "reps") => {
+    const mk = (i: number, v: number) => (shape === "cases" ? row(`c${i}`, 0, { score: v }, { tests: true }) : row("a", i, { score: v }, { tests: true }))
+    const { candidate, reference } = gains(gain, mk, (i, v) => (shape === "cases" ? row(`c${i}`, 0, { score: v }) : row("a", i, { score: v })))
+    const input = buildPolicyInput(s, { candidate, reference, baseline: reference, scheduled: [] }, [], false)
+    return decideRatchet(input).action
+  }
+  for (const shape of ["cases", "reps"] as const) {
+    test(`${shape}: 0.7 is not a gain over 1%, 0.71 is`, () => {
+      const s = settings({ intervals: true, minEffectFraction: 0.01, interleaved: true, cases: shape === "cases" ? base.map((_, i) => `c${i}`) : ["a"] })
+      expect(verdictOf(s, 0.7, shape)).toBe("revert")
+      expect(verdictOf(s, 0.71, shape)).toBe("keep")
+    })
+  }
+})
