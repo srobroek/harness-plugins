@@ -36,9 +36,12 @@ META = {
 #   own file when it names one, and recheck_outcome passed it on every surface it was seen on; otherwise it stays
 #   open. A recheck with any gap is incomplete, not rechecked.
 # - I4: fixed needs positive proof, never the lack of a match. recheck_outcome passes an id only on an explicit,
-#   measured PASS for that id at a named element, from a recheck where no judge is unverified, no judge reports the
-#   id as anything but PASS, and no fresh finding is open at that element (matched by element identity, never by
-#   selector text) or names no element. Anything else keeps the id open with a reason that becomes a gap.
+#   measured PASS for that id from a recheck where no judge is unverified and no judge reports the id as anything
+#   but PASS. (a) The PASS must name the defect's own element (role and accessible name) when the finding names one;
+#   a PASS at another element never counts. (b) A measured value is present whenever it is not None: 0 and False
+#   count. (c) Only a fresh finding of the same defect (tagged with the id, or untagged with no differing rule or
+#   criterion) at that element, or at no element, holds it open; a finding tagged with another id is that defect.
+#   Elements match by identity, never by selector text. Anything else keeps the id open with a reason that is a gap.
 
 EVIDENCE = {
     "type": "object",
@@ -226,13 +229,42 @@ def _element(v):
     return _norm(v) if v else ""
 
 
-def recheck_outcome(fid, again):
-    """I4, pure: (True, "") only on positive proof that defect fid is gone from this surface, else (False, reason).
+def _present(v):
+    """I4/(b): a measured value is present whenever it is not None; 0 and False are real values. A blank string is not."""
+    return v is not None and not (isinstance(v, str) and not v.strip())
 
-    Proof is a check {id: fid, result: PASS, element, measured} from a fresh judge, on a recheck with no gap, where
-    no judge's verdict is unverified, no judge checks fid as anything but PASS, and no fresh finding is tagged fid,
-    sits at the PASS element, or names no element. A different selector is not a different element.
+
+def _defect_id(v):
+    """A D<n> id as tagged, or "" when the tag is no defect id."""
+    s = str(v or "").strip()
+    return s if s[:1] == "D" and s[1:].isdigit() else ""
+
+
+_CODES = ("rule", "criterion")
+
+
+def _same_defect(f, finding):
+    """I2 at recheck: an untagged fresh finding is the same defect unless a rule or criterion code it shares differs.
+
+    Titles and summaries are free words that a fresh judge rewords, so they never prove a different defect.
     """
+    return all(_norm(f[k]) == _norm(finding[k]) for k in _CODES if f.get(k) and finding.get(k))
+
+
+def recheck_outcome(fx, again):
+    """I4, pure: (True, "") only on positive proof that defect fx is gone from this surface, else (False, reason).
+
+    fx is {id, finding}. Proof is a check {id, result: PASS, element, measured} from a fresh judge on a recheck with
+    no gap, where no judge's verdict is unverified and no judge checks the id as anything but PASS.
+    (a) A PASS counts only for its own id at the defect's own element (role and accessible name) when the finding
+        names one; a PASS at any other element never counts. With no element known, the PASSes must agree on one.
+    (b) measured is present whenever it is not None: 0 and False are measurements.
+    (c) A fresh finding holds the fix when it is tagged with this id, or when it is untagged, the same defect (I2:
+        no shared rule or criterion differs) and at the defect's element or at no element. A finding tagged with
+        another defect's id is that defect, never this one. A different selector is not a different element.
+    """
+    fid, finding = fx["id"], fx.get("finding") or {}
+    target = _element(finding.get("element"))
     if not isinstance(again, dict) or again.get("status") != "rechecked":
         status = again.get("status") if isinstance(again, dict) else "missing"
         return False, f"{fid}: recheck {status or 'missing'}, not rechecked"
@@ -249,28 +281,31 @@ def recheck_outcome(fid, again):
             result = str(c.get("result") or "").strip().upper()
             if result != "PASS":
                 return False, f"{fid}: recheck {side} judge says {result or 'no result'}"
-            if not c.get("measured") or not _element(c.get("element")):
+            where = _element(c.get("element"))
+            if not _present(c.get("measured")) or not where:
                 return False, f"{fid}: recheck {side} judge PASS names no measured value or element"
-            passes.add(_element(c.get("element")))
+            if not target or where == target:
+                passes.add(where)
         findings += [f for f in (v.get("findings") or []) if isinstance(f, dict)]
     if not passes:
-        return False, f"{fid}: no recheck judge measured a PASS for it"
+        at = f" at {target}" if target else ""
+        return False, f"{fid}: no recheck judge measured a PASS for it{at}"
     if len(passes) > 1:
         return False, f"{fid}: recheck judges passed it at different elements {sorted(passes)}"
     for f in findings:
-        where = _element(f.get("element"))
-        if str(f.get("id") or "").strip() == fid or not where or where in passes:
+        tag, where = _defect_id(f.get("id")), _element(f.get("element"))
+        if tag == fid or (not tag and _same_defect(f, finding) and (not where or where in passes)):
             return False, f"{fid}: a fresh finding is still open at its element ({f.get('title') or f.get('rule') or where or 'no element'})"
     return True, ""
 
 
 def is_fixed(fx, b, by_url):
     """I3/I4, the one predicate for fixed: claimed by the writer and recheck_outcome passed it on every surface it was seen on."""
-    return fx["id"] in b.get("claimed", []) and all(recheck_outcome(fx["id"], by_url.get(url))[0] for url in fx["urls"])
+    return fx["id"] in b.get("claimed", []) and all(recheck_outcome(fx, by_url.get(url))[0] for url in fx["urls"])
 
 
 def _why_open(fx, by_url):
-    return "; ".join(r for r in (recheck_outcome(fx["id"], by_url.get(u))[1] for u in fx["urls"]) if r)
+    return "; ".join(r for r in (recheck_outcome(fx, by_url.get(u))[1] for u in fx["urls"]) if r)
 
 
 def confirm_fixes(batches, by_url):
@@ -347,10 +382,11 @@ async def workflow(ctx):
                    "{id, result, element, measured}: result PASS only when you measured it gone, FAIL when it is still "
                    "there, UNVERIFIED when you could not measure it; element is the element's role and accessible name "
                    "from the ARIA snapshot; measured is the value you read. Report every one still present as a "
-                   "finding whose id field is that id. Give every finding an element field the same way.")
+                   "finding whose id field is that id.")
         return (
             f"Brief: URL {s.get('url')}; changed paths {changed}; widths {widths}; tokens {a.get('token_paths')}; "
-            f"detector {a.get('detector_json')}; measured evidence {ev}.{ask} Do not edit files."
+            f"detector {a.get('detector_json')}; measured evidence {ev}.{ask} Give every finding an element field: the "
+            "element's role and accessible name from the ARIA snapshot. Do not edit files."
         )
 
     async def judge(s, changed, ev, tag, phase, prior=None):
@@ -376,7 +412,7 @@ async def workflow(ctx):
             "Reconcile two design review reports. Merge two findings only when they name the same component and "
             "the same defect; keep every distinct defect as its own finding, with its rule or title. Keep the accessibility "
             "verdict apart from the visual verdict. Mark each finding measured or unverified, give its width and "
-            "measured value, name the component or selector at fault as root_cause, copy every selector, file and "
+            "measured value, name the component or selector at fault as root_cause, copy every selector, element, file and "
             "location exactly as reported (case included, never folded), rank it MAJOR or MINOR, "
             f"worst first. An unverified side stays unverified. Visual: {s.get('visual')} "
             f"Accessibility: {s.get('a11y')}",

@@ -667,8 +667,10 @@ test("a measured PASS at a named element with nothing open there fixes D1", () =
   expect(r.result?.fix.status).toBe("applied")
 })
 
-// Property: over random recheck replies, recheck_outcome passes an id only on the positive proof I4 names,
-// and confirm_fixes reaches fixed only through it. The oracle below is written apart from the workflow.
+// Property: over random recheck replies and random original defects, recheck_outcome passes an id only on the
+// positive proof I4 names, and confirm_fixes reaches fixed only through it. The oracle is written apart from the
+// workflow and covers X114: (a) a PASS binds to the defect's own element, (b) 0 and False are measured values,
+// (c) only the same defect (its id, or untagged with no differing rule) at that element holds it open.
 test("random recheck replies reach fixed only on explicit verified proof", () => {
   const prop = `
 import json, random, sys
@@ -677,9 +679,12 @@ exec(open(sys.argv[1]).read(), ns)
 EL = ['button "Save"', 'BUTTON  "save"', 'button "Cancel"', "", None]
 def norm(v):
     return " ".join(str(v).lower().split()) if v else ""
-def oracle(fid, again):
+def missing(m):
+    return m is None or (isinstance(m, str) and m.strip() == "")
+def oracle(fid, orig, again):
     if again.get("status") != "rechecked":
         return False
+    target = norm(orig.get("element"))
     passes, finds = set(), []
     for side in ("visual", "a11y"):
         v = again.get(side)
@@ -688,31 +693,48 @@ def oracle(fid, again):
         for c in v.get("checks") or []:
             if str(c.get("id") or "").strip() != fid:
                 continue
-            if str(c.get("result") or "").strip().upper() != "PASS" or not c.get("measured") or not norm(c.get("element")):
+            if str(c.get("result") or "").strip().upper() != "PASS" or missing(c.get("measured")) or not norm(c.get("element")):
                 return False
+            if target and norm(c.get("element")) != target:
+                continue
             passes.add(norm(c.get("element")))
         finds += v.get("findings") or []
     if len(passes) != 1:
         return False
-    return not any(str(f.get("id") or "").strip() == fid or not norm(f.get("element")) or norm(f.get("element")) in passes
-                   for f in finds)
-bad, passed = [], 0
-for seed in range(3000):
+    for f in finds:
+        tag = str(f.get("id") or "").strip()
+        if tag == fid:
+            return False
+        if tag.startswith("D") and tag[1:].isdigit():
+            continue
+        if f.get("rule") and orig.get("rule") and norm(f["rule"]) != norm(orig["rule"]):
+            continue
+        if not norm(f.get("element")) or norm(f.get("element")) in passes:
+            return False
+    return True
+bad, passed, seen = [], 0, set()
+for seed in range(4000):
     rnd = random.Random(seed)
+    orig = {"selector": "#save"}
+    for k, pool in (("element", ['button "Save"', None]), ("rule", ["1.4.3", "2.5.8", None])):
+        x = rnd.choice(pool)
+        if x is not None:
+            orig[k] = x
     def side():
         if rnd.random() < 0.05:
             return None
         v = {"verdict": rnd.choice(["pass", "fail", "unverified", "Unverified ", "", "PASS"]), "findings": []}
         for _ in range(rnd.randint(0, 3)):
             c = {"id": rnd.choice(["D1", "D1", " D1", "D2", None])}
-            for k, pool in (("result", ["PASS", "pass", "FAIL", "UNVERIFIED", "", None]), ("element", EL), ("measured", ["4.8:1", "", None])):
+            for k, pool in (("result", ["PASS", "pass", "FAIL", "UNVERIFIED", "", None]), ("element", EL),
+                            ("measured", ["4.8:1", "0 px", 0, 0.0, False, "", "  ", None])):
                 x = rnd.choice(pool)
                 if x is not None:
                     c[k] = x
             v.setdefault("checks", []).append(c)
         for _ in range(rnd.choice([0, 0, 1, 2])):
             f = {"rank": "MAJOR", "selector": rnd.choice(["#save", '[data-testid="submit"]', "#cancel"])}
-            for k, pool in (("id", ["D1", "D2", None]), ("element", EL)):
+            for k, pool in (("id", ["D1", "D2", "x", None]), ("element", EL), ("rule", ["1.4.3", "2.5.8", None])):
                 x = rnd.choice(pool)
                 if x is not None:
                     f[k] = x
@@ -720,24 +742,94 @@ for seed in range(3000):
         return v
     again = {"status": rnd.choice(["rechecked", "rechecked", "rechecked", "incomplete", "failed", "skipped"]),
              "visual": side(), "a11y": side()}
-    ok, why = ns["recheck_outcome"]("D1", again)
-    if ok != oracle("D1", again):
-        bad.append(["outcome differs from oracle", seed, ok, again])
+    fx = {"id": "D1", "finding": orig, "urls": ["u"]}
+    ok, why = ns["recheck_outcome"](fx, again)
+    if ok != oracle("D1", orig, again):
+        bad.append(["outcome differs from oracle", seed, ok, orig, again])
     if not ok and not why:
         bad.append(["open with no reason", seed])
-    b = {"unit": "u", "status": "applied", "claimed": ["D1"], "fixed": [], "open": [],
-         "fixes": [{"id": "D1", "finding": {"selector": "#save"}, "urls": ["u"]}]}
+    if ok:
+        for v in (again["visual"], again["a11y"]):
+            for c in v.get("checks") or []:
+                if str(c.get("id") or "").strip() == "D1" and norm(c.get("element")) in (norm(orig.get("element")) or norm(c.get("element")),):
+                    m = c.get("measured")
+                    seen.add("false" if m is False else "zero" if m == 0 and not isinstance(m, str) else "other")
+    b = {"unit": "u", "status": "applied", "claimed": ["D1"], "fixed": [], "open": [], "fixes": [fx]}
     ns["confirm_fixes"]([b], {"u": again})
     if (b["fixed"] == ["D1"]) != ok:
         bad.append(["confirm_fixes disagrees with recheck_outcome", seed, b["fixed"], ok])
     if not ok and ("D1" not in b.get("reason", "") or b["status"] == "applied"):
         bad.append(["open without a gap", seed, b])
     passed += ok
-print(json.dumps({"bad": bad[:5], "passed": passed}))
+# Fixed cases the generator rarely reaches: a zero or False measurement at the defect's own element is proof.
+for m in (0, 0.0, False, "0 px"):
+    for orig in ({"selector": "#save"}, {"selector": "#save", "element": 'button "Save"'}):
+        again = {"status": "rechecked", "a11y": {"verdict": "pass", "findings": []},
+                 "visual": {"verdict": "pass", "findings": [], "checks": [{"id": "D1", "result": "PASS", "element": 'button "Save"', "measured": m}]}}
+        ok = ns["recheck_outcome"]({"id": "D1", "finding": orig}, again)[0]
+        if not ok or not oracle("D1", orig, again):
+            bad.append(["zero-like measurement not proof", m, orig, ok])
+            continue
+        seen.add("false" if m is False else "zero" if m == 0 and not isinstance(m, str) else "other")
+print(json.dumps({"bad": bad[:5], "passed": passed, "seen": sorted(seen)}))
 `
   const p = spawnSync("python3", ["-c", prop, WORKFLOW], { encoding: "utf8" })
   if (p.status !== 0) throw new Error(p.stderr)
-  const out = JSON.parse(p.stdout) as { bad: unknown[]; passed: number }
+  const out = JSON.parse(p.stdout) as { bad: unknown[]; passed: number; seen: string[] }
   expect(out.bad).toEqual([])
   expect(out.passed).toBeGreaterThan(0)
+  // The generator reaches a proven fix with a numeric zero and with False as the measurement.
+  expect(out.seen).toEqual(expect.arrayContaining(["false", "zero"]))
+})
+
+// Round 8 (X114): GPT's three cases on 99aafc58. Each failed there.
+const SAVE_EL = { ...RECONCILED_SAVE, element: SAVE_BUTTON }
+const check = (id: string, element: string, measured: unknown, result = "PASS") => ({ id, result, element, measured })
+const judged = (checks: unknown[], findings: unknown[] = []) => ({ verdict: "pass", findings, checks })
+
+test("X114-1: a D1 PASS measured on Cancel does not fix D1 on Save", () => {
+  const stillOverflows = { ...SAVE, id: undefined, element: SAVE_BUTTON, title: "save button contrast" }
+  const r = run(ONE, [
+    ["a11y:recheck", judged([check("D1", 'button "Cancel"', "0 px")], [stillOverflows])],
+    ["tweak", DONE(["style.css"], ["D1"])],
+    ...LONE([SAVE_EL]),
+  ])
+  expect(r.result?.fix.fixed).toEqual([])
+  expect(r.result?.fix.batches[0]?.open).toEqual(["D1"])
+  expect(r.result?.fix.status).toBe("unverified")
+  // A wrong-element PASS alone is still no proof.
+  const alone = run(ONE, [["a11y:recheck", judged([check("D1", 'button "Cancel"', "0 px")])], ["tweak", DONE(["style.css"], ["D1"])], ...LONE([SAVE_EL])])
+  expect(alone.result?.fix.fixed).toEqual([])
+  expect(alone.result?.surfaces[0]?.gaps.join(" ")).toContain('no recheck judge measured a PASS for it at button "save"')
+})
+
+test("X114-2: a numeric zero or False measurement is a measurement", () => {
+  for (const measured of [0, 0.0, false, "0 px"]) {
+    const r = run(ONE, [["a11y:recheck", judged([check("D1", SAVE_BUTTON, measured)])], ["tweak", DONE(["style.css"], ["D1"])], ...LONE([SAVE_EL])])
+    expect(r.result?.fix.fixed).toEqual(["D1"])
+    expect(r.result?.fix.status).toBe("applied")
+  }
+  for (const measured of [null, "", "  "]) {
+    const r = run(ONE, [["a11y:recheck", judged([check("D1", SAVE_BUTTON, measured)])], ["tweak", DONE(["style.css"], ["D1"])], ...LONE([SAVE_EL])])
+    expect(r.result?.fix.fixed).toEqual([])
+  }
+})
+
+test("X114-3: a separate defect tagged D2 on Save does not hold D1 open", () => {
+  const target = { rank: "MAJOR", selector: "#save", element: SAVE_BUTTON, rule: "2.5.8", title: "save target too small" }
+  const r = run(ONE, [
+    ["a11y:recheck", judged([check("D1", SAVE_BUTTON, "5:1")],
+      [{ id: "D2", rank: "MAJOR", element: SAVE_BUTTON, rule: "2.5.8", title: "still 16 px" }])],
+    ["tweak", { verdict: "PARTIAL", changed_files: ["style.css"], fixed: ["D1"] }],
+    ...LONE([SAVE_EL, target]),
+  ])
+  expect(r.result?.fix.fixed).toEqual(["D1"])
+  expect(r.result?.fix.batches[0]?.open).toEqual(["D2"])
+  // An untagged finding of another rule on Save is a new finding, not D1; one of D1's rule holds it.
+  const other = run(ONE, [["a11y:recheck", judged([check("D1", SAVE_BUTTON, "5:1")], [{ rank: "MAJOR", element: SAVE_BUTTON, rule: "2.5.8" }])],
+    ["tweak", DONE(["style.css"], ["D1"])], ...LONE([SAVE_EL])])
+  expect(other.result?.fix.fixed).toEqual(["D1"])
+  const same = run(ONE, [["a11y:recheck", judged([check("D1", SAVE_BUTTON, "5:1")], [{ rank: "MAJOR", element: SAVE_BUTTON, rule: "1.4.3" }])],
+    ["tweak", DONE(["style.css"], ["D1"])], ...LONE([SAVE_EL])])
+  expect(same.result?.fix.fixed).toEqual([])
 })
