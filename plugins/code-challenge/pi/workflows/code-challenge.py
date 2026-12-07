@@ -132,6 +132,13 @@ WRITE_SCHEMA = {
 REFUTE_BATCH = 10
 VERDICTS = ("KEEP", "DOWNGRADE", "DROP")
 STATES = {"KEEP": "kept", "DOWNGRADE": "downgraded", "DROP": "dropped"}
+# The one split rule, sent to the Crew refuter and stated word for word in the pi skill's own
+# REFUTE step, so both paths split and close a finding the same way.
+SPLIT_RULE = (
+    "A split finding has two or more parts, one per distinct proposal. It is decided only when "
+    "every part has its own KEEP, DOWNGRADE or DROP verdict; a part without one is asked again "
+    "once and then reported unrefuted, and the finding stays open."
+)
 
 
 def verdict_value(v):
@@ -225,15 +232,31 @@ def new_table(findings, batch_of):
         table[f["id"]] = {
             "id": f["id"], "finding": f, "parent": None, "children": [],
             "batch": batch_of.get(f["id"]), "attempt": None, "verdict": None,
+            "proposals": [],
         }
     return table
+
+
+def parent_state(table, fid):
+    """A split finding's state, from the proposals stored when it was split.
+
+    Open unless every stored proposal has a part with its own verdict; a proposal with no
+    part counts as open. The parts' replies are never read here, only their records.
+    """
+    rec = table[fid]
+    by_key = {proposal_key(table[c]["finding"]["proposal"]): c for c in rec["children"]}
+    for key in rec["proposals"]:
+        child = by_key.get(key)
+        if child is None or table[child]["verdict"] is None:
+            return "open"
+    return "split"
 
 
 def state(table, fid):
     """open, kept, downgraded, dropped, or split (every part decided). A parent is derived."""
     rec = table[fid]
-    if rec["children"]:
-        return "open" if "open" in [state(table, c) for c in rec["children"]] else "split"
+    if rec["proposals"]:
+        return parent_state(table, fid)
     return STATES[rec["verdict"]["verdict"]] if rec["verdict"] else "open"
 
 
@@ -323,6 +346,8 @@ def record_reply(table, reply, n, attempt, gaps):
             if bad:
                 break
             seen.add(key)
+        if not bad and len(vids) < 2:
+            bad = "a split needs two or more distinct proposals"
         if bad:
             gaps.append(
                 f"{where}: rejected split of {pid} into {', '.join(vids)}; {bad}, so its parts "
@@ -336,8 +361,10 @@ def record_reply(table, reply, n, attempt, gaps):
             table[vid] = {
                 "id": vid, "finding": {"id": vid, "proposal": text, "part_of": parent["finding"]},
                 "parent": pid, "children": [], "batch": n, "attempt": attempt, "verdict": None,
+                "proposals": [],
             }
             parent["children"].append(vid)
+            parent["proposals"].append(proposal_key(text))
 
     for vid in items:
         rec = table.get(vid)
@@ -611,6 +638,7 @@ async def workflow(ctx):
                         "separately decidable proposals, giving the parts the ids <id>.1, <id>.2, each "
                         "with a proposal field that states what that part proposes; a part's "
                         "verdict always repeats its proposal word for word. "
+                        f"{SPLIT_RULE} "
                         f"Research: {research}. Findings: {[ask(table, i) for i in owed]}"
                     )
                     if attempt == 1:

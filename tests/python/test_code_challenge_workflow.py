@@ -474,8 +474,103 @@ class CodeChallengeWorkflow(unittest.TestCase):
         cache = dict(verdict("F1.2"), proposal="Remove cache")
         ctx, out = self.one_finding({"verdicts": [keep, drop, cache]})
         self.assertEqual(out["refuted"], 0)
-        self.assertTrue(any("conflicting verdicts for 'F1.1'" in g for g in out["gaps"]))
         self.assertTrue(any("finding F1 has no verdict" in g for g in out["gaps"]))
+
+    # X101 round 7 regression. I8: a split parent is closed only when every part stored at
+    # split time has its own verdict; a split needs two or more distinct proposals.
+
+    def test_i8_one_part_split_does_not_close_its_parent(self):
+        cache = {"finding_id": "F1.1", "verdict": "DROP", "rationale": "unused", "proposal": "Remove cache"}
+        ctx, out = self.one_finding({"verdicts": [cache]})
+        self.assertEqual(self.refute_labels(ctx), ["refute:0", "refute:0:retry"])
+        retry = [p for label, p in ctx.calls if label == "refute:0:retry"][0]
+        self.assertIn("answer exactly these ids now: F1", retry)
+        self.assertEqual(out["refuted"], 0)
+        self.assertEqual(out["dropped"], 0)
+        self.assertEqual(sent_verdicts(ctx), [])
+        self.assertTrue(any("needs two or more distinct proposals" in g for g in out["gaps"]))
+        self.assertTrue(any("finding F1 has no verdict" in g for g in out["gaps"]))
+
+    def test_i8_two_part_split_control_closes_its_parent(self):
+        cache = {"finding_id": "F1.1", "verdict": "DROP", "rationale": "unused", "proposal": "Remove cache"}
+        index = {"finding_id": "F1.2", "verdict": "DROP", "rationale": "unused", "proposal": "Remove index"}
+        ctx, out = self.one_finding({"verdicts": [cache, index]})
+        self.assertEqual(self.refute_labels(ctx), ["refute:0"])
+        self.assertEqual(out["refuted"], 2)
+        self.assertEqual(out["dropped"], 2)
+        self.assertFalse([g for g in out["gaps"] if g.startswith("refute")])
+
+    def test_i8_one_part_split_then_full_split_on_retry_closes_parent(self):
+        def refute(label, _prompt):
+            if label.endswith(":retry"):
+                return {"verdicts": [part("F1.1"), part("F1.2", "DROP")]}
+            return {"verdicts": [part("F1.1")]}
+
+        ctx, out = self.one_finding(refute)
+        self.assertEqual(out["refuted"], 2)
+        self.assertFalse(any("has no verdict" in g for g in out["gaps"]))
+
+
+class CrewPiParity(unittest.TestCase):
+    """The Crew workflow and the pi skill's own REFUTE step state one split rule, word for word."""
+
+    SKILLS = sorted(glob.glob(os.path.join(ROOT, "plugins", "code-challenge", "*", "skills", "code-challenge", "SKILL*.md")))
+
+    def test_split_rule_is_the_same_on_every_path(self):
+        rule = load_ns()["SPLIT_RULE"]
+        pi = [p for p in self.SKILLS if "/pi/" in p or p.endswith("SKILL.pi.md")]
+        self.assertEqual(len(pi), 2)
+        for path in self.SKILLS:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+            if "5. REFUTE (standard, deep)" in text:
+                self.assertIn(rule, text, path)
+        # The Crew path sends the same rule to the refuter.
+        ctx = Ctx(args(), dict(answers({"verdicts": []}), merge={"findings": FINDINGS[:1]}))
+        run(ctx)
+        self.assertIn(rule, [p for label, p in ctx.calls if label == "refute:0"][0])
+
+    def test_split_rule_outcomes_match_on_both_paths(self):
+        # The pi lead splits before REFUTE, so each part is a finding of its own; the Crew
+        # refuter splits inside REFUTE. Both must leave the same finding states.
+        for replies, decided in (
+            ([["cache"], []], set()),
+            ([["cache", "index"], []], {"cache", "index"}),
+            ([["cache"], ["cache", "index"]], {"cache", "index"}),
+        ):
+            crew = self.crew(replies)
+            pi = self.pi(replies)
+            closed_crew = crew == {"cache", "index"}
+            closed_pi = pi == {"cache", "index"}
+            self.assertEqual(closed_crew, closed_pi, replies)
+            self.assertEqual(closed_crew, decided == {"cache", "index"}, replies)
+
+    def crew(self, replies):
+        ids = {"cache": "F1.1", "index": "F1.2"}
+
+        def refute(label, _prompt):
+            names = replies[1] if label.endswith(":retry") else replies[0]
+            return {"verdicts": [{"finding_id": ids[n], "verdict": "DROP", "rationale": "c",
+                                  "proposal": f"Remove {n}"} for n in names]}
+
+        one = [{"id": "F1", "lens": "scope", "impact": "high"}]
+        ctx = Ctx(args(), dict(answers(refute), merge={"findings": one}))
+        run(ctx)
+        return {v["proposal"].split()[-1] for v in sent_verdicts(ctx)}
+
+    def pi(self, replies):
+        # The pi lead's parts are findings: F1 (cache) and F2 (index), retried once.
+        ids = {"cache": "F1", "index": "F2"}
+        two = [{"id": "F1", "lens": "scope", "impact": "high"}, {"id": "F2", "lens": "scope", "impact": "high"}]
+
+        def refute(label, _prompt):
+            names = replies[1] if label.endswith(":retry") else replies[0]
+            return {"verdicts": [{"finding_id": ids[n], "verdict": "DROP", "rationale": "c"} for n in names]}
+
+        ctx = Ctx(args(), dict(answers(refute), merge={"findings": two}))
+        run(ctx)
+        back = {v: k for k, v in ids.items()}
+        return {back[v["finding_id"]] for v in sent_verdicts(ctx)}
 
 
 def split_then_retry(retry):
@@ -635,6 +730,48 @@ class Properties(unittest.TestCase):
                 self.assertIn(g, out["gaps"], msg)
             write = [p for label, p in ctx.calls if label == "write"][0]
             self.assertIn(repr(out["gaps"]), write, msg)
+
+    def test_i8_parent_closes_only_when_every_stored_part_has_a_verdict(self):
+        # Random partial replies over a 1-4 proposal split: the parent is closed exactly when every
+        # proposal stored at split time has a part with a verdict; an unanswered part is retried
+        # once and then reported; a split of fewer than two proposals keeps no parts.
+        ns = load_ns()
+        rng = random.Random(111)
+        names = ["Remove cache", "Remove index", "Inline helper", "Drop flag"]
+        for case in range(self.CASES):
+            props = names[: rng.randint(1, 4)]
+
+            def reply(rng=rng, props=props):
+                if rng.random() < 0.1:
+                    return rng.choice([None, {}, {"verdicts": []}])
+                picks = [i for i in range(len(props)) if rng.random() < 0.6]
+                return {"verdicts": [
+                    {"finding_id": f"F1.{i + 1}", "proposal": props[i], "rationale": "c",
+                     "verdict": rng.choice(["KEEP", "DROP", "DOWNGRADE", "UNSURE"])}
+                    for i in picks
+                ]}
+
+            first, retry = reply(), reply()
+            msg = f"case {case}: first={first!r} retry={retry!r}"
+            table = ns["new_table"]([{"id": "F1"}], {"F1": 0})
+            gaps = []
+            for attempt, r in enumerate((first, retry)):
+                if attempt and not ns["open_leaves"](table, 0):
+                    break
+                ns["record_reply"](table, r, 0, attempt, gaps)
+            rec = table["F1"]
+            self.assertNotEqual(len(rec["children"]), 1, msg)
+            self.assertEqual(len(rec["children"]), len(rec["proposals"]), msg)
+            self.assertIsNone(rec["verdict"], msg)
+            decided = [c for c in rec["children"] if table[c]["verdict"] is not None]
+            closed = ns["state"](table, "F1") != "open"
+            self.assertEqual(closed, bool(rec["children"]) and len(decided) == len(rec["children"]), msg)
+            out = ns["summarize"](table, gaps)
+            if not closed:
+                owed = [c for c in rec["children"] if c not in decided] if rec["children"] else ["F1"]
+                for fid in owed:
+                    self.assertIn(fid, out["unrefuted"], msg)
+                    self.assertTrue(any(f"finding {fid} has no verdict" in g for g in out["gaps"]), msg)
 
     def test_summarize_is_pure(self):
         ns = load_ns()
