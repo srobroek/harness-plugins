@@ -1,3 +1,9 @@
+## whats-new [1.0.2](https://github.com/srobroek/harness-plugins/compare/whats-new--v1.0.1...whats-new--v1.0.2) (2026-12-07)
+
+### Bug Fixes
+
+* whats-new skill-keyed gate, ratchet blocks Crew children under max_usd ([0976b42](https://github.com/srobroek/harness-plugins/commit/0976b42d0fb3a2e007be1ddb7b179a578dac0733))
+
 ## whats-new [1.0.1](https://github.com/srobroek/harness-plugins/compare/whats-new--v1.0.0...whats-new--v1.0.1) (2026-12-05)
 
 ### Bug Fixes
