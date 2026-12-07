@@ -1,3 +1,9 @@
+## delivery [1.2.9](https://github.com/srobroek/harness-plugins/compare/delivery--v1.2.8...delivery--v1.2.9) (2026-12-07)
+
+### Bug Fixes
+
+* **delivery:** the skill says confirm: false lets an agent land a reviewed PR itself ([9b81542](https://github.com/srobroek/harness-plugins/commit/9b81542b4ec5b48c60295caafdac1ecb313731cb))
+
 ## delivery [1.2.8](https://github.com/srobroek/harness-plugins/compare/delivery--v1.2.7...delivery--v1.2.8) (2026-12-07)
 
 ## delivery [1.2.7](https://github.com/srobroek/harness-plugins/compare/delivery--v1.2.6...delivery--v1.2.7) (2026-12-06)
