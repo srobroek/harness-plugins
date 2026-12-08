@@ -1246,7 +1246,7 @@
     },
     {
       "name": "dep-update",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "description": "Classify dependency updates by semver safety and apply confirmed patch and minor bumps.",
       "category": "development",
       "harnesses": {

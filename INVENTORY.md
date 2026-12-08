@@ -23,7 +23,7 @@
 | code-challenge | 2.7.1 | development | global | opencode, omp, pi |
 | debate | 1.3.3 | productivity | global | opencode, claude, omp, pi |
 | delivery | 1.3.3 | development | global | opencode, pi |
-| dep-update | 1.0.1 | development | global | opencode, pi |
+| dep-update | 1.0.2 | development | global | opencode, pi |
 | design | 0.16.3 | development | project | opencode, claude, pi |
 | docs | 0.5.4 | development | global | opencode, omp, pi |
 | eli5 | 0.9.0 | productivity | global | opencode, claude, omp, pi |
