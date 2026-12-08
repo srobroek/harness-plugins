@@ -43,8 +43,8 @@ describe("auditLogPath", () => {
 })
 
 describe("auditLine", () => {
-  test("writes the Crew hook format on one line", () => {
-    const line = auditLine(new Date("2026-12-08T08:30:01.999Z"), "/repo", "echo a\r\necho b", false)
+  test("writes the Crew hook format on one line, without the command", () => {
+    const line = auditLine(new Date("2026-12-08T08:30:01.999Z"), "/repo", false)
     expect(line.endsWith("\n")).toBe(true)
     expect(line.slice(0, -1)).not.toMatch(/[\r\n]/)
     expect(line.startsWith("2026-12-08T08:30:01Z BASH: ")).toBe(true)
@@ -53,10 +53,42 @@ describe("auditLine", () => {
       hook_event_name: "postToolUse",
       cwd: "/repo",
       tool_name: "execute_bash",
-      tool_input: { command: "echo a\r\necho b" },
       is_error: false,
     })
   })
+})
+
+// Invariant: the log holds event metadata only. No byte of the command or the tool output ever reaches it.
+const SECRET = "sk-INPUT-MARKER-7f3a9"
+const OUTPUT = "OUTPUT-MARKER-c41d2"
+const leakCases: { name: string; command: unknown }[] = [
+  { name: "inline env secret", command: `API_TOKEN=${SECRET} curl https://x` },
+  { name: "secret in a header", command: `curl -H 'Authorization: Bearer ${SECRET}' https://x` },
+  { name: "multi-line heredoc", command: `cat <<EOF\n${SECRET}\nEOF` },
+  { name: "CRLF-split secret", command: `echo sk-INPUT\r\n-MARKER-7f3a9 ${SECRET}` },
+  { name: "non-string command", command: { toString: () => SECRET } },
+]
+
+describe("no command or output in the log", () => {
+  for (const { name, command } of leakCases) {
+    test(name, () => {
+      const home = tempHome()
+      const { pi, fire } = fakePi()
+      createShellAuditExtension({ env: { KIROCREW_HOME: home, KIROCREW_SESSION_KEY: "k" } })(pi as never)
+      fire("tool_result", {
+        toolName: "bash",
+        input: { command },
+        content: [{ type: "text", text: OUTPUT }],
+        details: { output: OUTPUT },
+        isError: false,
+      })
+      const log = readFileSync(join(home, "audit.log"), "utf8")
+      expect(log.trimEnd().split("\n")).toHaveLength(1)
+      expect(log).not.toContain("MARKER")
+      expect(log).not.toContain("command")
+      expect(log).toContain('"tool_name":"execute_bash"')
+    })
+  }
 })
 
 describe("extension", () => {
@@ -64,12 +96,13 @@ describe("extension", () => {
     const home = tempHome()
     const { pi, fire } = fakePi()
     createShellAuditExtension({ env: { KIROCREW_HOME: home, KIROCREW_SESSION_KEY: "k" }, now: () => new Date("2026-12-08T08:30:00Z") })(pi as never)
-    fire("tool_result", { toolName: "bash", input: { command: "ls" }, isError: false })
+    fire("tool_result", { toolName: "bash", input: { command: "uniq-cmd-q9" }, isError: false })
     fire("tool_result", { toolName: "bash", input: { command: "false" }, isError: true })
     const file = join(home, "audit.log")
     const lines = readFileSync(file, "utf8").trimEnd().split("\n")
     expect(lines).toHaveLength(2)
-    expect(lines[0]).toContain('"command":"ls"')
+    expect(lines[0]).toContain('"is_error":false')
+    expect(lines[0]).not.toContain("uniq-cmd-q9")
     expect(lines[1]).toContain('"is_error":true')
     expect(statSync(file).mode & 0o777).toBe(0o600)
   })

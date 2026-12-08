@@ -9,13 +9,12 @@ function auditLogPath(env, home) {
     return;
   return join(env.KIROCREW_HOME || join(home, ".kiro", "crew"), "audit.log");
 }
-function auditLine(now, cwd, command, isError) {
+function auditLine(now, cwd, isError) {
   const stamp = `${now.toISOString().slice(0, 19)}Z`;
   const payload = JSON.stringify({
     hook_event_name: "postToolUse",
     cwd,
     tool_name: "execute_bash",
-    tool_input: { command },
     is_error: isError
   });
   return `${stamp} BASH: ${payload.replace(/[\r\n]/g, "")}
@@ -38,9 +37,8 @@ function createShellAuditExtension(options = {}) {
     pi.on("tool_result", (event, ctx) => {
       if (event.toolName !== "bash")
         return;
-      const command = event.input?.command;
       try {
-        append(path, auditLine(now(), ctx.cwd, typeof command === "string" ? command : "", event.isError === true));
+        append(path, auditLine(now(), ctx.cwd, event.isError === true));
       } catch {}
     });
   };
