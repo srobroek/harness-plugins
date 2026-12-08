@@ -1,3 +1,9 @@
+## design [0.16.0](https://github.com/srobroek/harness-plugins/compare/design--v0.15.1...design--v0.16.0) (2026-12-08)
+
+### Features
+
+* **design:** run /design-review as a Kiro Crew workflow ([4bc8292](https://github.com/srobroek/harness-plugins/commit/4bc8292d0e1e9cf54987a8ffff538eb2ce042d60)), closes [#nav](https://github.com/srobroek/harness-plugins/issues/nav) [#Nav](https://github.com/srobroek/harness-plugins/issues/Nav)
+
 ## design [0.15.1](https://github.com/srobroek/harness-plugins/compare/design--v0.15.0...design--v0.15.1) (2026-12-07)
 
 ### Bug Fixes
