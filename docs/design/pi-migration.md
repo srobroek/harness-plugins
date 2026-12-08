@@ -41,7 +41,6 @@ Status as of 2026-11-23. Adopt: installed on every Pi host and seeded by the dot
 | Browser | pi-agent-browser-native | `pi install npm:pi-agent-browser-native` | none | adopt |
 | Beads context and recovery | pi-beads-companion | `pi install npm:pi-beads-companion` | beads context (partial); our gates stay as an extension | adopt |
 | Plan mode | @narumitw/pi-plan-mode | `pi install npm:@narumitw/pi-plan-mode` | modes plan reminders (partial) | adopt |
-| Plan and code review UI | @plannotator/pi-extension (its own `/plannotator-plan-mode` and Ctrl+Alt+P cannot be disabled; use `/plan`) | `pi install npm:@plannotator/pi-extension` | none | adopt |
 | Todo list | @juicesharp/rpiv-todo | `pi install npm:@juicesharp/rpiv-todo` | none | adopt |
 | Footer | @narumitw/pi-statusline | `pi install npm:@narumitw/pi-statusline` | statusline | adopt |
 | Session search and handoff | pi-sessions (its `subagents` feature off) | `pi install npm:pi-sessions` | session, agent-seance | adopt |
@@ -222,7 +221,6 @@ Detailed reviews behind the recommended stack, as of 2026-11-23. Metrics are npm
 - [Orchestration and subagents](pi/orchestration.md)
 - [Orchestration stack decision](pi/orchestration-stack.md)
 - [MCP, web, context and memory](pi/mcp-web-context.md)
-- [UI, planning and interaction](pi/ui-planning.md)
 - [Code tools, browser and beads](pi/code-tools-beads.md)
 - [Ecosystem survey](pi/ecosystem-survey.md)
 - [Plugin adoption](pi/plugin-adoption.md)

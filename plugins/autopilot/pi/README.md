@@ -45,9 +45,6 @@ it:
 
 - The plugin denies these tools:
   - `question`
-  - `parley_ask`
-  - `parley_wait`
-  - `parley_end`
   - `ask_question`, Kiro Crew's question card (`mcp__kirocrew_core__ask_question` on pi)
 - When a turn ends with a question to the user, the plugin re-prompts the
   session to decide, log the decision and continue. After two re-prompts in a
@@ -393,10 +390,9 @@ pi install npm:@srobroek/pi-autopilot
 
 Or load the file with `pi -e plugins/autopilot/pi/extensions/autopilot.js`. It needs
 [pi-subagents](https://www.npmjs.com/package/pi-subagents): the run's write
-lanes and reviewers are its `subagent` children. parley's pi package
-(`npm:@srobroek/pi-parley-rounds`) asks the setup round in one panel, and the
-beads pi package (`npm:@srobroek/pi-beads-enforcer`) gates the lanes' `bd`
-calls. Both are optional.
+lanes and reviewers are its `subagent` children. The beads pi package
+(`npm:@srobroek/pi-beads-enforcer`) gates the lanes' `bd` calls. It is
+optional.
 
 A foreground pi-subagents child loads none of the parent's extensions. For the
 gates to cover the lanes, list this extension for every child in pi's
@@ -417,7 +413,7 @@ gates to cover the lanes, list this extension for every child in pi's
 | `autopilot_status`, `autopilot_log`, `autopilot_merge`, `autopilot_export_review` | Ported with the same names and input schemas. |
 | `autopilot_review` and `--allow self-review` | Not ported. See below. |
 | `/autopilot [scope] [flags] \| resume \| review \| stop` | Ported. The command sends its prompt as a user message. |
-| `question` and `parley_*` denied while armed | Ported as a `tool_call` block, for the lead and for each child that loads the extension. |
+| `question` and `ask_question` denied while armed | Ported as a `tool_call` block, for the lead and for each child that loads the extension. |
 | Every permission `ask` denied and journaled | pi has no permission rules. A dialog that another extension opens while a run is armed is journaled as a blocker. The plugin cannot answer or close it. |
 | `external_directory` allowed for lane worktrees and the review export | Not needed: pi has no directory permission. |
 | `autopilot_merge` checked by the permission hook | The plugin decides as the hook decides an `ask`. In a running run, `--allow merge` allows the merge, and without it the merge is denied and journaled. Outside a run, the user confirms in a dialog. A session that cannot show one is refused. |
@@ -430,7 +426,7 @@ gates to cover the lanes, list this extension for every child in pi's
 
 Every pi session runs in its own extension runtime. A subagent child finds its
 run through its session headers: each child's `parentSession` names its
-parent's session file, up to the armed lead. Each `question` or `parley_*` call
+parent's session file, up to the armed lead. Each `question` or `ask_question` call
 reads the armed runs from storage again, so a child sees a run that its lead
 armed after the child started. The gate fails closed in two cases:
 
@@ -463,7 +459,7 @@ arms the plugin:
 
 | pi run | Kiro Crew |
 | --- | --- |
-| setup round (`question`, `parley_ask`) | one `ask_question` card |
+| setup round (`question`) | one `ask_question` card |
 | 4-minute tick | the work-ledger patrol: read `patrol=` in each `bind` reply; reuse a running patrol through `monitor_update`, and call `monitor_start` with `watch: "work-ledger"` only when none runs |
 | `subagent` write lanes | work-ledger items bound to worker sessions (`session_create`); without `session_create` the run does not start, because an unbound `spawn_run` child cannot report its item `done` |
 | `code-reviewer` subagent | `spawn_run` on a model of another family |
@@ -482,5 +478,4 @@ This package works with these pi packages. Install them next to it.
 | Package | Required | For | Install |
 | --- | --- | --- | --- |
 | `pi-subagents` | yes | the subagent tool that runs the run's write lanes and reviewers | `pi install npm:pi-subagents` |
-| `@srobroek/pi-parley-rounds` | no | parley_ask, which asks the setup round's questions in one panel | `pi install npm:@srobroek/pi-parley-rounds` |
 | `@srobroek/pi-beads-enforcer` | no | the bd gates and per-session actors the lanes' bead claims rely on | `pi install npm:@srobroek/pi-beads-enforcer` |

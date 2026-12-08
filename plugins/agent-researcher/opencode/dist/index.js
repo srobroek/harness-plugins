@@ -84,7 +84,6 @@ var RESERVED_TOOL_PREFIXES = [
   "lsp_",
   "model_roles_",
   "opencode_",
-  "parley_",
   "plugin_audit_",
   "quality_",
   "repomix_",

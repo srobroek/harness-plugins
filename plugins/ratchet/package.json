@@ -50,11 +50,6 @@
         "package": "pi-subagents",
         "for": "the analyzer subagent of each round",
         "required": true
-      },
-      {
-        "package": "@plannotator/pi-extension",
-        "for": "setup approval through the Plannotator Inbox",
-        "required": false
       }
     ],
     "entries": {},

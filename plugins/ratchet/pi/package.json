@@ -25,14 +25,10 @@
     "provenance": true
   },
   "peerDependencies": {
-    "@plannotator/pi-extension": "*",
     "pi-subagents": "*",
     "typebox": "*"
   },
   "peerDependenciesMeta": {
-    "@plannotator/pi-extension": {
-      "optional": true
-    },
     "pi-subagents": {
       "optional": true
     }
