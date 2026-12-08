@@ -8,7 +8,6 @@
 import { existsSync, readFileSync } from "node:fs"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
-import { execInbox } from "./approvals-inbox.ts"
 import { ApprovalAuthority } from "./authority.ts"
 import { APPROVAL_LOST, type Deps, type Outcome, Run } from "./controller.ts"
 import { commandBlocked, writeBlocked } from "./guard.ts"
@@ -204,8 +203,8 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     worktreeRoot: overrides.worktreeRoot,
     runCmd: overrides.runCmd,
     forge: overrides.forge,
-    // An override, even `undefined`, wins; the default talks to the real Inbox.
-    inbox: "inbox" in overrides ? overrides.inbox : execInbox,
+    // The pi dialog is the default channel: Plannotator is dropped. A caller can still inject an Inbox runner.
+    inbox: overrides.inbox,
     registryPrices:
       overrides.registryPrices ??
       (() => {

@@ -12,7 +12,7 @@
       "name": "agent-mechanic",
       "description": "mechanic subagent: cheap, exact mechanical edits (renames, bulk edits, formatting, moving code) that run the given check.",
       "source": "./plugins/agent-mechanic/omp",
-      "version": "0.12.0",
+      "version": "0.12.1",
       "category": "development"
     },
     {
@@ -26,7 +26,7 @@
       "name": "agent-reviewer",
       "description": "A security review skill: trace untrusted input to sinks, tag CWE ids and check cross-boundary dispatch.",
       "source": "./plugins/agent-reviewer/omp",
-      "version": "0.21.0",
+      "version": "0.21.1",
       "category": "development"
     },
     {
@@ -47,7 +47,7 @@
       "name": "build",
       "description": "External-repository worker subagent: clone, follow the target's conventions, edit, verify, and publish only when delegated.",
       "source": "./plugins/build/omp",
-      "version": "0.13.5",
+      "version": "0.13.6",
       "category": "development"
     },
     {
@@ -68,7 +68,7 @@
       "name": "debate",
       "description": "Stress-test a decision from both sides or grill a plan in frontier rounds.",
       "source": "./plugins/debate/omp",
-      "version": "1.3.2",
+      "version": "1.3.3",
       "category": "productivity"
     },
     {
@@ -124,7 +124,7 @@
       "name": "modes",
       "description": "Debug, refactor and concept agents with plan-style mode reminders: root-cause diagnosis in a scratch worktree, behaviour-preserving refactoring, and design iteration.",
       "source": "./plugins/modes/omp",
-      "version": "2.3.0",
+      "version": "2.3.1",
       "category": "development"
     },
     {

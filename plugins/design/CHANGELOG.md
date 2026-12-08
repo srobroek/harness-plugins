@@ -1,3 +1,15 @@
+## design [0.16.3](https://github.com/srobroek/harness-plugins/compare/design--v0.16.2...design--v0.16.3) (2026-12-08)
+
+### Bug Fixes
+
+* **debate,design:** read-only agents say the caller saves the reply ([737b76b](https://github.com/srobroek/harness-plugins/commit/737b76b3ef31c26b24cd5bf0b5cb88c360efb02e)), closes [#438](https://github.com/srobroek/harness-plugins/issues/438)
+
+## design [0.16.2](https://github.com/srobroek/harness-plugins/compare/design--v0.16.1...design--v0.16.2) (2026-12-08)
+
+### Bug Fixes
+
+* name Kiro Crew tools for context7, ask_question and browser ([f068560](https://github.com/srobroek/harness-plugins/commit/f068560fb742b6e81423285b8fc09c3e7cb6a3f1))
+
 ## design [0.16.1](https://github.com/srobroek/harness-plugins/compare/design--v0.16.0...design--v0.16.1) (2026-12-08)
 
 ### Bug Fixes

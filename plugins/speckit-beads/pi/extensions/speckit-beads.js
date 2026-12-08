@@ -3886,6 +3886,7 @@ var SPEC_TOOLS = [
   "edit",
   "write",
   "subagent",
+  "mcp__kirocrew_core__spawn_run",
   "speckit_setup",
   "speckit_start",
   "speckit_commit"

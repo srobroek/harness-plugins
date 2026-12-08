@@ -1,3 +1,15 @@
+## ratchet [1.5.3](https://github.com/srobroek/harness-plugins/compare/ratchet--v1.5.2...ratchet--v1.5.3) (2026-12-08)
+
+### Bug Fixes
+
+* **ratchet,whats-new:** name spawn_run in the cap rule; whats-new caller saves the reply ([2188405](https://github.com/srobroek/harness-plugins/commit/218840565b9d7cbdec31846866d452d8652e85ee)), closes [#441](https://github.com/srobroek/harness-plugins/issues/441)
+
+## ratchet [1.5.2](https://github.com/srobroek/harness-plugins/compare/ratchet--v1.5.1...ratchet--v1.5.2) (2026-12-08)
+
+### Bug Fixes
+
+* **ratchet:** make the pi dialog the default approval channel ([f59ca81](https://github.com/srobroek/harness-plugins/commit/f59ca81b0979ffe58ba826ccf289bae17a1b07a0))
+
 ## ratchet [1.5.1](https://github.com/srobroek/harness-plugins/compare/ratchet--v1.5.0...ratchet--v1.5.1) (2026-12-07)
 
 ### Bug Fixes

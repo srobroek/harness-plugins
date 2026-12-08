@@ -1,3 +1,9 @@
+## modes [2.3.1](https://github.com/srobroek/harness-plugins/compare/modes--v2.3.0...modes--v2.3.1) (2026-12-08)
+
+### Bug Fixes
+
+* name Kiro Crew tools for context7, ask_question and browser ([f068560](https://github.com/srobroek/harness-plugins/commit/f068560fb742b6e81423285b8fc09c3e7cb6a3f1))
+
 ## modes [2.3.0](https://github.com/srobroek/harness-plugins/compare/modes--v2.2.0...modes--v2.3.0) (2026-12-07)
 
 ### Features

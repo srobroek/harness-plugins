@@ -1,3 +1,9 @@
+## debate [1.3.3](https://github.com/srobroek/harness-plugins/compare/debate--v1.3.2...debate--v1.3.3) (2026-12-08)
+
+### Bug Fixes
+
+* **debate,design:** read-only agents say the caller saves the reply ([737b76b](https://github.com/srobroek/harness-plugins/commit/737b76b3ef31c26b24cd5bf0b5cb88c360efb02e)), closes [#438](https://github.com/srobroek/harness-plugins/issues/438)
+
 ## debate [1.3.2](https://github.com/srobroek/harness-plugins/compare/debate--v1.3.1...debate--v1.3.2) (2026-12-05)
 
 ### Bug Fixes

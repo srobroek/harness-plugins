@@ -48,6 +48,7 @@ it:
   - `parley_ask`
   - `parley_wait`
   - `parley_end`
+  - `ask_question`, Kiro Crew's question card (`mcp__kirocrew_core__ask_question` on pi)
 - When a turn ends with a question to the user, the plugin re-prompts the
   session to decide, log the decision and continue. After two re-prompts in a
   row, the plugin logs an issue and waits for the next tick.
