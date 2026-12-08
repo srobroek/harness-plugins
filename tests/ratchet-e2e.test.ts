@@ -70,7 +70,6 @@ describe("toy benchmark run", () => {
       useWt: false,
       worktreeRoot: join(tmp, "wts"),
       pollMs: 100,
-      inbox: undefined, // no real Plannotator Inbox in a test: the pi dialog answers
     })
     await commands.get("ratchet")?.handler("lower the work", ctx)
     const call = async (name: string, params: Record<string, unknown> = {}) => {

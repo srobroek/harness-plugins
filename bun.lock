@@ -58,7 +58,7 @@
     },
     "plugins/agent-mechanic": {
       "name": "agent-mechanic",
-      "version": "0.12.0",
+      "version": "0.12.1",
     },
     "plugins/agent-researcher": {
       "name": "agent-researcher",
@@ -66,7 +66,7 @@
     },
     "plugins/agent-reviewer": {
       "name": "agent-reviewer",
-      "version": "0.21.0",
+      "version": "0.21.1",
     },
     "plugins/agent-seance": {
       "name": "agent-seance",
@@ -86,11 +86,11 @@
     },
     "plugins/autopilot": {
       "name": "autopilot",
-      "version": "2.1.9",
+      "version": "2.1.10",
     },
     "plugins/aws": {
       "name": "aws",
-      "version": "0.11.1",
+      "version": "0.11.2",
     },
     "plugins/beads": {
       "name": "beads",
@@ -98,7 +98,7 @@
     },
     "plugins/build": {
       "name": "build",
-      "version": "0.13.5",
+      "version": "0.13.6",
     },
     "plugins/business-rules": {
       "name": "business-rules",
@@ -118,7 +118,7 @@
     },
     "plugins/code-challenge": {
       "name": "code-challenge",
-      "version": "2.6.0",
+      "version": "2.7.0",
     },
     "plugins/debate": {
       "name": "debate",
@@ -134,11 +134,11 @@
     },
     "plugins/design": {
       "name": "design",
-      "version": "0.15.0",
+      "version": "0.16.2",
     },
     "plugins/docs": {
       "name": "docs",
-      "version": "0.5.3",
+      "version": "0.5.4",
     },
     "plugins/eli5": {
       "name": "eli5",
@@ -154,7 +154,7 @@
     },
     "plugins/journeys": {
       "name": "journeys",
-      "version": "0.6.7",
+      "version": "0.7.1",
     },
     "plugins/lang-go": {
       "name": "lang-go",
@@ -182,11 +182,7 @@
     },
     "plugins/modes": {
       "name": "modes",
-      "version": "2.3.0",
-    },
-    "plugins/parley": {
-      "name": "parley",
-      "version": "0.5.6",
+      "version": "2.3.1",
     },
     "plugins/plugin-audit": {
       "name": "plugin-audit",
@@ -206,7 +202,7 @@
     },
     "plugins/ratchet": {
       "name": "ratchet",
-      "version": "1.5.0",
+      "version": "1.5.2",
     },
     "plugins/remote-workers": {
       "name": "remote-workers",
@@ -226,7 +222,7 @@
     },
     "plugins/speckit-beads": {
       "name": "speckit-beads",
-      "version": "3.3.1",
+      "version": "3.3.2",
     },
     "plugins/statusline": {
       "name": "statusline",
@@ -246,7 +242,7 @@
     },
     "plugins/whats-new": {
       "name": "whats-new",
-      "version": "1.0.1",
+      "version": "1.0.2",
     },
     "plugins/worktrunk": {
       "name": "worktrunk",
@@ -1368,8 +1364,6 @@
     "pacote": ["pacote@21.5.1", "", { "dependencies": { "@gar/promise-retry": "^1.0.0", "@npmcli/git": "^7.0.0", "@npmcli/installed-package-contents": "^4.0.0", "@npmcli/package-json": "^7.0.0", "@npmcli/promise-spawn": "^9.0.0", "@npmcli/run-script": "^10.0.0", "cacache": "^20.0.0", "fs-minipass": "^3.0.0", "minipass": "^7.0.2", "npm-package-arg": "^13.0.0", "npm-packlist": "^10.0.1", "npm-pick-manifest": "^11.0.1", "npm-registry-fetch": "^19.0.0", "proc-log": "^6.0.0", "sigstore": "^4.0.0", "ssri": "^13.0.0", "tar": "^7.4.3" }, "bin": "bin/index.js" }, "sha512-KvcJ9iy3crysCsgqc4+PknH/w6jkrp8JN36mpZBPwNaDRwTfMZD37YzRazNstiZUOhuF5pno9f78n9mEJBavwg=="],
 
     "parent-module": ["parent-module@1.0.1", "", { "dependencies": { "callsites": "^3.0.0" } }, "sha512-GQ2EWRpQV8/o+Aw8YqtfZZPfNRWZYkbidE9k5rpl/hC3vtHHBfGm2Ifi6qWV+coDGkrUKZAxE3Lot5kcsRlh+g=="],
-
-    "parley": ["parley@workspace:plugins/parley"],
 
     "parse-conflict-json": ["parse-conflict-json@5.0.1", "", { "dependencies": { "json-parse-even-better-errors": "^5.0.0", "just-diff": "^6.0.0", "just-diff-apply": "^5.2.0" } }, "sha512-ZHEmNKMq1wyJXNwLxyHnluPfRAFSIliBvbK/UiOceROt4Xh9Pz0fq49NytIaeaCUf5VR86hwQ/34FCcNU5/LKQ=="],
 

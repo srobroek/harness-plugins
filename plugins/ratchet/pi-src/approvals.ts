@@ -4,8 +4,7 @@
  * content hashes, so any change to either makes an earlier approval stale. The key is a digest, not an
  * authority: only `authority.ts` (in memory, keyed) records that the user approved it.
  *
- * A channel is a small interface (`ApprovalChannel`). The pi dialog is one channel; the Plannotator
- * Inbox channel (a separate change) plugs in through the same interface, ahead of the dialog.
+ * A channel is a small interface (`ApprovalChannel`). The pi dialog is the one channel.
  */
 
 import { createHash } from "node:crypto"

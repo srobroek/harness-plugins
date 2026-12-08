@@ -82,7 +82,7 @@ function repo(name: string): string {
 
 const launched: unknown[] = []
 const authority = new ApprovalAuthority()
-const deps: RatchetDeps = { authority, inbox: undefined, launch: (job) => {
+const deps: RatchetDeps = { authority, launch: (job) => {
     launched.push(job)
     return {}
   }, useWt: false }
@@ -352,104 +352,19 @@ describe("tool schema", () => {
   })
 })
 
-describe("the live Inbox is never reached from a test", () => {
-  test("createRatchet without an injected Inbox runner never spawns plannotator: approval falls back to the dialog", async () => {
-    const bin = mkdtempSync(join(tmpdir(), "ratchet-fakebin-"))
-    const marker = join(bin, "spawned")
-    // A stand-in `plannotator` that records that it was started. The guard must keep it from ever running.
-    writeExecutable(join(bin, "plannotator"), `#!/bin/sh\ntouch ${marker}\necho "plannotator 0.29.17"\n`)
-    const savedPath = process.env.PATH
-    const savedGuard = process.env.RATCHET_NO_LIVE_INBOX
-    try {
-      const dir = repo("nolive")
-      const { inbox: _none, ...noInbox } = deps
-      const f = fakePi()
-      createRatchet(f.pi as never, { ...noInbox, worktreeRoot: join(root, "nolive-wt") })
-      const ctx = fakeCtx(dir, f.entries)
-      await f.commands.get("ratchet")?.handler("make score higher", ctx)
-      const init = await f.tools.get("ratchet_init")?.execute("1", initParams("nolive"), undefined, undefined, ctx)
-      if (!init) throw new Error("ratchet_init is not registered")
-      const worktree = (init.details as { worktree: string }).worktree
-      const file = statePath(worktree, "nolive")
-      const s = readState(file)
-      if (!s) throw new Error("no state")
-      s.pilot = { baselineMeans: { score: 10 }, table: [], at: 0 }
-      s.phase = "piloted"
-      writeState(file, s)
-      process.env.PATH = `${bin}:${savedPath ?? ""}`
-      process.env.RATCHET_NO_LIVE_INBOX = "1"
-      const out = await f.tools.get("ratchet_approve")?.execute("2", {}, undefined, undefined, ctx)
-      expect(out).toBeDefined()
-      expect(existsSync(marker)).toBe(false)
-    } finally {
-      process.env.PATH = savedPath
-      if (savedGuard === undefined) delete process.env.RATCHET_NO_LIVE_INBOX
-      else process.env.RATCHET_NO_LIVE_INBOX = savedGuard
-      rmSync(bin, { recursive: true, force: true })
-    }
-  })
-})
-
-describe("S24: the pi dialog is the default approval channel", () => {
-  test("createRatchet without an injected Inbox runner never starts plannotator, even where the live Inbox is allowed", async () => {
-    const bin = mkdtempSync(join(tmpdir(), "ratchet-fakebin-"))
-    const marker = join(bin, "spawned")
-    // A stand-in `plannotator` that records that it was started, then fails so nothing waits on it.
-    writeExecutable(join(bin, "plannotator"), `#!/bin/sh\ntouch ${marker}\nexit 1\n`)
-    const savedPath = process.env.PATH
-    const savedGuard = process.env.RATCHET_NO_LIVE_INBOX
-    const savedNodeEnv = process.env.NODE_ENV
-    try {
-      const dir = repo("dialogdefault")
-      const { inbox: _none, ...noInbox } = deps
-      const f = fakePi()
-      createRatchet(f.pi as never, { ...noInbox, worktreeRoot: join(root, "dialogdefault-wt") })
-      const ctx = fakeCtx(dir, f.entries)
-      await f.commands.get("ratchet")?.handler("make score higher", ctx)
-      const init = await f.tools.get("ratchet_init")?.execute("1", initParams("dialogdefault"), undefined, undefined, ctx)
-      if (!init) throw new Error("ratchet_init is not registered")
-      const worktree = (init.details as { worktree: string }).worktree
-      const file = statePath(worktree, "dialogdefault")
-      const s = readState(file)
-      if (!s) throw new Error("no state")
-      s.pilot = { baselineMeans: { score: 10 }, table: [], at: 0 }
-      s.phase = "piloted"
-      writeState(file, s)
-      // Lift both test guards: only the default wiring may keep plannotator from running.
-      process.env.PATH = `${bin}:${savedPath ?? ""}`
-      delete process.env.RATCHET_NO_LIVE_INBOX
-      process.env.NODE_ENV = "production"
-      const out = await f.tools.get("ratchet_approve")?.execute("2", {}, undefined, undefined, ctx)
-      expect(out).toBeDefined()
-      expect(existsSync(marker)).toBe(false)
-    } finally {
-      process.env.PATH = savedPath
-      if (savedGuard === undefined) delete process.env.RATCHET_NO_LIVE_INBOX
-      else process.env.RATCHET_NO_LIVE_INBOX = savedGuard
-      if (savedNodeEnv === undefined) delete process.env.NODE_ENV
-      else process.env.NODE_ENV = savedNodeEnv
-      rmSync(bin, { recursive: true, force: true })
-    }
-  })
-})
-
 describe("726b.2#8: /ratchet finish cancels an open approval question", () => {
-  test("an Inbox setup question left open is cancelled by /ratchet finish, so ratchet_approve returns", async () => {
+  test("a setup dialog left open is cancelled by /ratchet finish, so ratchet_approve returns", async () => {
     const dir = repo("openq")
     const reads: number[] = []
-    // A fake Inbox whose question is never answered.
-    const inbox: RatchetDeps["inbox"] = async (args) => {
-      if (args[0] === "--version") return { code: 0, stdout: "plannotator 0.29.17\n", stderr: "" }
-      const payload = JSON.parse(args[3] as string) as { body?: string }
-      const prompt = /:::question\n(.*)\n/.exec(payload.body ?? "")?.[1] ?? ""
-      if (args[2] === "send_message") return { code: 0, stdout: JSON.stringify({ message_id: "m1", thread_id: "t1", replayed: false, cursor: "c0", questions: [{ key: "q-1", kind: "choice", prompt }] }), stderr: "" }
-      reads.push(1)
-      return { code: 0, stdout: JSON.stringify({ thread: { messages: [{ id: "m1", questions: [{ key: "q-1", kind: "choice", prompt: "", state: "open", message_id: "m1" }] }] }, cursor: "c1" }), stderr: "" }
-    }
     const f = fakePi()
-    createRatchet(f.pi as never, { ...deps, inbox, worktreeRoot: join(root, "openq-wt") })
-    // A pi dialog fallback must not be asked.
-    const ctx = { ...fakeCtx(dir, f.entries), ui: { ...fakeCtx(dir, f.entries).ui, select: async () => { throw new Error("no dialog") } } }
+    createRatchet(f.pi as never, { ...deps, worktreeRoot: join(root, "openq-wt") })
+    // A pi dialog that is never answered.
+    const base = fakeCtx(dir, f.entries)
+    const never = () => {
+      reads.push(1)
+      return new Promise<never>(() => {})
+    }
+    const ctx = { ...base, ui: { ...base.ui, select: never, custom: never } }
     await f.commands.get("ratchet")?.handler("make score higher", ctx)
     const init = await f.tools.get("ratchet_init")?.execute("1", initParams("openq"), undefined, undefined, ctx)
     if (!init) throw new Error("ratchet_init is not registered")
