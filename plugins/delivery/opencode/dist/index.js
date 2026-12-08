@@ -1787,7 +1787,7 @@ var package_default = {
     companions: [
       {
         package: "pi-subagents",
-        for: "the orchestrator and shepherd agents and the orchestrator's subagent tool"
+        for: "standalone pi only: the orchestrator and shepherd agents and the orchestrator's subagent tool. A Kiro Crew pi session needs none of it: delivery_land and delivery_cleanup run without it, and the orchestrator uses spawn_run"
       },
       {
         package: "pi-web-access",
