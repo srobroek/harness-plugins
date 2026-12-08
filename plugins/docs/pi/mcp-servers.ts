@@ -30,6 +30,10 @@ export default function registerMcpServers(pi: { registerMcpServer(name: string,
       if (value) headers[header] = value
     }
     const registration = Object.keys(headers).length > 0 ? { ...resolved, headers } : resolved
-    pi.registerMcpServer(name, registration)
+    try {
+      pi.registerMcpServer(name, registration)
+    } catch {
+      // pi refuses a name another extension already registered, and exits. Keep that extension's server.
+    }
   }
 }

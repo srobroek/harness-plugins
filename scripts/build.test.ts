@@ -408,14 +408,13 @@ describe("composeAgents", () => {
 })
 
 describe("mcpCopies", () => {
-  test("copies common/.mcp.json to the root of each harness tree", () => {
+  test("copies common/.mcp.json to the root of each harness tree but claude", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "build-mcp-"))
     try {
       mkdirSync(path.join(dir, "common"))
       writeFileSync(path.join(dir, "common", ".mcp.json"), '{"mcpServers":{}}')
       expect(mcpCopies(dir, ["opencode", "claude"])).toEqual([
         { file: path.join(dir, "opencode", ".mcp.json"), contents: '{"mcpServers":{}}' },
-        { file: path.join(dir, "claude", ".mcp.json"), contents: '{"mcpServers":{}}' },
       ])
       expect(mcpCopies(path.join(dir, "none"), ["opencode"])).toEqual([])
     } finally {
