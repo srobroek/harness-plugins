@@ -96,6 +96,8 @@ export const SPEC_RULES: readonly AgentPermission[] = [
   ...SPEC_SHELL_ALLOW.map((pattern) => rule("shell", pattern, "allow")),
   ...SPEC_SHELL_DENY.map((pattern) => rule("shell", pattern, "deny")),
   ...NEVER.map((pattern) => rule("shell", pattern, "deny")),
+  // Standalone pi only: these rules gate `subagent` by helper name. Under Kiro Crew `spawn_run` carries no agent name, so
+  // the guard allows it by tool name alone (SPEC_TOOLS).
   rule("subagent", "*", "deny"),
   ...SPEC_HELPERS.map((name) => rule("subagent", name, "allow")),
 ]
