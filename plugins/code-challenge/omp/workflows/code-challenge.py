@@ -15,7 +15,7 @@ one lens can be rerun without the others:
   those lenses; MERGE reads the other lenses' replies from ``<run_dir>/lenses/``,
   which the WRITE step of the earlier run stored.
 
-Agents are pi-subagents definitions, which ``agent=`` cannot name (it takes a Crew
+Agents are pi agent files, which ``agent=`` cannot name (it takes a Crew
 template), so each prompt points at the agent's .md file under ``args.pkg_root``.
 
 Start it from the skill:

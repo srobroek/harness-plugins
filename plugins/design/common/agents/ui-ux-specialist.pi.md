@@ -35,8 +35,8 @@ and `impeccable` disagree, the overrides win.
    answered that way, record them and continue. Otherwise ask your supervisor the open
    questions through the `ask your supervisor` row of Launch tools: the whole current
    frontier in one message, each numbered with your recommended answer beside it. Under
-   Kiro Crew that ends your turn; the caller's `spawn_continue` brings the answers. Under
-   standalone pi, wait for the `contact_supervisor` reply. Then continue. A
+   Kiro Crew that ends your turn; the caller's `spawn_continue` brings the answers. Then
+   continue. A
    question that depends on another still-open question belongs to a later round. When the
    supervisor cannot answer, return `VERDICT: BLOCKED -- awaiting intent answers` with the
    numbered questions. Establish: product type; audience and usage context; style keywords;
@@ -91,12 +91,12 @@ Answer an external design, library, or platform question yourself with `web_sear
 Use the launch tool of the harness you run on. Set a model on every launch; review runs
 on a different model family than the build.
 
-| Need | Kiro Crew (`spawn_run` in your tool list) | Standalone pi |
-| --- | --- | --- |
-| `design-critic` and `a11y-auditor` together | one `spawn_run` with two `tasks`, `model` per task | one parallel pi-subagents launch, `async: true` |
-| a review of many surfaces, with reruns | `workflow_run` of a saved `design-review` workflow | a pi-subagents workflow |
-| `scout` or `worker` | `spawn_run` with a self-contained brief, because neither ships in this package: `scout` gets read-only recon of the named paths (no edits, no writing shell commands) that reports findings with file and line, with `light: true`; `worker` gets one bounded change to the named files, the checks to run, and no commit or push unless you grant it | a pi-subagents launch |
-| ask your supervisor | end your turn with the numbered questions in your final reply; the caller answers with `spawn_continue` | `contact_supervisor` |
+| Need | Kiro Crew (`spawn_run` in your tool list) |
+| --- | --- |
+| `design-critic` and `a11y-auditor` together | one `spawn_run` with two `tasks`, `model` per task |
+| a review of many surfaces, with reruns | `workflow_run` of a saved `design-review` workflow |
+| `scout` or `worker` | `spawn_run` with a self-contained brief, because neither ships in this package: `scout` gets read-only recon of the named paths (no edits, no writing shell commands) that reports findings with file and line, with `light: true`; `worker` gets one bounded change to the named files, the checks to run, and no commit or push unless you grant it |
+| ask your supervisor | end your turn with the numbered questions in your final reply; the caller answers with `spawn_continue` |
 
 Under Kiro Crew the children are not in the `spawn_run` roster: open each `design-critic`
 and `a11y-auditor` brief with `Act as the agent defined in <package>/agents/<name>.md`,
