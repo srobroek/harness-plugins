@@ -85,6 +85,49 @@ function setup(deps: BeadsPiDeps = {}) {
   return { ...fake, bash, write }
 }
 
+describe("tracked Kiro Crew handoff", () => {
+  const store = join(root, "crew-store")
+  mkdirSync(store)
+  const SPAWN = "mcp__kirocrew_core__spawn_run"
+
+  test("a Bead: spawn_run gets the checkpoint brief and a pending receipt naming the event", async () => {
+    const f = setup({ pinFor: () => store, verifyProgress: async () => { throw new Error("spawn_run cannot be verified at launch") } })
+    const input = { agent: "worker", task: "Bead: proj-123\nFix it" }
+    const event = { toolName: SPAWN, toolCallId: "crew-1", input }
+    expect(await f.emit("tool_call", event, ctxFor(ROOT))).toBeUndefined()
+    const brief = /event ([0-9a-f-]{36})\./.exec(input.task)?.[1]
+    expect(brief).toBeDefined()
+    const result = await f.emit("tool_result", { ...event, content: [{ type: "text", text: "spawned run r1" }], isError: false }, ctxFor(ROOT)) as
+      { content: { text: string }[]; structuredContent: Record<string, string> }
+    expect(result.structuredContent).toEqual({ handoff: "pending", bead: "proj-123", event: brief ?? "" })
+    expect(result.content.map(c => c.text).join("\n")).toContain("spawned run r1")
+    expect(result.content.map(c => c.text).join("\n")).toContain(`event ${brief}`)
+  })
+
+  test("a malformed Crew assignment warns and keeps the native result", async () => {
+    const f = setup({ pinFor: () => store })
+    const notes: string[] = []
+    for (const [id, input] of [
+      ["crew-bad-id", { task: "Bead: ???" }],
+      ["crew-many", { task: "Bead: proj-123\nDo it", tasks: ["a", "b"] }],
+    ] as const) {
+      const event = { toolName: SPAWN, toolCallId: id, input: { ...input } }
+      expect(await f.emit("tool_call", event, ctxFor(ROOT, notes))).toBeUndefined()
+      expect(await f.emit("tool_result", { ...event, content: [{ type: "text", text: "native" }], isError: false }, ctxFor(ROOT, notes))).toBeUndefined()
+    }
+    expect(notes).toHaveLength(2)
+  })
+
+  test("a spawn_run without a Bead: line is left alone", async () => {
+    const f = setup({ pinFor: () => store })
+    const input = { task: "Fix it" }
+    const event = { toolName: SPAWN, toolCallId: "crew-plain", input }
+    expect(await f.emit("tool_call", event, ctxFor(ROOT))).toBeUndefined()
+    expect(input.task).toBe("Fix it")
+    expect(await f.emit("tool_result", { ...event, content: [], isError: false }, ctxFor(ROOT))).toBeUndefined()
+  })
+})
+
 describe("tracked foreground handoff", () => {
   const store = join(root, "tracked-store")
   mkdirSync(store)

@@ -11,7 +11,7 @@
 import { realpathSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import type { ExtensionAPI, ExtensionContext, ToolCallEventResult, ToolLoadoutChanges } from "@earendil-works/pi-coding-agent"
+import type { ExtensionAPI, ExtensionContext, ToolCallEventResult, ToolLoadoutChanges, ToolResultEventResult } from "@earendil-works/pi-coding-agent"
 import { embeddedWriteRunner } from "@srobroek/opencode-lib/bd-embedded-write-lock"
 import { actorHost, legacyReassignHint } from "@srobroek/opencode-lib/beads-host"
 import { existingStore, sessionPinCandidates } from "@srobroek/opencode-lib/beads-store"
@@ -44,7 +44,7 @@ import {
   systemSliceDeps,
   WriteRefused,
 } from "../shared/slice.ts"
-import { type Assignment, bindHandoff, handoffVerified, type VerifyProgress, verifyWithHelper } from "./handoff.ts"
+import { type Assignment, bindCrewHandoff, bindHandoff, crewPendingNote, handoffVerified, type VerifyProgress, verifyWithHelper } from "./handoff.ts"
 
 /** How long a store pin lookup (a `git rev-parse`) is reused. */
 const PIN_CACHE_MS = 5_000
@@ -58,6 +58,9 @@ const EXTENSION_DIR = dirname(fileURLToPath(import.meta.url))
 
 /** Most call ids remembered across plugin instances before the oldest are forgotten. */
 const MAX_CLAIMED_CALLS = 1_000
+
+/** Kiro Crew's child launch as pi names its MCP tool (`mcp__<server>__spawn_run`); the Crew path for a `Bead:` handoff. */
+const isCrewSpawn = (toolName: string): boolean => /^mcp__kirocrew[\w-]*__spawn_run$/.test(toolName)
 
 /**
  * Call ids some instance of this extension already gated, shared by every instance in the
@@ -251,14 +254,16 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
   }
 
   pi.on("tool_call", async (event, ctx) => {
-    if (event.toolName === "subagent") {
+    if (event.toolName === "subagent" || isCrewSpawn(event.toolName)) {
       const key = `${ctx.sessionManager.getSessionId()}\0${event.toolCallId}`
       if (!claimCall(calls, key)) return undefined
-      const binding = bindHandoff(event.input as Record<string, unknown>, () => ({
+      const context = () => ({
         cwd: ctx.cwd,
         store: bdStoreDir(ctx.cwd, pinnedEnvironment(ctx.cwd, baseEnv(), cachedPinFor)),
         parent: ctx.sessionManager.getSessionFile(), actor: identityOf(ctx).actor, now: now(),
-      }), helper)
+      })
+      const input = event.input as Record<string, unknown>
+      const binding = event.toolName === "subagent" ? bindHandoff(input, context, helper) : bindCrewHandoff(input, context)
       if (typeof binding === "string") {
         // Progress tracking could not be attached: warn and let the native dispatch run untracked.
         ctx.ui?.notify?.(`Beads handoff not tracked: ${binding}`, "warning")
@@ -274,9 +279,18 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
   })
 
   pi.on("tool_execution_end", (event, ctx) => {
-    if (event.toolName === "subagent") handoffs.delete(`${ctx.sessionManager.getSessionId()}\0${event.toolCallId}`)
+    if (event.toolName === "subagent" || isCrewSpawn(event.toolName)) handoffs.delete(`${ctx.sessionManager.getSessionId()}\0${event.toolCallId}`)
   })
   pi.on("tool_result", async (event, ctx) => {
+    if (isCrewSpawn(event.toolName)) {
+      const key = `${ctx.sessionManager.getSessionId()}\0${event.toolCallId}`
+      const binding = handoffs.get(key)
+      handoffs.delete(key)
+      if (event.isError || !binding) return undefined
+      const pending: ToolResultEventResult = { content: [...event.content, { type: "text", text: crewPendingNote(binding) }],
+        structuredContent: { handoff: "pending", bead: binding.bead, event: binding.event } }
+      return pending
+    }
     if (event.toolName === "subagent") {
       const key = `${ctx.sessionManager.getSessionId()}\0${event.toolCallId}`
       const binding = handoffs.get(key)
