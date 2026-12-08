@@ -104,6 +104,7 @@ FAILED["commit"] = SHA_A
 PASSED = {"state": "pass", "commit": SHA_A, "steps": [{"id": "s1", "state": "pass"}], "findings": []}
 LANDED = {"landed": ["R1"], "not_landed": [], "gates": "pass", "commit": SHA_A}
 FIXED = {"branch": "b", "gates": "pass", "commit": "c" * 40}
+X153_QUESTIONS = ["Q1", {"id": "Q1", "affected": [{"journey": "j1", "steps": ["S1"]}]}]
 R1 = {"id": "R1", "affected": [{"journey": "j1", "steps": ["s1"]}]}
 
 
@@ -365,6 +366,40 @@ class Reducer(unittest.TestCase):
         plan = self.ns["schedule"](s, "dispatch-coder", ["j1"])
         self.assertEqual((plan["fix"], plan["recheck"], plan["done"]), ([], {}, True))
 
+    def test_x153_question_blocks_only_its_journeys(self):
+        # GPT round 11 (X153): a needs-human finding fails exactly the journeys it is linked to. A question is
+        # linked by the dedupe's affected rows, else by the validator findings that raised it, else by the one
+        # journey the dedupe covered. (name, extra events, question, Q1's journeys, journey states)
+        j2_pass = self.ok("j2", SHA_A, {"t1": "pass"})
+        q_obj = {"id": "Q1", "affected": [{"journey": "j1", "steps": ["s1"]}]}
+        rows = [
+            ("bare id raised by j1", [self.ok("j1", SHA_A, {"s1": "fail"}, ["Q1"]), j2_pass], "Q1",
+             ["j1"], {"j1": "fail", "j2": "pass"}),
+            ("object names j1", [self.ok("j1", SHA_A, {"s1": "fail"}), j2_pass], q_obj,
+             ["j1"], {"j1": "fail", "j2": "pass"}),
+            ("object names j1, j2 raised nothing", [self.ok("j1", SHA_A, {"s1": "pass"}), j2_pass], q_obj,
+             ["j1"], {"j1": "fail", "j2": "pass"}),
+            ("bare id raised by both", [self.ok("j1", SHA_A, {"s1": "fail"}, ["Q1"]),
+                                       self.ok("j2", SHA_A, {"t1": "pass"}, ["Q1"])], "Q1",
+             ["j1", "j2"], {"j1": "fail", "j2": "fail"}),
+            ("bare id raised by none of two", [self.ok("j1", SHA_A, {"s1": "fail"}), j2_pass], "Q1",
+             [], {"j1": "fail", "j2": "pass"}),
+            ("bare id, one journey covered", [self.ok("j1", SHA_A, {"s1": "pass"})], "Q1",
+             ["j1"], {"j1": "fail"}),
+        ]
+        for name, runs, q, linked, journeys in rows:
+            covered = sorted({e["journey"] for e in runs})
+            s = self.play(runs + [{"type": "dedupe_ok", "journeys": covered, "regressions": [],
+                                   "questions": [q]}])
+            f = s["findings"]["Q1"]
+            self.assertEqual(f["status"], "needs-human", name)
+            self.assertEqual(sorted(a[0] for a in f["affected"]), linked, name)
+            for j, state in journeys.items():
+                self.assertEqual(self.ns["journey_state"](s, j), state, (name, j))
+            out = self.ns["summarize"](s, list(journeys))
+            self.assertEqual(out["findings"]["product_questions"], ["Q1"], name)
+            self.assertEqual(ids(out["findings"]["needs_human"]), ["Q1"], name)
+
     def test_x140_scope_table(self):
         # GPT round 9 (X140): a journey's verdict depends only on the steps in scope. Out-of-scope steps,
         # skipped or extra, are ignored; an in-scope skipped step is unobserved and keeps any earlier result.
@@ -466,13 +501,16 @@ class Oracle(unittest.TestCase):
     def oracle(self, events, build):
         # An independent replay over journeys j1 and j2. Finding Ri breaks step sRi of each journey a dedupe
         # linked it to; later dedupes can link more. A blocked or unrun step never counts as passing, and a
-        # product question parks its finding as needs-human for good.
+        # product question parks its finding as needs-human for good. A question links only the journeys the
+        # dedupe names for it, else those whose undeduped findings on this build raised it, else the one journey
+        # the dedupe covered; it fails those journeys and no others.
         status, affected, verified_once, reopened = {}, {}, set(), []
         steps = {j: {} for j in self.JOURNEYS}
         known = {j: [] for j in self.JOURNEYS}
         on = {j: False for j in self.JOURNEYS}
         covered = {j: True for j in self.JOURNEYS}
         blocked = {j: False for j in self.JOURNEYS}
+        raised = {j: set() for j in self.JOURNEYS}
         questions = []
 
         def reopen(r):
@@ -483,9 +521,11 @@ class Oracle(unittest.TestCase):
 
         def ask(r, js):
             if r not in status:
-                status[r], affected[r] = "needs-human", {j: set() for j in js}
+                status[r], affected[r] = "needs-human", {}
             elif status[r] != "gap":
                 status[r] = "needs-human"
+            for j, sts in js.items():
+                affected[r].setdefault(j, set()).update(sts)
             if r not in questions:
                 questions.append(r)
 
@@ -494,6 +534,7 @@ class Oracle(unittest.TestCase):
             if t == "validated" and e["result"]["commit"] == build:
                 j = e["journey"]
                 on[j], covered[j], blocked[j] = True, False, False
+                raised[j] |= {x["id"] for x in e["result"]["findings"]}
                 listed = e["result"]["steps"]
                 # The steps the run is judged on: changed-only names them, smoke is what ran plus what a live
                 # finding needs of j, and full is everything listed.
@@ -520,14 +561,13 @@ class Oracle(unittest.TestCase):
                 blocked[e["journey"]] = True
             elif t == "dedupe_ok":
                 seen = [j for j in e["journeys"] if on[j]]
+                pending = {j: set(raised[j]) for j in seen}
                 for j in seen:
-                    covered[j] = True
+                    covered[j], raised[j] = True, set()
                 for g in e["regressions"]:
                     r, rows = g["id"], {a["journey"]: set(a["steps"]) for a in g["affected"]}
                     if g.get("triage") == "product-question":
-                        ask(r, [])
-                        for j, sts in rows.items():
-                            affected[r].setdefault(j, set()).update(sts)
+                        ask(r, rows)
                         continue
                     if r not in status:
                         status[r], affected[r] = "open", rows
@@ -537,7 +577,13 @@ class Oracle(unittest.TestCase):
                     if status[r] not in ("gap", "needs-human"):
                         reopen(r)
                 for q in e.get("questions") or []:
-                    ask(q, seen)
+                    if isinstance(q, dict):
+                        q, links = q["id"], {a["journey"]: set(a["steps"]) for a in q["affected"]}
+                    else:
+                        links = {j: set() for j in seen if q in pending[j]}
+                    if not links and q not in status and len(seen) == 1:
+                        links = {seen[0]: set()}
+                    ask(q, links)
                 for r, v in status.items():
                     if v == "pending" and all(on[j] and covered[j] and not blocked[j]
                                               and all(steps[j].get(st) == "pass" for st in sts)
@@ -550,7 +596,7 @@ class Oracle(unittest.TestCase):
                 if e["ok"]:
                     build = e["commit"]
                     for j in self.JOURNEYS:
-                        steps[j], on[j] = {}, False
+                        steps[j], on[j], raised[j] = {}, False, set()
                 for r, v in status.items():
                     if v == "fixing":
                         status[r] = "pending" if e["ok"] and r in e["landed"] else "open"
@@ -588,7 +634,8 @@ class Oracle(unittest.TestCase):
                 if mode == "changed-only":
                     mode = "changed-only(" + ",".join("s" + r for r in (some(self.POOL, 0.5) or ["R1"])) + ")"
                 out.append({"type": "validated", "journey": rng.choice(self.JOURNEYS), "mode": mode,
-                            "result": {"commit": commit, "steps": steps, "findings": []}})
+                            "result": {"commit": commit, "steps": steps,
+                                       "findings": [{"id": r} for r in some(self.POOL, 0.3)]}})
             elif roll < 0.43:
                 out.append({"type": "validator_failed", "journey": rng.choice(self.JOURNEYS),
                             "kind": rng.choice(["crash", "timeout", "blocked"])})
@@ -600,8 +647,12 @@ class Oracle(unittest.TestCase):
                     if rng.random() < 0.1:
                         reg["triage"] = "product-question"
                     regs.append(reg)
+                # A question is a bare id, or an object that names the journeys and steps it affects.
+                qs = [q if rng.random() < 0.5 else {"id": q, "affected": [
+                    {"journey": j, "steps": ["s" + q]} for j in (some(self.JOURNEYS, 0.5) or [rng.choice(self.JOURNEYS)])]}
+                    for q in some(self.POOL, 0.12)]
                 out.append({"type": "dedupe_ok", "journeys": some(self.JOURNEYS, 0.8), "regressions": regs,
-                            "questions": some(self.POOL, 0.06)})
+                            "questions": qs})
             elif roll < 0.67:
                 out.append({"type": "dedupe_failed"})
             elif roll < 0.82:
@@ -658,7 +709,9 @@ class Oracle(unittest.TestCase):
                 last = lands[-1]
                 after = events[last + 1:]
                 self.assertFalse(any(e["type"] == "dedupe_ok" and r in ids(e["regressions"]) for e in after), seed)
-                self.assertFalse(any(e["type"] == "dedupe_ok" and r in e["questions"] for e in events), seed)
+                self.assertFalse(any(e["type"] == "dedupe_ok" and r in [q["id"] if isinstance(q, dict) else q
+                                                                        for q in e["questions"]]
+                                     for e in events), seed)
                 for j, sts in affected[r].items():
                     self.assertFalse(s["journeys"][j]["blocked"], (seed, r, j))
                     for st in sts:
@@ -1141,6 +1194,7 @@ class JourneyCampaignWorkflow(unittest.TestCase):
         cases += [scenario.x132_question(True), scenario.x132_question(False)]
         cases += [scenario.x140({"S2": "pass"}), scenario.x140({"S1": "skipped", "S2": "pass"}),
                   scenario.x140({"S2": "skipped"})]
+        cases += [scenario.x153(q) for q in X153_QUESTIONS] + [scenario.x153("Q1", both=False)]
         cases += [scenario.random_scenario(seed) for seed in range(12)]
         failing = [scenario.report_only(r) for r in (None, {"raise": "x"}, {"timeout": "t"}, {})]
         for path in SHIPPED:
@@ -1161,6 +1215,31 @@ class JourneyCampaignWorkflow(unittest.TestCase):
                     self.assertEqual(crew["result"]["findings"][key], stub["findings"][key], (path, n, key))
                 for key in ("per_journey", "hard_stop", "build", "iterations"):
                     self.assertEqual(crew["result"][key], stub[key], (path, n, key))
+
+    def test_x153_question_fails_only_its_journey(self):
+        # GPT round 11 (X153): j1's product question Q1 fails j1 alone; j2 keeps the pass it has run alone.
+        for path in SHIPPED:
+            alone = asyncio.run(load_from(path)(ScenarioCtx(scenario.x153("Q1", both=False))))
+            self.assertEqual(alone["per_journey"], {"j2": "pass"}, path)
+            for q in X153_QUESTIONS:
+                out = asyncio.run(load_from(path)(ScenarioCtx(scenario.x153(q))))
+                self.assertEqual(out["per_journey"], {"j1": "fail", "j2": "pass"}, (path, q))
+                self.assertEqual(ids(out["findings"]["needs_human"]), ["Q1"], (path, q))
+                self.assertEqual(out["findings"]["product_questions"], ["Q1"], (path, q))
+
+    def test_x153_crew_runner_question_fails_only_its_journey(self):
+        py = crew_python()
+        if not py:
+            self.skipTest("Kiro Crew's Python is not installed; set KIROCREW_PYTHON")
+        for path in SHIPPED:
+            crew = run_crew(py, path, scenario.x153("Q1", both=False))
+            self.assertTrue(crew["ok"], (path, crew))
+            self.assertEqual(crew["result"]["per_journey"], {"j2": "pass"}, path)
+            for q in X153_QUESTIONS:
+                crew = run_crew(py, path, scenario.x153(q))
+                self.assertTrue(crew["ok"], (path, q, crew))
+                self.assertEqual(crew["result"]["per_journey"], {"j1": "fail", "j2": "pass"}, (path, q))
+                self.assertEqual(ids(crew["result"]["findings"]["needs_human"]), ["Q1"], (path, q))
 
     def test_x150_crew_runner_smoke_skip_passes_without_recheck(self):
         py = crew_python()

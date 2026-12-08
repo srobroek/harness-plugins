@@ -235,3 +235,18 @@ def x150(mode, steps, fix_loop="report-only"):
         },
         "prefix": {"revalidate": run(0, steps), "dedupe": dedupe()},
     }
+
+
+def x153(question, both=True):
+    """GPT round 11 (X153): j1 fails S1 and raises product question Q1; j2 passes S2. Only the dedupe's question
+    form varies: a bare id, or an object naming j1. Q1 must fail j1 alone and leave j2's pass."""
+    exact = {
+        "validate:j2": run(0, {"S2": "pass"}),
+        "dedupe:0": {"regressions": [], "product_questions": [question] if both else [], "environment_spike": False},
+        "report": REPORT,
+    }
+    journeys = ["j2"]
+    if both:
+        exact["validate:j1"] = run(0, {"S1": "fail"}, ["Q1"])
+        journeys = ["j1", "j2"]
+    return {"args": args(fix_loop="report-only", lanes=[{"profile": "web", "journeys": journeys}]), "exact": exact}

@@ -36,7 +36,7 @@ DEDUPE = {
     "type": "object",
     "properties": {
         "regressions": {"type": "array", "items": {"type": "object"}},
-        "product_questions": {"type": "array", "items": {"type": "string"}},
+        "product_questions": {"type": "array", "items": {"type": ["object", "string"]}},
         "environment_spike": {"type": "boolean"},
         "tracker_ids": {"type": "array", "items": {"type": "string"}},
         "commit": {"type": "string"},
@@ -264,10 +264,16 @@ def _on_validator_failed(s, e):
 
 
 def _on_dedupe_ok(s, e):
-    covered = []
+    covered, raised = [], {}
     for j in e.get("journeys") or []:
         jr = s["journeys"].get(str(j))
         if jr is not None and jr["build"] == s["build"]:
+            # The finding ids each covered journey's validators raised on this build: what links a bare question.
+            for r in jr["undeduped"]:
+                for f in r.get("findings") or []:
+                    fid = f.get("id") if isinstance(f, dict) else f
+                    if isinstance(fid, str) and fid and str(j) not in raised.setdefault(fid, []):
+                        raised[fid].append(str(j))
             jr["undeduped"] = []
             covered.append(str(j))
     for reg in e.get("regressions") or []:
@@ -290,13 +296,14 @@ def _on_dedupe_ok(s, e):
         }
         s["order"].append(fid)
     for q in e.get("questions") or []:
-        # A bare id names no steps: a new one is pinned to the journeys this dedupe covered.
+        # A question fails only the journeys it is linked to: those the dedupe names for it, else those whose
+        # validators raised it, else the one journey this dedupe covered. Unlinked, it is reported and fails none.
         qid = q.get("id") if isinstance(q, dict) else q
         if not qid:
             continue
-        rows = _affected(q) if isinstance(q, dict) else []
-        if not rows and qid not in s["findings"]:
-            rows = [(j, []) for j in covered]
+        rows = (_affected(q) if isinstance(q, dict) else []) or [(j, []) for j in raised.get(qid, [])]
+        if not rows and qid not in s["findings"] and len(covered) == 1:
+            rows = [(covered[0], [])]
         _ask(s, qid, rows, f"product question on {s['build']}; needs a person's decision")
     if e.get("spike"):
         s["spike"] = True
@@ -627,7 +634,8 @@ async def workflow(ctx):
                 f"run file, reindex once with journeys_index, commit the journeys dir once per {convention}. Return "
                 "every unique suspected-regression as {id, affected: [{journey, steps}], expected, observed, "
                 "evidence, repro}, where affected lists every journey the defect broke with the ids of its failed "
-                "steps; the ids of product-question findings; and environment_spike true when environment findings "
+                "steps; every product question as {id, affected: [{journey, steps}]}, listing only the journeys "
+                "that raised it; and environment_spike true when environment findings "
                 f"dominate. Build {state['build']}. Validator results: {results}",
                 label=f"dedupe:{state['iteration']}", model=m.get("strong"), cwd=repo, schema=DEDUPE,
             )
