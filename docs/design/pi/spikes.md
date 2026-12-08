@@ -42,7 +42,7 @@ What remains for our own extension: a per-child actor, claim before work, store 
 
 ## cc-safety-net vs our safety plugin
 
-Model-run probes used `omp -p --no-extensions -e <bundle>`; each had a control run without `-e` that did not block. Safety blocked attributed commits, and an ask in print mode failed closed. Worktrunk blocked `wt merge develop` without `--no-squash --no-ff`. Trunk-dev blocked a non-Conventional commit in a release repository. `dep_scan` ran. Quality, Journeys, Repomix and whats-new tools registered. Parley returned `unavailable` without a TUI. cc-safety-net blocked `git push --mirror`.
+Model-run probes used `omp -p --no-extensions -e <bundle>`; each had a control run without `-e` that did not block. Safety blocked attributed commits, and an ask in print mode failed closed. Worktrunk blocked `wt merge develop` without `--no-squash --no-ff`. Trunk-dev blocked a non-Conventional commit in a release repository. `dep_scan` ran. Quality, Journeys, Repomix and whats-new tools registered. cc-safety-net blocked `git push --mirror`.
 
 
 | Gate | Cases | cc-safety-net blocks | ours blocks or asks |
@@ -76,7 +76,7 @@ browser-loop drives a Kernel cloud browser and needs `KERNEL_API_KEY`; its READM
 
 glimpseui 0.8.1 is a native WebView window library with a pi skill, not an always-on extension. `pi install npm:glimpseui` took about 2 minutes, and its `postinstall` script needed approval, so the macOS host binary had to be built by hand (`npm run build:macos`, a 213 KB arm64 binary). A script-driven form that auto-submitted after 2 s returned `{"choice":"blue","name":"Ada"}`, so the JSON bridge works. A model-driven run on Haiku 5.5 opened a choice window, but nobody answered it, and it timed out after 180 s.
 
-It can complement parley for rich one-off windows on the Mac. It does not replace parley's round lifecycle (recommendations, notes, deferral, persistence) or the design plugin's rendered-surface review. Headless Linux servers are unsupported in practice, and over SSH the window opens on the remote host. The last code release was in May; 9 issues are open. Verdict: trial on the Mac only.
+It can show rich one-off windows on the Mac. It does not replace the design plugin's rendered-surface review. Headless Linux servers are unsupported in practice, and over SSH the window opens on the remote host. The last code release was in May; 9 issues are open. Verdict: trial on the Mac only.
 
 ## pi-mcp-adapter vs built-in MCP
 

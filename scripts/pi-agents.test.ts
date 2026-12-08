@@ -146,6 +146,9 @@ describe("a read-only Pi agent hands files back through output", () => {
   })
 
   test.each([
+    "beads/ledger-auditor",
+    "code-challenge/code-challenger",
+    "code-challenge/refactor-challenger",
     "debate/council-advocate",
     "debate/council-architect",
     "debate/council-pragmatist",
@@ -260,6 +263,13 @@ test("a bound pi delivery agent reports a readiness result with a status that wa
     expect({ readme, text: readFileSync(path.join(PLUGINS, "delivery", readme), "utf8") }).not.toMatchObject({
       text: expect.stringMatching(/to the interactive session as a progress report/),
     })
+})
+
+test("the delivery shepherd says the caller saves its output file, not pi-subagents", () => {
+  for (const form of ["common/agents/shepherd.pi.md", "pi/agents/shepherd.md"]) {
+    const body = readFileSync(path.join(PLUGINS, "delivery", form), "utf8")
+    expect({ form, rule: body.includes(OUTPUT_FILE_RULE), legacy: body.includes("pi-subagents saves it there") }).toEqual({ form, rule: true, legacy: false })
+  }
 })
 
 test("no two pi packages ship different agents of one name", () => {

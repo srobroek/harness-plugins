@@ -47,10 +47,6 @@ process.env.BEADS_NODE_ID = "testhost"
 // so every test resolves stores with the same stand-in; a test that needs another sets its own.
 setDefaultStoreResolverForTests(nearestBeadsStore)
 
-// Ratchet: no test may reach the person's live Plannotator Inbox. The plugin's default Inbox runner refuses to spawn
-// `plannotator` while this is set (plugins/ratchet/pi-src/approvals-inbox.ts); a test that wants an Inbox injects a fake.
-process.env.RATCHET_NO_LIVE_INBOX = "1"
-
 // child-gates: under Kiro Crew every subagent launch is refused (plugins/child-gates/pi-src/child-gates/crew.ts). A test
 // run from a Crew-gated pi inherits the variable; a test that wants Crew passes its own `env`.
 delete process.env.KIROCREW_PI_GATE_SESSION

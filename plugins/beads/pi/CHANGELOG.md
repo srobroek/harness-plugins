@@ -1,3 +1,9 @@
+## beads [2.7.4](https://github.com/srobroek/harness-plugins/compare/beads--v2.7.3...beads--v2.7.4) (2026-12-08)
+
+### Bug Fixes
+
+* **beads:** track Bead: handoffs over Kiro Crew spawn_run (S36 G3) ([2074742](https://github.com/srobroek/harness-plugins/commit/2074742fe4360e9d9b33639788ef12811a08d86e)), closes [#438](https://github.com/srobroek/harness-plugins/issues/438)
+
 ## beads [2.7.3](https://github.com/srobroek/harness-plugins/compare/beads--v2.7.2...beads--v2.7.3) (2026-12-07)
 
 ## beads [2.7.2](https://github.com/srobroek/harness-plugins/compare/beads--v2.7.1...beads--v2.7.2) (2026-12-07)
