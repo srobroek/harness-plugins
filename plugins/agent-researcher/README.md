@@ -69,6 +69,18 @@ pi-lens keeps `ast_grep_*` tools inactive until `pi_lens_activate_tools` runs; t
 
 Pi `researcher` has no `write` or `edit`. Its definition sets `output: research.md`, so pi-subagents saves its final reply as `research.md` under the run's artifact directory. To save the report in the project, pass an absolute path as the `output` option of the `subagent` call.
 
+## Kiro Crew
+
+Under Kiro Crew, pi's `subagent` tool is blocked, so these pi launches do not apply.
+
+- One researcher: `spawn_run` with the question in `task` and `model` set. Several
+  independent questions: one `tasks[]` wave, each entry with its own `model`.
+- Research in phases that may rerun: `workflow_run`.
+- Research on a remote host: `session_create` with `crew` and `work_item`, from the owner's
+  conductor only.
+- There is no `output` option: the reply is the run's result, and the caller saves it.
+- A `DELEGATE <agent>: <task>` line goes to the dispatcher, which spawns the helper the same way.
+
 ## Install
 Install the Pi package from npm:
 

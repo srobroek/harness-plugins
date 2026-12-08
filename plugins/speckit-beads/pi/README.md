@@ -304,6 +304,12 @@ write tool. Both declare `acceptanceRole: read-only`, so pi-subagents asks them 
 writer's acceptance report. pi-subagents saves the reply to `<id>.md` in the output
 directory of the run.
 
+Under Kiro Crew, where pi's `subagent` tool is blocked, spawn them with `spawn_run`:
+one `tasks[]` entry per independent step, each with its own `model`, and the agent's
+name, the step's bead id and its `mode:` or `scope:` in the task text. A review runs on a
+model family other than the implementer's. The reply comes back as the run's result, not
+as a saved `<id>.md`.
+
 `speckit-verify` is composed by `bun run build` from `agents.src/speckit-verify.md` and
 the evidence and report parts of the shared review core (`lib/src/review-core.md`);
 edit the source, not `agents/`. Its reply starts with `VERDICT: PASS|GAPS`.

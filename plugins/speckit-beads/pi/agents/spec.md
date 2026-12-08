@@ -44,7 +44,9 @@ When the user points at a decision record (`docs/adr/` or `docs/decisions/`), re
 
 ## Helpers
 
-Spawn them with the `subagent` tool:
+Spawn them as subagents. Set the model on every launch, and run `speckit-verify` on a model family other than the one that wrote what it checks. Under Kiro Crew, call `spawn_run`: helpers that do not depend on each other go in one `tasks[]` wave, each entry with its own `model`, and a single quick lookup is one task. A phase chain that must rerun parts goes to `workflow_run`. Kiro Crew does not list these agents, so put the helper's name and role in the task text. In standalone pi, use the `subagent` tool with the helper's name and `model` set.
+
+The helpers:
 
 - `scout`: codebase lookups that need more than a few reads.
 - `researcher`: an external question the repository cannot answer.
