@@ -434,12 +434,7 @@ test("deliverySettings reads the delivery key's gitlabHosts and warns when that 
   expect(deliverySettings(join(scratch("absent"), "settings.json"))).toEqual({ gitlabHosts: [], confirm: true, warning: undefined })
 })
 
-// A Kiro Crew pi session has no pi-subagents: the tools here never need it, so the companion stays
-// optional, and its description says it serves standalone pi and names the Crew path (spawn_run).
-test("pi-subagents is an optional companion for standalone pi that names the Kiro Crew path", () => {
-  const companion = pkg["agent-plugins"].companions.find((entry) => entry.package === "pi-subagents")
-  expect(companion).toBeDefined()
-  expect(companion && "required" in companion ? companion.required : false).toBe(false)
-  expect(companion?.for).toContain("standalone pi")
-  expect(companion?.for).toContain("spawn_run")
+// The tools here never need pi-subagents, in standalone pi or under Kiro Crew (S37-d), so no companion pin.
+test("delivery does not pin pi-subagents as a companion", () => {
+  expect(pkg["agent-plugins"].companions.some((entry) => entry.package === "pi-subagents")).toBe(false)
 })
