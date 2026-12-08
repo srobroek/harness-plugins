@@ -1,3 +1,5 @@
+## dep-update [1.0.2](https://github.com/srobroek/harness-plugins/compare/dep-update--v1.0.1...dep-update--v1.0.2) (2026-12-08)
+
 ## dep-update [1.0.1](https://github.com/srobroek/harness-plugins/compare/dep-update--v1.0.0...dep-update--v1.0.1) (2026-12-05)
 
 ### Bug Fixes

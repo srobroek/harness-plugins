@@ -1,3 +1,9 @@
+## agent-reviewer [0.21.2](https://github.com/srobroek/harness-plugins/compare/agent-reviewer--v0.21.1...agent-reviewer--v0.21.2) (2026-12-08)
+
+### Bug Fixes
+
+* **agent-reviewer:** gate the Kiro Crew pr-reviewer child and drop pi-subagents output wording ([125ccd2](https://github.com/srobroek/harness-plugins/commit/125ccd292df48139ecc85a008e3906c260b164aa)), closes [#438](https://github.com/srobroek/harness-plugins/issues/438)
+
 ## agent-reviewer [0.21.1](https://github.com/srobroek/harness-plugins/compare/agent-reviewer--v0.21.0...agent-reviewer--v0.21.1) (2026-12-08)
 
 ## agent-reviewer [0.21.0](https://github.com/srobroek/harness-plugins/compare/agent-reviewer--v0.20.0...agent-reviewer--v0.21.0) (2026-12-07)

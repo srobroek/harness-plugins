@@ -114,6 +114,8 @@ Set the model on every launch, and run a review on a different model family from
 
 Kiro Crew does not load these Pi agent files. Put the agent's brief and its read-only rule in the task text.
 
+Known gap: under Kiro Crew, a `pr-reviewer` `spawn_run` child is not gated. Crew gives a Pi child no agent identity: no agent name, and a random `subagent:<id>` session key. Its task can also quote any brief. So the Pi extension cannot tell the reviewer from an orchestrator that forwards the reviewer brief, and it leaves every Crew session alone. Under Crew the read-only rule is prompt guidance only. The gate still holds a standalone Pi `pr-reviewer` child that pi-subagents starts.
+
 ## Pi `git_read` tool
 
 The Pi extension registers `git_read`, a read-only git tool for a reviewer subagent that has no shell. In Pi it starts inactive. A child gets it when its `tools` list names `git_read` and its `subagentOnlyExtensions` loads this package. None of this plugin's agents lists it: `code-reviewer` and `security-auditor` read git through `bash`, and `pr-reviewer` reviews only through its two `gh` reads.

@@ -1,3 +1,5 @@
+## herdr-core [1.1.2](https://github.com/srobroek/harness-plugins/compare/herdr-core--v1.1.1...herdr-core--v1.1.2) (2026-12-08)
+
 ## herdr-core [1.1.1](https://github.com/srobroek/harness-plugins/compare/herdr-core--v1.1.0...herdr-core--v1.1.1) (2026-12-05)
 
 ### Bug Fixes
