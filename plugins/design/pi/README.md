@@ -495,6 +495,5 @@ This package works with these pi packages. Install them next to it.
 
 | Package | Required | For | Install |
 | --- | --- | --- | --- |
-| `pi-subagents` | yes | the design agents, /design-review and /council-product | `pi install npm:pi-subagents` |
 | `pi-web-access` | yes | web search and fetch in ui-ux-specialist, design-critic and a11y-auditor | `pi install npm:pi-web-access` |
 | `@srobroek/pi-debate` | yes | council-advocate and council-skeptic in /council-product | `pi install npm:@srobroek/pi-debate` |

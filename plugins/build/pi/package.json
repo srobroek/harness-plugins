@@ -25,7 +25,6 @@
   "peerDependencies": {
     "@srobroek/pi-repomix": "*",
     "pi-lens": "*",
-    "pi-subagents": "*",
     "pi-web-access": "*"
   },
   "peerDependenciesMeta": {
@@ -33,9 +32,6 @@
       "optional": true
     },
     "pi-lens": {
-      "optional": true
-    },
-    "pi-subagents": {
       "optional": true
     },
     "pi-web-access": {

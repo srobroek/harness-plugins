@@ -13,12 +13,6 @@
       "omp",
       "pi"
     ],
-    "companions": [
-      {
-        "package": "pi-subagents",
-        "for": "the council in standalone pi; Kiro Crew uses spawn_run"
-      }
-    ],
     "scope": "global",
     "entries": {
       "index": "index"

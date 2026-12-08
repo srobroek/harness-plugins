@@ -194,6 +194,17 @@ test("every npm package a plugin's Pi agents load is a required companion of tha
   }
 })
 
+// pi-subagents is a standalone-pi extra, never a required companion: Kiro Crew spawns children itself.
+test("no plugin that ships a Pi agent pins pi-subagents as a companion", () => {
+  for (const plugin of new Set(agents.map((agent) => agent.plugin))) {
+    const manifest = JSON.parse(readFileSync(path.join(PLUGINS, plugin, "package.json"), "utf8")) as {
+      "agent-plugins"?: { companions?: { package: string }[] }
+    }
+    const pinned = (manifest["agent-plugins"]?.companions ?? []).map((companion) => companion.package).filter((name) => name === "pi-subagents")
+    expect({ plugin, pinned }).toEqual({ plugin, pinned: [] })
+  }
+})
+
 /** Every agent file a shipped pi tree carries, as `<plugin>/<file>`: what pi-subagents loads from `subagents.agents`. */
 const shippedPiAgentFiles = () => [...new Bun.Glob("*/pi/agents/*.md").scanSync(PLUGINS)].filter((file) => !file.endsWith(".chain.md")).sort()
 

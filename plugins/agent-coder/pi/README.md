@@ -133,7 +133,6 @@ This package works with these pi packages. Install them next to it.
 
 | Package | Required | For | Install |
 | --- | --- | --- | --- |
-| `pi-subagents` | yes | the subagent tool | `pi install npm:pi-subagents` |
 | `pi-lens` | yes | code-intelligence tools for the subagent | `pi install npm:pi-lens` |
 | `pi-web-access` | yes | web search and fetch tools for the subagent | `pi install npm:pi-web-access` |
 | `@srobroek/pi-code-quality` | yes | read-only test report analysis tools | `pi install npm:@srobroek/pi-code-quality` |
