@@ -458,11 +458,13 @@ async def workflow(ctx):
             "it was seen at. Do not edit files."
         )
 
+    RUBRIC = "Also apply the Crew design-critique skill: its four categories and its NN/g 0-4 severity. "
+
     async def judge(s, changed, ev, tag, phase, prior=None):
         url = s.get("url")
         text = brief(s, changed, ev, prior)
         crit, aud = await ctx.parallel([
-            lambda: ctx.agent(_act(root, "design-critic") + text, label=f"critic{tag}:{url}", phase=phase,
+            lambda: ctx.agent(_act(root, "design-critic") + RUBRIC + text, label=f"critic{tag}:{url}", phase=phase,
                               model=models["strong"], cwd=repo, schema=VERDICT),
             lambda: ctx.agent(_act(root, "a11y-auditor") + text, label=f"a11y{tag}:{url}", phase=phase,
                               model=models["strong"], cwd=repo, schema=VERDICT),

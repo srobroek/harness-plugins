@@ -15,7 +15,7 @@ const SANDBOX_BUILTINS =
   "Exception BaseException ValueError TypeError KeyError IndexError RuntimeError StopIteration " +
   "StopAsyncIteration ArithmeticError ZeroDivisionError AttributeError LookupError " +
   "AssertionError NotImplementedError OverflowError RecursionError TimeoutError"
-const SHIPPED = [WORKFLOW, join(import.meta.dir, "..", "pi", "workflows", "design-review.py")]
+const SHIPPED: [string, string] = [WORKFLOW, join(import.meta.dir, "..", "pi", "workflows", "design-review.py")]
 
 const HARNESS = `
 import asyncio, builtins, json, sys
@@ -135,6 +135,14 @@ test("fix omitted or false starts no writer", () => {
     expect(r.calls.filter((c) => c.label.startsWith("tweak"))).toHaveLength(0)
     expect(r.result?.fix.status).toBe("off")
   }
+})
+
+test("the critic applies the design-critique rubric and the auditor does not", () => {
+  const r = run({}, [...REVIEW])
+  const critic = r.calls.find((c) => c.label.startsWith("critic:"))?.prompt ?? ""
+  const a11y = r.calls.find((c) => c.label.startsWith("a11y:"))?.prompt ?? ""
+  expect(critic).toContain("design-critique skill: its four categories and its NN/g 0-4 severity")
+  expect(a11y).not.toContain("design-critique skill")
 })
 
 test("overlapping routes share one writer and one deduplicated fix", () => {
@@ -914,6 +922,7 @@ test("X143-2: a defect seen at two widths needs a PASS at each, and the recheck 
 })
 
 test("Crew and pi ship the same workflow byte for byte", () => {
-  const [crew, pi] = SHIPPED.map((path) => readFileSync(path))
+  const crew = readFileSync(SHIPPED[0])
+  const pi = readFileSync(SHIPPED[1])
   expect(pi.equals(crew)).toBe(true)
 })
