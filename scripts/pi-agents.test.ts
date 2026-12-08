@@ -146,6 +146,7 @@ describe("a read-only Pi agent hands files back through output", () => {
   })
 
   test.each([
+    "beads/ledger-auditor",
     "code-challenge/code-challenger",
     "code-challenge/refactor-challenger",
     "debate/council-advocate",
