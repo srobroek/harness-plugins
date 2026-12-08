@@ -1,9 +1,17 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import agentReviewer from "./index.ts"
-import { COMMAND_REASON, prReviewerBlockReason, READ_REASON, skillDirectories, TOOL_REASON } from "./pr-reviewer-gate.ts"
+import {
+  COMMAND_REASON,
+  CREW_GATE_ENV,
+  PR_REVIEWER_TAG,
+  prReviewerBlockReason,
+  READ_REASON,
+  skillDirectories,
+  TOOL_REASON,
+} from "./pr-reviewer-gate.ts"
 
 const SKILLS = "/pkgs/quality/skills"
 const prompt = [
@@ -157,5 +165,46 @@ describe("agent-reviewer pi extension", () => {
     expect(register("code-reviewer")(call, ctx('<active_agent name="code-reviewer"/>', "/p.jsonl"))).toBeUndefined()
     // OMP may name a child session after its agent; only the pi-subagents tag engages the gate.
     expect(register("pr-reviewer")(call, ctx("plain prompt", "/p.jsonl"))).toBeUndefined()
+  })
+
+  describe("a Kiro Crew spawn_run child", () => {
+    const crewCtx = (...userTexts: unknown[]) => ({
+      cwd: "/repo",
+      getSystemPrompt: () => "[AGENT SYSTEM PROMPT]\n# Kiro Crew Worker",
+      sessionManager: {
+        getHeader: () => ({ type: "session", id: "c" }),
+        getEntries: () =>
+          userTexts.map((content, i) => ({ type: "message", id: `m${i}`, message: { role: "user", content } })),
+      },
+    })
+    const task = `${PR_REVIEWER_TAG}\nReview PR 7 in o/r.`
+    const saved = process.env[CREW_GATE_ENV]
+    beforeEach(() => {
+      process.env[CREW_GATE_ENV] = "s"
+    })
+    afterEach(() => {
+      if (saved === undefined) delete process.env[CREW_GATE_ENV]
+      else process.env[CREW_GATE_ENV] = saved
+    })
+
+    test("is gated when its task opens with the pr-reviewer tag line", () => {
+      const hook = register(undefined)
+      expect(hook({ toolName: "bash", input: { command: "cat .env" } }, crewCtx(task))).toEqual({ block: true, reason: COMMAND_REASON })
+      expect(hook({ toolName: "mcp__kirocrew_core__spawn_run", input: {} }, crewCtx([{ type: "text", text: task }]))).toEqual({
+        block: true,
+        reason: TOOL_REASON,
+      })
+      expect(hook({ toolName: "bash", input: { command: "gh pr diff 7 --repo o/r" } }, crewCtx(task))).toBeUndefined()
+    })
+
+    test("is left alone without the tag line, outside Kiro Crew, or when only a later message carries it", () => {
+      const hook = register(undefined)
+      const call = { toolName: "bash", input: { command: "cat .env" } }
+      expect(hook(call, crewCtx("Review PR 7 in o/r."))).toBeUndefined()
+      expect(hook(call, crewCtx(`Quote: ${PR_REVIEWER_TAG} inline`))).toBeUndefined()
+      expect(hook(call, crewCtx("Review PR 7.", task))).toBeUndefined()
+      delete process.env[CREW_GATE_ENV]
+      expect(hook(call, crewCtx(task))).toBeUndefined()
+    })
   })
 })

@@ -114,6 +114,8 @@ Set the model on every launch, and run a review on a different model family from
 
 Kiro Crew does not load these Pi agent files. Put the agent's brief and its read-only rule in the task text.
 
+For a `pr-reviewer` review under Kiro Crew, put `<active_agent name="pr-reviewer"/>` on a line of its own in the task. The Pi extension reads that line in the child's first message and applies the same evidence boundary; without it the child is not gated. A Crew child has no `contact_supervisor` channel, so it reports a blocker in its final reply.
+
 ## Pi `git_read` tool
 
 The Pi extension registers `git_read`, a read-only git tool for a reviewer subagent that has no shell. In Pi it starts inactive. A child gets it when its `tools` list names `git_read` and its `subagentOnlyExtensions` loads this package. None of this plugin's agents lists it: `code-reviewer` and `security-auditor` read git through `bash`, and `pr-reviewer` reviews only through its two `gh` reads.
