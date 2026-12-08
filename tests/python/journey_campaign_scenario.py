@@ -222,3 +222,16 @@ def x140(steps):
             "report": REPORT,
         },
     }
+
+
+def x150(mode, steps, fix_loop="report-only"):
+    """GPT round 10 (X147): one run in mode; only the steps the validator lists and the fix loop vary."""
+    return {
+        "args": args(fix_loop=fix_loop, lanes=[{"profile": "web", "journeys": [{"path": "j1", "mode": mode}]}]),
+        "exact": {
+            "validate:j1": run(0, steps),
+            "dedupe:0": dedupe(),
+            "report": REPORT,
+        },
+        "prefix": {"revalidate": run(0, steps), "dedupe": dedupe()},
+    }

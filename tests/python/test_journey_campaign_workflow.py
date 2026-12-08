@@ -375,7 +375,7 @@ class Reducer(unittest.TestCase):
         land_b = {"type": "land", "ok": True, "commit": SHA_B, "landed": ["R1"]}
 
         def run_(commit, steps, scope=None):
-            return {**self.ok("j1", commit, steps), "scope": scope}
+            return {**self.ok("j1", commit, steps), "mode": "full" if scope is None else f"changed-only({','.join(scope)})"}
 
         landed = [run_(SHA_A, {"s1": "fail"}), ded, fix, land_b]
         rows = [
@@ -403,6 +403,50 @@ class Reducer(unittest.TestCase):
             s = self.play(events)
             self.assertEqual(self.status(s).get("R1"), want, name)
             self.assertEqual(self.ns["journey_state"](s, "j1"), journey, name)
+
+    def test_x150_mode_table(self):
+        # GPT round 10 (X147): in_scope gives every mode its step set; a skipped row in each mode. The reducer
+        # records only that set and the scheduler reruns only it, so smoke never fails or rechecks a step it
+        # skipped, while explicit requirements from live findings and earlier evidence on the build still hold.
+        # (name, events, R1 status or None, journey state, dispatch-coder recheck)
+        clean = {"type": "dedupe_ok", "journeys": ["j1"], "regressions": []}
+
+        def run_(commit, steps, mode):
+            return {**self.ok("j1", commit, steps), "mode": mode}
+
+        landed = [run_(SHA_A, {"s1": "fail"}, "full"), {"type": "dedupe_ok", "journeys": ["j1"], "regressions": [R1]},
+                  {"type": "fix_ok", "id": "R1", "fix": FIXED},
+                  {"type": "land", "ok": True, "commit": SHA_B, "landed": ["R1"]}]
+        skip1 = {"s1": "skipped", "s2": "pass"}
+        rows = [
+            ("full pass", [run_(SHA_A, {"s1": "pass", "s2": "pass"}, "full"), clean], None, "pass", {}),
+            ("full, s1 skipped", [run_(SHA_A, skip1, "full"), clean], None, "unverified", {"j1": ["s1"]}),
+            ("changed-only(s2), s1 skipped", [run_(SHA_A, skip1, "changed-only(s2)"), clean], None, "pass", {}),
+            ("changed-only(s1,s2), s1 skipped", [run_(SHA_A, skip1, "changed-only(s1,s2)"), clean], None,
+             "unverified", {"j1": ["s1"]}),
+            ("changed-only(s1,s2), s1 omitted", [run_(SHA_A, {"s2": "pass"}, "changed-only(s1,s2)"), clean], None,
+             "unverified", {"j1": ["s1"]}),
+            ("smoke pass", [run_(SHA_A, {"s2": "pass"}, "smoke"), clean], None, "pass", {}),
+            ("smoke, s1 skipped", [run_(SHA_A, skip1, "smoke"), clean], None, "pass", {}),
+            ("smoke, all skipped", [run_(SHA_A, {"s1": "skipped"}, "smoke"), clean], None, "unverified",
+             {"j1": None}),
+            ("smoke skip keeps an earlier fail", [run_(SHA_A, {"s1": "fail", "s2": "pass"}, "full"),
+                                                 run_(SHA_A, skip1, "smoke"), clean], None, "fail", {"j1": ["s1"]}),
+            ("smoke skip keeps an earlier pass", [run_(SHA_A, {"s1": "pass", "s2": "pass"}, "full"),
+                                                 run_(SHA_A, skip1, "smoke"), clean], None, "pass", {}),
+            ("smoke skip of a finding's step", landed + [run_(SHA_B, skip1, "smoke"), clean], "pending",
+             "unverified", {"j1": ["s1"]}),
+            ("smoke pass of a finding's step", landed + [run_(SHA_B, {"s1": "pass", "s2": "skipped"}, "smoke"),
+                                                        clean], "verified", "pass", {}),
+        ]
+        for name, events, want, journey, recheck in rows:
+            s = self.play(events)
+            self.assertEqual(self.status(s).get("R1"), want, name)
+            self.assertEqual(self.ns["journey_state"](s, "j1"), journey, name)
+            self.assertEqual(self.ns["schedule"](s, "dispatch-coder", ["j1"])["recheck"], recheck, name)
+            # report-only never rechecks, in any mode.
+            plan = self.ns["schedule"](s, "report-only", ["j1"])
+            self.assertEqual((plan["recheck"], plan["done"]), ({}, True), name)
 
     def test_x140_scope_of_reads_the_mode(self):
         scope_of = self.ns["scope_of"]
@@ -450,13 +494,24 @@ class Oracle(unittest.TestCase):
             if t == "validated" and e["result"]["commit"] == build:
                 j = e["journey"]
                 on[j], covered[j], blocked[j] = True, False, False
-                for st in e["result"]["steps"]:
-                    if e.get("scope") is not None and st["id"] not in e["scope"]:
-                        continue
-                    if st["state"] != "skipped":
+                listed = e["result"]["steps"]
+                # The steps the run is judged on: changed-only names them, smoke is what ran plus what a live
+                # finding needs of j, and full is everything listed.
+                if self.named(e) is not None:
+                    scope = set(self.named(e))
+                elif e["mode"] == "smoke":
+                    scope = {st["id"] for st in listed if st["state"] != "skipped"}
+                    for r, v in status.items():
+                        if v not in ("gap", "needs-human"):
+                            scope |= affected[r].get(j, set())
+                else:
+                    scope = {st["id"] for st in listed}
+                for st in listed:
+                    if st["id"] in scope and st["state"] != "skipped":
                         steps[j][st["id"]] = st["state"]
-                    if st["id"] not in known[j]:
-                        known[j].append(st["id"])
+                for sid in scope:
+                    if sid not in known[j]:
+                        known[j].append(sid)
                 for r, v in status.items():
                     if v in ("pending", "verified") and any(
                             steps[jj].get(st) == "fail" for jj, sts in affected[r].items() for st in sts):
@@ -505,7 +560,15 @@ class Oracle(unittest.TestCase):
                            and all(steps[j].get(k) == "pass" for k in known[j])
                            and all(v == "verified" for r, v in status.items() if j in affected[r]))
                    for j in self.JOURNEYS}
-        return status, reopened, journey, questions, affected
+        return status, reopened, journey, questions, affected, known
+
+    MODES = ["full", "smoke", "changed-only"]
+
+    @staticmethod
+    def named(e):
+        # The step ids a changed-only mode string names, parsed here without the workflow's scope_of.
+        m = e["mode"]
+        return m[len("changed-only("):-1].split(",") if m.startswith("changed-only(") else None
 
     def events(self, rng):
         builds = [f"{k + 1:040x}" for k in range(4)]
@@ -520,9 +583,11 @@ class Oracle(unittest.TestCase):
                 commit = cur if rng.random() < 0.85 else rng.choice(builds)
                 steps = [{"id": "s" + r, "state": rng.choice(["pass", "fail", "skipped"])}
                          for r in some(self.POOL, 0.6)]
-                # A changed-only run names its scope; the validator may still list steps outside it.
-                scope = None if rng.random() < 0.5 else ["s" + r for r in some(self.POOL, 0.5)]
-                out.append({"type": "validated", "journey": rng.choice(self.JOURNEYS), "scope": scope,
+                # Every mode; a changed-only run names its steps, and the validator may list others.
+                mode = rng.choice(self.MODES)
+                if mode == "changed-only":
+                    mode = "changed-only(" + ",".join("s" + r for r in (some(self.POOL, 0.5) or ["R1"])) + ")"
+                out.append({"type": "validated", "journey": rng.choice(self.JOURNEYS), "mode": mode,
                             "result": {"commit": commit, "steps": steps, "findings": []}})
             elif roll < 0.43:
                 out.append({"type": "validator_failed", "journey": rng.choice(self.JOURNEYS),
@@ -559,7 +624,7 @@ class Oracle(unittest.TestCase):
             s = ns["initial"](3, b0)
             for e in events:
                 s = ns["reduce"](s, e)
-            want, reopened, journey, questions, affected = self.oracle(events, b0)
+            want, reopened, journey, questions, affected, known = self.oracle(events, b0)
             got = {i: s["findings"][i]["status"] for i in s["order"]}
             self.assertEqual(got, want, (seed, events))
             self.assertEqual(ids(s["reopened"]), reopened, seed)
@@ -569,6 +634,14 @@ class Oracle(unittest.TestCase):
                 self.assertEqual(state == "pass", journey[j], (seed, j, state, events))
             # A needs-human finding is never scheduled for a fix and never reported fixed.
             plan = ns["schedule"](s, "dispatch-coder", self.JOURNEYS)
+            # One scope for the reducer and the scheduler: a recorded step is one its run's mode put in scope,
+            # and a rechecked step is a recorded one or one a live finding names.
+            for j in self.JOURNEYS:
+                self.assertEqual(set(s["journeys"].get(j, {"known": []})["known"]), set(known[j]), (seed, j))
+                live = {st for r, v in got.items() if v not in ("gap", "needs-human")
+                        for st in affected[r].get(j, set())}
+                for st in plan["recheck"].get(j) or []:
+                    self.assertIn(st, set(known[j]) | live, (seed, j, st))
             self.assertEqual(plan["fix"] if not plan["stop"] else [], [] if plan["stop"] else
                              [i for i in s["order"] if got[i] == "open"], seed)
             view = ns["summarize"](s, self.JOURNEYS)["findings"]
@@ -593,7 +666,7 @@ class Oracle(unittest.TestCase):
                         runs = [x["state"] for e in after if e["type"] == "validated" and e["journey"] == j
                                 and e["result"]["commit"] == s["build"] for x in e["result"]["steps"]
                                 if x["id"] == st and x["state"] != "skipped"
-                                and (e.get("scope") is None or st in e["scope"])]
+                                and (self.named(e) is None or st in self.named(e))]
                         self.assertEqual(runs[-1:], ["pass"], (seed, r, j))
                 self.assertTrue(any(e["type"] == "land" and e["ok"] and r in e["landed"] for e in events), seed)
             # finish(why) leaves no finding between open and verified.
@@ -631,6 +704,28 @@ class JourneyCampaignWorkflow(unittest.TestCase):
         ctx = Ctx(args(fix_loop="report-only", lanes=lanes),
                   {"validate": reply, "dedupe": dedupe(), "report": scenario.REPORT})
         self.assertEqual(run(ctx)["per_journey"], {"j1": "unverified"})
+
+    def test_x150_every_mode_with_a_skipped_row(self):
+        # GPT round 10 (X147): the same skipped row in every mode, under report-only and dispatch-coder.
+        # (mode, steps, journey verdict, revalidate calls under dispatch-coder)
+        skip1 = {"S1": "skipped", "S2": "pass"}
+        rows = [
+            ("full", {"S1": "pass", "S2": "pass"}, "pass", []),
+            ("full", skip1, "unverified", ["revalidate:1:j1", "revalidate:2:j1", "revalidate:3:j1"]),
+            ("changed-only(S2)", skip1, "pass", []),
+            ("changed-only(S1,S2)", skip1, "unverified", ["revalidate:1:j1", "revalidate:2:j1", "revalidate:3:j1"]),
+            ("smoke", {"S2": "pass"}, "pass", []),
+            ("smoke", skip1, "pass", []),
+        ]
+        for mode, steps, want, rechecks in rows:
+            for fix_loop in ("report-only", "dispatch-coder"):
+                sc = scenario.x150(mode, steps, fix_loop)
+                ctx = ScenarioCtx(sc)
+                out = run(ctx)
+                self.assertEqual(out["per_journey"], {"j1": want}, (mode, steps, fix_loop))
+                self.assertEqual(out["findings"]["open"], [], (mode, steps, fix_loop))
+                got = [label for label, _ in ctx.calls if label.startswith("revalidate")]
+                self.assertEqual(got, rechecks if fix_loop == "dispatch-coder" else [], (mode, steps, fix_loop))
 
     def test_x50_budget_exhaustion_keeps_every_defect_open_with_a_gap(self):
         r2 = {"id": "R2", "affected": [{"journey": "j1", "steps": ["s1"]}]}
@@ -1066,6 +1161,18 @@ class JourneyCampaignWorkflow(unittest.TestCase):
                     self.assertEqual(crew["result"]["findings"][key], stub["findings"][key], (path, n, key))
                 for key in ("per_journey", "hard_stop", "build", "iterations"):
                     self.assertEqual(crew["result"][key], stub[key], (path, n, key))
+
+    def test_x150_crew_runner_smoke_skip_passes_without_recheck(self):
+        py = crew_python()
+        if not py:
+            self.skipTest("Kiro Crew's Python is not installed; set KIROCREW_PYTHON")
+        for path in SHIPPED:
+            for steps in ({"S2": "pass"}, {"S1": "skipped", "S2": "pass"}):
+                for fix_loop in ("report-only", "dispatch-coder"):
+                    crew = run_crew(py, path, scenario.x150("smoke", steps, fix_loop))
+                    self.assertTrue(crew["ok"], (path, steps, fix_loop, crew))
+                    self.assertEqual(crew["result"]["per_journey"], {"j1": "pass"}, (path, steps, fix_loop))
+                    self.assertEqual(crew["result"]["iterations"], 0, (path, steps, fix_loop))
 
     def test_x140_crew_runner_keeps_the_scoped_pass(self):
         py = crew_python()

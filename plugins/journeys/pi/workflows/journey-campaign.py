@@ -112,10 +112,12 @@ def _report_written(rep):
 # fixed or landed again, reported, and it keeps its journeys from passing.
 # Journey (derived by journey_state): pass only when every known step passed on the latest build, those
 # results were deduped, and every finding that affects it is verified.
-# Scope: a validated event carries the run's scope, the step ids its changed-only mode named, or None for a full
-# run. A step outside the scope, skipped or extra, is ignored: it never becomes known and never counts. A step in
-# scope that the validator marked skipped is known but unobserved: it records no result and keeps any earlier one
-# from the same build, so it cannot pass a journey or verify a finding.
+# Scope: in_scope(s, journey, mode, steps) is the one place that decides which step ids a validated run is judged
+# on, for every mode. The reducer records only those ids, as known steps, and the scheduler reruns only known steps
+# and the steps open findings name, which in_scope also counts, so no mode can fail or recheck a step outside its
+# own scope. A listed step outside the scope, skipped or extra, is ignored. An in-scope step with no result, skipped
+# or omitted, is known but unobserved: it keeps any earlier result from the same build and cannot pass a journey
+# or verify a finding.
 # ---------------------------------------------------------------------------------------------------------
 
 TERMINAL = ("gap", "needs-human")
@@ -236,17 +238,15 @@ def _on_validated(s, e):
     if jr["build"] != b:
         jr["build"], jr["steps"], jr["undeduped"] = b, {}, []
     jr["blocked"] = False
-    scope = e.get("scope")
-    scope = None if scope is None else [str(x) for x in scope]
-    for st in r.get("steps") or []:
-        if isinstance(st, dict) and st.get("id") is not None:
-            sid = str(st.get("id"))
-            if scope is not None and sid not in scope:
-                continue
-            if sid not in jr["known"]:
-                jr["known"].append(sid)
-            if st.get("state") != "skipped":
-                jr["steps"][sid] = "pass" if st.get("state") == "pass" else "fail"
+    rows = [st for st in r.get("steps") or [] if isinstance(st, dict) and st.get("id") is not None]
+    scope = in_scope(s, j, e.get("mode"), rows)
+    for sid in scope:
+        if sid not in jr["known"]:
+            jr["known"].append(sid)
+    for st in rows:
+        sid = str(st.get("id"))
+        if sid in scope and st.get("state") != "skipped":
+            jr["steps"][sid] = "pass" if st.get("state") == "pass" else "fail"
     jr["undeduped"].append(r)
     for fid in s["order"]:
         f = s["findings"][fid]
@@ -377,7 +377,7 @@ def reduce(state, event):
 
 
 def scope_of(mode):
-    # The step ids a changed-only(S1,S2) mode runs, or None for any other mode: every step is in scope.
+    # The step ids a changed-only(S1,S2) mode names, or None for any other mode.
     m = str(mode or "").strip()
     if not m.startswith("changed-only(") or ")" not in m:
         return None
@@ -385,19 +385,40 @@ def scope_of(mode):
     return [x for x in ids if x] or None
 
 
-def event_for(journey, build, reply, scope=None):
+def in_scope(s, j, mode, steps):
+    # The step ids a run of journey j in this mode is judged on; the reducer records only these.
+    # changed-only(ids): those ids, listed by the validator or not. smoke: the steps the validator ran, plus every
+    # step a finding that is not terminal requires of j. full, or any other mode: every listed step, since nothing
+    # is out of a full run's scope.
+    named = scope_of(mode)
+    if named is not None:
+        return named
+    listed = [str(st.get("id")) for st in steps]
+    if str(mode or "").strip() != "smoke":
+        return listed
+    out = [str(st.get("id")) for st in steps if st.get("state") != "skipped"]
+    for fid in s["order"]:
+        f = s["findings"][fid]
+        if f["status"] in TERMINAL:
+            continue
+        for jj, sts in f["affected"]:
+            out += [st for st in sts if jj == j and st not in out]
+    return out
+
+
+def event_for(journey, build, reply, mode=None):
     # The event a validator reply makes. Crew's ctx.agent returns nothing for a crash and a timeout alike.
-    # scope: the step ids the run was asked for (scope_of), or None for a full run.
+    # mode: the mode string the run was sent, which in_scope reads.
     if not isinstance(reply, dict):
         return {"type": "validator_failed", "journey": journey, "kind": "crash or timeout"}
     if reply.get("state") == "blocked":
         return {"type": "validator_failed", "journey": journey, "kind": "blocked"}
     if reply.get("commit") != build:
         # A run on another build is recorded as stale by the reducer, whatever else it carries.
-        return {"type": "validated", "journey": journey, "result": reply, "scope": scope}
+        return {"type": "validated", "journey": journey, "result": reply, "mode": mode}
     if not isinstance(reply.get("steps"), list) or not isinstance(reply.get("findings"), list):
         return {"type": "validator_failed", "journey": journey, "kind": "malformed reply"}
-    return {"type": "validated", "journey": journey, "result": reply, "scope": scope}
+    return {"type": "validated", "journey": journey, "result": reply, "mode": mode}
 
 
 def single_build(replies):
@@ -592,7 +613,7 @@ async def workflow(ctx):
     if not build_sha:
         state = reduce(state, {"type": "build", "sha": single_build([r for _, r in first])})
     for path, reply in first:
-        state = reduce(state, event_for(path, state["build"], reply, scope_of(mode_of[path])))
+        state = reduce(state, event_for(path, state["build"], reply, mode_of[path]))
 
     while True:
         if schedule(state, fix_loop, paths)["dedupe"]:
@@ -685,9 +706,7 @@ async def workflow(ctx):
             jobs = [(j, mode_of.get(j, default_mode) if steps is None else f"changed-only({steps}) against {b}")
                     for j, steps in recheck.items()]
             for path, reply in await run_lanes(jobs, f"revalidate:{k}", b):
-                steps = recheck[path]
-                scope = scope_of(mode_of.get(path, default_mode)) if steps is None else steps
-                state = reduce(state, event_for(path, b, reply, scope))
+                state = reduce(state, event_for(path, b, reply, dict(jobs)[path]))
 
     ctx.phase("Report")
     result = summarize(state, paths)
