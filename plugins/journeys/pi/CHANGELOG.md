@@ -1,3 +1,9 @@
+## journeys [0.7.0](https://github.com/srobroek/harness-plugins/compare/journeys--v0.6.7...journeys--v0.7.0) (2026-12-08)
+
+### Features
+
+* **journeys:** run the journey-driven campaign as a Kiro Crew workflow ([9eb9c04](https://github.com/srobroek/harness-plugins/commit/9eb9c0485da38227f6065c5910cca89166291060))
+
 ## journeys [0.6.7](https://github.com/srobroek/harness-plugins/compare/journeys--v0.6.6...journeys--v0.6.7) (2026-12-05)
 
 ### Bug Fixes
