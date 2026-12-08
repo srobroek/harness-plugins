@@ -112,6 +112,14 @@ describe("a read-only Pi agent hands files back through output", () => {
     const agent = agents.find((candidate) => label(candidate) === name) as PiAgent
     expect({ rule: agent.body.includes(OUTPUT_FILE_RULE) }).toEqual({ rule: true })
   })
+
+  test.each(["adversarial-challenger", "code-reviewer", "pr-reviewer", "security-auditor"].map((n) => `agent-reviewer/${n}`))(
+    "%s says the caller saves the reply, not pi-subagents",
+    (name) => {
+      const agent = agents.find((candidate) => label(candidate) === name) as PiAgent
+      expect(agent.body).toContain(OUTPUT_FILE_RULE)
+    },
+  )
 })
 
 describe("a Pi agent that is not read-only writes its own files", () => {
