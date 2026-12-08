@@ -302,3 +302,12 @@ describe("each skill a Pi agent names is shipped by its own plugin or a global p
     }
   })
 })
+
+test("the build pi install table does not tell a Kiro Crew user to install pi-subagents", () => {
+  // Crew runs children with spawn_run; pi-subagents is a standalone-pi companion only (#442).
+  const readme = readFileSync(path.join(PLUGINS, "build", "pi", "README.md"), "utf8")
+  const row = readme.split("\n").find((line) => line.startsWith("| `pi-subagents` |"))
+  expect(row).toBe(
+    "| `pi-subagents` | no | the subagent tool in standalone pi; Kiro Crew uses spawn_run | `pi install npm:pi-subagents` |",
+  )
+})
