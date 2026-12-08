@@ -46,7 +46,7 @@
 | repomix | 0.8.2 | development | global | opencode, claude, pi |
 | secret-store | 2.0.4 | development | global | opencode, pi |
 | session | 1.0.4 | development | global | opencode |
-| speckit-beads | 3.3.2 | development | project | opencode, claude, pi |
+| speckit-beads | 3.3.3 | development | project | opencode, claude, pi |
 | statusline | 0.4.1 | development | global | opencode |
 | subagent-worktree | 0.9.14 | development | global | opencode |
 | toolchain | 0.14.0 | development | global | opencode, claude, omp, pi |
