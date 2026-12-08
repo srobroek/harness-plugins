@@ -1,3 +1,5 @@
+## journeys [0.7.1](https://github.com/srobroek/harness-plugins/compare/journeys--v0.7.0...journeys--v0.7.1) (2026-12-08)
+
 ## journeys [0.7.0](https://github.com/srobroek/harness-plugins/compare/journeys--v0.6.7...journeys--v0.7.0) (2026-12-08)
 
 ### Features
