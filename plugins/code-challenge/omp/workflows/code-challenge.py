@@ -77,9 +77,29 @@ LENS_SCHEMA = {
         "findings": {"type": "array", "items": {"type": "object"}},
         "references_read": {"type": "array", "items": {"type": "string"}},
         "gaps": {"type": "array", "items": {"type": "string"}},
+        "reader_requests": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["verdict", "findings", "references_read"],
 }
+
+READER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "result": {"type": "string"},
+        "gaps": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["result"],
+}
+
+# A workflow lens has no supervisor to ask, so it asks for readers in its reply instead.
+READER_RULE = (
+    "This lens runs inside a workflow: there is no supervisor, no contact_supervisor and no "
+    "work item to report to. Do small reading inline. To ask for cheap readers, put one "
+    "'DELEGATE scout: ...' or 'DELEGATE researcher: ...' line per task in reader_requests "
+    "(at most {n}); findings may be empty then. The workflow runs them once and continues "
+    "you with their results. Anything you could not read goes in gaps."
+)
+MAX_READERS = 6  # shortcut: one reader round of at most 6 tasks per lens; raise if lenses need more.
 
 FINDINGS_SCHEMA = {
     "type": "object",
@@ -532,6 +552,42 @@ async def workflow(ctx):
     # --- CHALLENGE: one agent call per lens, each in its own phase ---
     ctx.phase("Challenge")
 
+    def step_of(label):
+        # "lens:scope:continue" -> ":continue"; a retry of a retry is never asked for.
+        return "".join(":" + p for p in label.split(":")[2:] if p != "retry")
+
+    async def read_for(lens, asks, lens_gaps):
+        if len(asks) > MAX_READERS:
+            lens_gaps.append(f"lens {lens}: {len(asks) - MAX_READERS} reader requests over the cap not run: {asks[MAX_READERS:]}")
+        asks = asks[:MAX_READERS]
+
+        def reader(i, task):
+            async def run():
+                return await ctx.agent(
+                    READ_ONLY + "\nYou are a cheap reader for a code-challenge lens. Do this reading "
+                    "task and return compact path:line facts, quoted snippets and counts in result; "
+                    f"never verdicts, findings or proposals.\nTask: {task}",
+                    label=f"reader:{lens}:{i + 1}",
+                    phase=f"Challenge: {lens}",
+                    model=cheap,
+                    cwd=repo,
+                    schema=READER_SCHEMA,
+                )
+
+            return run
+
+        out = await ctx.parallel([reader(i, t) for i, t in enumerate(asks)])
+        lines = []
+        for i, task in enumerate(asks):
+            r = nth(out, i)
+            if r and str(r.get("result", "")).strip():
+                lines.append(f"{i + 1}. {task}\n{r.get('result')}")
+                lens_gaps.extend(f"lens {lens} reader {i + 1}: {g}" for g in as_list(r.get("gaps")))
+            else:
+                lines.append(f"{i + 1}. {task}\nno reply; read it yourself or list it in gaps")
+                lens_gaps.append(f"lens {lens}: reader {i + 1} gave no reply: {task}")
+        return "\n".join(lines)
+
     def lens_task(lens):
         async def run():
             refs = [f"{ref}lens-{lens}.md", f"{ref}evidence.md"]
@@ -541,35 +597,55 @@ async def workflow(ctx):
                 f"Brief (code-challenge): lens {lens}; target {a.get('target')}; depth "
                 f"{depth}; frozen surfaces {a.get('frozen') or []}; scan hits in "
                 f"{scan_json}; design sources {design or []}. Read these references first: "
-                f"{', '.join(refs)}. List every reference you read in references_read."
+                f"{', '.join(refs)}. List every reference you read in references_read.\n"
+                + READER_RULE.replace("{n}", str(MAX_READERS))
             )
             last = None
+            found = []  # only ever added to: no later reply of this lens takes a finding back
             missing = refs
             lens_gaps = []
-            for attempt in range(2):
+            # Every reply shape is handled: findings end the lens; a reader request is answered
+            # once and the lens continued ("continue"); no reply or unread references get one
+            # retry of that step. A reader request is never read as a lens with no findings.
+            step, retried, continued, waiting = "", False, False, False
+            while step is not None:
+                label = f"lens:{lens}{step}"
                 r = await ctx.agent(
-                    brief,
-                    label=f"lens:{lens}" if attempt == 0 else f"lens:{lens}:retry",
-                    phase=f"Challenge: {lens}",
-                    model=strong,
-                    cwd=repo,
-                    schema=LENS_SCHEMA,
+                    brief, label=label, phase=f"Challenge: {lens}", model=strong, cwd=repo, schema=LENS_SCHEMA
                 )
                 if not r:
+                    step = None if retried else step + ":retry"
+                    retried = True
                     continue
-                last = r
+                last, waiting, step = r, False, None
+                for f in as_list(r.get("findings")):
+                    if f not in found:
+                        found.append(f)
                 # Every attempt's gaps are kept: a retry that reads more never takes one back.
-                tag = f"lens {lens}" if attempt == 0 else f"lens {lens} (retry)"
+                tag = f"lens {lens}" + ("" if label == f"lens:{lens}" else f" ({label.split(':', 2)[2]})")
                 lens_gaps.extend(f"{tag}: {g}" for g in as_list(r.get("gaps")))
+                asks = [str(x) for x in as_list(r.get("reader_requests")) if str(x).strip()]
+                if asks and continued:
+                    lens_gaps.append(f"{tag}: reader requests unanswered after one round: {asks}")
+                elif asks:
+                    continued, waiting, retried, step = True, True, False, ":continue"
+                    brief += "\nReader results for your requests (leads, not evidence):\n" + await read_for(
+                        lens, asks, lens_gaps
+                    ) + (
+                        f"\nYour findings so far are kept: {found}. Return only new findings." if found else ""
+                    ) + "\nNow finish the lens and return findings; do not ask for readers again."
+                    continue
                 read = [str(x) for x in as_list(r.get("references_read"))]
                 missing = [p for p in refs if not any(p.split("/")[-1] in x for x in read)]
-                if not missing:
-                    break
-                brief = brief + f"\nYour last reply did not read: {', '.join(missing)}. Read them now."
+                if missing and not retried:
+                    retried, step = True, step_of(label) + ":retry"
+                    brief = brief + f"\nYour last reply did not read: {', '.join(missing)}. Read them now."
             if last is None:
                 raise ValueError(f"lens {lens}: no reply")
-            # The last reply's findings, with the gaps of every attempt.
-            return {**last, "lens": lens, "unread": missing, "gaps": lens_gaps}
+            if waiting:
+                lens_gaps.append(f"lens {lens}: no reply after its reader results; findings are from the request reply")
+            # Every reply's findings, with the gaps of every attempt.
+            return {**last, "findings": found, "lens": lens, "unread": missing, "gaps": lens_gaps}
 
         return run
 
