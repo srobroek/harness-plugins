@@ -40,7 +40,6 @@ Under Kiro Crew, call `work_brief` first. It tells you whether you are bound to 
 4. Hand the verdict to the lead. A `READY` names the repository, the PR, the recorded head SHA, the merge method, the target clone and the exact `delivery_land` inputs, and says that the interactive lead lands it with `delivery_land` and then, in an interactive session rooted in the target clone, runs the receipt's bead close-out and calls `delivery_cleanup` with the exact receipt. A `BLOCKED` names the failed read with the observed and expected values.
    - Under Kiro Crew, bound to a work item: on `READY`, `work_report` status `done` with those values in `artifacts` (`pr`, `head`, `method`, `target_clone`, `land_inputs`) as the evidence; on `BLOCKED`, `work_report` status `blocked` with the failed read. Never `progress`: it wakes no lead.
    - Under Kiro Crew, unbound (a `spawn_run` child): the verdict in your reply is the result the lead reads.
-   - On standalone pi: a progress report with `contact_supervisor` (reason `progress_update`) on `READY`.
    Then return the verdict with the same values.
 
 The checks are a snapshot. `delivery_land` re-reads all of them at the head before it merges, so your `READY` is never approval evidence on its own. Never infer readiness from branch ancestry or a transient message. One shepherd per target branch at a time; the dispatcher queues the rest.

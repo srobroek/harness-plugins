@@ -36,8 +36,8 @@ and `impeccable` disagree, the overrides win.
    answered that way, record them and continue. Otherwise ask your supervisor the open
    questions through the `ask your supervisor` row of Launch tools: the whole current
    frontier in one message, each numbered with your recommended answer beside it. Under
-   Kiro Crew that ends your turn; the caller's `spawn_continue` brings the answers. Under
-   standalone pi, wait for the `contact_supervisor` reply. Then continue. A
+   Kiro Crew that ends your turn; the caller's `spawn_continue` brings the answers. Then
+   continue. A
    question that depends on another still-open question belongs to a later round. When the
    supervisor cannot answer, return `VERDICT: BLOCKED -- awaiting intent answers` with the
    numbered questions. Establish: product type; audience and usage context; style keywords;

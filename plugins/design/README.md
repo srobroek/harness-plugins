@@ -387,8 +387,7 @@ The four agents keep their contracts and list their pi tools explicitly:
 
 Each agent loads the package extension, and pi-web-access when it has web tools, through
 `subagentOnlyExtensions`. `ui-ux-specialist` may start only `design-critic`,
-`a11y-auditor`, `scout` and `worker`. On standalone pi it asks its intent questions
-through `contact_supervisor` and continues with the answers. The agents pin no model. Set one with
+`a11y-auditor`, `scout` and `worker`. The agents pin no model. Set one with
 `subagents.agentOverrides.<name>.model` in pi's settings.
 
 Under Kiro Crew, where pi's `subagent` launch tool is blocked, `ui-ux-specialist` and the

@@ -182,8 +182,8 @@ SHA. The approval is one of these:
 
 When the PR author's account is the only account, do these steps:
 
-1. Review the head with a code reviewer on another model family: the
-   `code-reviewer` agent on standalone pi, `spawn_run` under Kiro Crew.
+1. Review the head with a code reviewer on another model family through
+   `spawn_run`.
 2. Fix what it finds.
 3. Review the new head again.
 4. Post the verdict for the head that it approved:
