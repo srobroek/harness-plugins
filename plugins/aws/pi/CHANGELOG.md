@@ -1,3 +1,9 @@
+## aws [0.11.2](https://github.com/srobroek/harness-plugins/compare/aws--v0.11.1...aws--v0.11.2) (2026-12-08)
+
+### Bug Fixes
+
+* **aws:** pi package registers no MCP server; real aws-mcp tool names ([747b909](https://github.com/srobroek/harness-plugins/commit/747b90922a76c435ef6794f42bbeaf9667bd8055))
+
 ## aws [0.11.1](https://github.com/srobroek/harness-plugins/compare/aws--v0.11.0...aws--v0.11.1) (2026-12-05)
 
 ### Bug Fixes
