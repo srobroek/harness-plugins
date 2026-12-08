@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { AgentPermission } from "@srobroek/opencode-lib/agent-files"
 import { readOfferedMode } from "@srobroek/opencode-lib/pi-mode-registry"
+import { decideToolCall } from "../../modes/pi-src/policy.ts"
 import { SPEC_HELPERS, SPEC_SHELL_ALLOW, SPEC_SHELL_DENY, SPEC_TOOLS, specMode } from "./spec-mode.ts"
 
 const PLUGIN = join(import.meta.dir, "..")
@@ -35,6 +36,31 @@ describe("the spec mode stays in step with the spec agent", () => {
   test("its tools include Kiro Crew's spawn_run, so its helpers can launch under Crew", () => {
     expect(SPEC_TOOLS).toContain("mcp__kirocrew_core__spawn_run")
     expect(readOfferedMode(specMode(() => "body"))?.tools).toContain("mcp__kirocrew_core__spawn_run")
+  })
+})
+
+// Under Kiro Crew the spec agent launches helpers with spawn_run, resumes a researcher that returned DELEGATE lines with
+// spawn_continue, reads a run with spawn_status, and sends a phase chain that reruns parts to workflow_run. Every tool
+// of that flow must pass the modes guard; Crew tools that write elsewhere or end other work stay denied.
+const CREW = "mcp__kirocrew_core__"
+const env = { cwd: "/repo", home: "/home/u" }
+describe("the modes guard on Kiro Crew's delegation tools in spec mode", () => {
+  test.each([
+    ["spawn_run", "allow"],
+    ["spawn_continue", "allow"],
+    ["spawn_status", "allow"],
+    ["workflow_run", "allow"],
+    ["workflow_status", "allow"],
+    ["workflow_result", "allow"],
+    ["workflow_rerun_subtree", "allow"],
+    ["spawn_steer", "deny"],
+    ["spawn_release", "deny"],
+    ["workflow_cancel", "deny"],
+    ["artifact_save", "deny"],
+    ["send_message", "deny"],
+    ["set_project", "deny"],
+  ] as const)("%s is %s", (tool, effect) => {
+    expect(decideToolCall(specMode(() => "body"), `${CREW}${tool}`, {}, env).effect).toBe(effect)
   })
 })
 

@@ -65,8 +65,20 @@ export const SPEC_HELPERS: readonly string[] = ["scout", "researcher", "architec
  * The pi tools the spec mode may call: the spec agent's file, shell and helper tools and the speckit tools of the spec phases.
  * Under Kiro Crew the helpers launch with `spawn_run` (pi names Crew's MCP tool `mcp__kirocrew_core__spawn_run`). The modes
  * guard checks only the tool name for it, not the helper: Crew has no `scout` or `researcher` agent, so the helper's name
- * and role go in the task text.
+ * and role go in the task text. The rest of the delegation flow is allowed with it: `spawn_continue` resumes a researcher
+ * that returned `DELEGATE` lines, `spawn_status` reads a run, and a phase chain that reruns parts uses the workflow tools.
+ * Crew tools that steer, release or cancel other work, or write outside the spec, stay denied.
  */
+const CREW_DELEGATION_TOOLS: readonly string[] = [
+  "spawn_run",
+  "spawn_continue",
+  "spawn_status",
+  "workflow_run",
+  "workflow_status",
+  "workflow_result",
+  "workflow_rerun_subtree",
+].map((name) => `mcp__kirocrew_core__${name}`)
+
 export const SPEC_TOOLS: readonly string[] = [
   "read",
   "ls",
@@ -76,7 +88,7 @@ export const SPEC_TOOLS: readonly string[] = [
   "edit",
   "write",
   "subagent",
-  "mcp__kirocrew_core__spawn_run",
+  ...CREW_DELEGATION_TOOLS,
   "speckit_setup",
   "speckit_start",
   "speckit_commit",

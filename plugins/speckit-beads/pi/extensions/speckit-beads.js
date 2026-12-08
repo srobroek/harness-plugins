@@ -3881,6 +3881,15 @@ var SPEC_SHELL_DENY = [
 ];
 var NEVER = ["git push*", "git -C * push*", "git -c * push*", "rm -rf*"];
 var SPEC_HELPERS = ["scout", "researcher", "architect", "speckit-verify", "speckit-sync"];
+var CREW_DELEGATION_TOOLS = [
+  "spawn_run",
+  "spawn_continue",
+  "spawn_status",
+  "workflow_run",
+  "workflow_status",
+  "workflow_result",
+  "workflow_rerun_subtree"
+].map((name) => `mcp__kirocrew_core__${name}`);
 var SPEC_TOOLS = [
   "read",
   "ls",
@@ -3890,7 +3899,7 @@ var SPEC_TOOLS = [
   "edit",
   "write",
   "subagent",
-  "mcp__kirocrew_core__spawn_run",
+  ...CREW_DELEGATION_TOOLS,
   "speckit_setup",
   "speckit_start",
   "speckit_commit"
