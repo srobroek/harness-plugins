@@ -392,7 +392,7 @@ installed packages (a foreground child in standalone pi needs them in
 through `contact_supervisor` and continues with the answers. The agents pin no model. Set one with
 `subagents.agentOverrides.<name>.model` in pi's settings.
 
-Under Kiro Crew, where the pi-subagents launch tool is blocked, `ui-ux-specialist` and the
+Under Kiro Crew, where pi's `subagent` launch tool is blocked, `ui-ux-specialist` and the
 prompts launch children with `spawn_run` (a model per task) or `workflow_run`, brief each
 child to act as the agent file of the package that ships it (`/council-product` reads
 `council-advocate` and `council-skeptic` from `@srobroek/pi-debate`), give `scout` and
@@ -408,8 +408,7 @@ app, and the phase order follows the Crew `frontend-design-workflow` skill.
 - `/design-review <url> [paths]` runs the scan once, then `design-critic` and
   `a11y-auditor` in parallel in the background. It merges their findings and keeps the
   two verdicts apart.
-- `/council-product <question>` runs a council protocol (pi-subagents' `council-mode`, or
-  Crew's `llm-council` under Kiro Crew) for a product or
+- `/council-product <question>` runs a council protocol (Crew's `llm-council`) for a product or
   UI decision, with three passes at most.
 
 The `/council-product` roster has four advisors:

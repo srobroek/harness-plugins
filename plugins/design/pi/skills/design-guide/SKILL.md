@@ -31,7 +31,7 @@ skill, not from this table. When the work starts, builds or redesigns a UI, load
 
 ## Under Kiro Crew
 
-When `spawn_run` is in your tool list you run under Kiro Crew, and the pi-subagents launch
+When `spawn_run` is in your tool list you run under Kiro Crew, and pi's `subagent` launch
 tool is blocked. Keep the rows above, and add the Crew guides:
 
 | Situation | Crew guide |

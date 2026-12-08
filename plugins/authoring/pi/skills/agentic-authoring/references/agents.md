@@ -7,7 +7,6 @@ body loads when the agent is spawned.
 ## Where agents live
 
 - Claude Code reads `agents/<name>.md` from a plugin, `.claude/agents/` or `~/.claude/agents/`.
-- pi runs agents through pi-subagents, from a package's `agents/` or the user's agent directory.
 - Kiro Crew runs none of these files. `spawn_run` refuses an agent name it does not list, so a
   brief for a Crew child carries the role and procedure in the task text, or tells the child to
   read the agent file at its installed path, with an explicit `model`.
@@ -32,7 +31,7 @@ body loads when the agent is spawned.
   `common/agents/` in a repository with a `harness-kit.json`. On any other agent it checks the
   frontmatter and the description length.
 - Each skill in the `skills:` list of a pi agent ships in the agent's plugin or in a global pi
-  package, as `scripts/pi-agents.test.ts` checks. The pi-subagents runner drops an unknown name without a message.
+  package, as `scripts/pi-agents.test.ts` checks.
 
 ## Body
 
