@@ -1,3 +1,9 @@
+## design [0.16.1](https://github.com/srobroek/harness-plugins/compare/design--v0.16.0...design--v0.16.1) (2026-12-08)
+
+### Bug Fixes
+
+* **aws:** pi package registers no MCP server; real aws-mcp tool names ([747b909](https://github.com/srobroek/harness-plugins/commit/747b90922a76c435ef6794f42bbeaf9667bd8055))
+
 ## design [0.16.0](https://github.com/srobroek/harness-plugins/compare/design--v0.15.1...design--v0.16.0) (2026-12-08)
 
 ### Features
