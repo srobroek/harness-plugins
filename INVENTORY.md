@@ -6,7 +6,7 @@
 | agent-coder | 0.20.0 | development | global | opencode, pi |
 | agent-efficiency | 1.0.2 | development | global | opencode |
 | agent-mechanic | 0.12.1 | development | global | opencode, omp, pi |
-| agent-researcher | 0.16.0 | development | global | opencode, omp, pi |
+| agent-researcher | 0.16.1 | development | global | opencode, omp, pi |
 | agent-reviewer | 0.21.1 | development | global | opencode, claude, omp, pi |
 | agent-seance | 1.0.4 | development | global | opencode |
 | architecture | 0.15.3 | development | global | opencode, claude, omp, pi |
@@ -47,7 +47,7 @@
 | secret-store | 2.0.4 | development | global | opencode, pi |
 | session | 1.0.4 | development | global | opencode |
 | shell-audit | 0.1.0 | development | global | pi |
-| speckit-beads | 3.3.2 | development | project | opencode, claude, pi |
+| speckit-beads | 3.3.3 | development | project | opencode, claude, pi |
 | statusline | 0.4.1 | development | global | opencode |
 | subagent-worktree | 0.9.14 | development | global | opencode |
 | toolchain | 0.14.0 | development | global | opencode, claude, omp, pi |

@@ -62,7 +62,7 @@
     },
     "plugins/agent-researcher": {
       "name": "agent-researcher",
-      "version": "0.16.0",
+      "version": "0.16.1",
     },
     "plugins/agent-reviewer": {
       "name": "agent-reviewer",
@@ -226,7 +226,7 @@
     },
     "plugins/speckit-beads": {
       "name": "speckit-beads",
-      "version": "3.3.2",
+      "version": "3.3.3",
     },
     "plugins/statusline": {
       "name": "statusline",

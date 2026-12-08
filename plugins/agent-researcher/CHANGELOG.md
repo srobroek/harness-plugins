@@ -1,3 +1,9 @@
+## agent-researcher [0.16.1](https://github.com/srobroek/harness-plugins/compare/agent-researcher--v0.16.0...agent-researcher--v0.16.1) (2026-12-08)
+
+### Bug Fixes
+
+* **speckit-beads,agent-researcher:** name the Kiro Crew subagent route ([f322c23](https://github.com/srobroek/harness-plugins/commit/f322c23f3e46a33e6e8ed3d33a959ca957ba4ad7))
+
 ## agent-researcher [0.16.0](https://github.com/srobroek/harness-plugins/compare/agent-researcher--v0.15.3...agent-researcher--v0.16.0) (2026-12-06)
 
 ### Features
