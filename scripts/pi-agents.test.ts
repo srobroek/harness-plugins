@@ -194,15 +194,20 @@ test("every npm package a plugin's Pi agents load is a required companion of tha
   }
 })
 
-// pi-subagents is a standalone-pi extra, never a required companion: Kiro Crew spawns children itself.
-test("no plugin that ships a Pi agent pins pi-subagents as a companion", () => {
-  for (const plugin of new Set(agents.map((agent) => agent.plugin))) {
-    const manifest = JSON.parse(readFileSync(path.join(PLUGINS, plugin, "package.json"), "utf8")) as {
-      "agent-plugins"?: { companions?: { package: string }[] }
-    }
-    const pinned = (manifest["agent-plugins"]?.companions ?? []).map((companion) => companion.package).filter((name) => name === "pi-subagents")
-    expect({ plugin, pinned }).toEqual({ plugin, pinned: [] })
+// pi-subagents is a standalone-pi extra: the S37-d plugins do not pin it. modes keeps its pin on purpose.
+const DROPPED_PIN = ["agent-coder", "agent-mechanic", "agent-researcher", "autopilot", "build", "debate", "delivery", "design", "ratchet"]
+const KEPT_PIN = ["modes"]
+const companionsOf = (plugin: string) => {
+  const manifest = JSON.parse(readFileSync(path.join(PLUGINS, plugin, "package.json"), "utf8")) as {
+    "agent-plugins"?: { companions?: { package: string }[] }
   }
+  return (manifest["agent-plugins"]?.companions ?? []).map((companion) => companion.package)
+}
+test.each([
+  ...DROPPED_PIN.map((plugin) => [plugin, false] as const),
+  ...KEPT_PIN.map((plugin) => [plugin, true] as const),
+])("%s pins pi-subagents as a companion: %p", (plugin, pinned) => {
+  expect(companionsOf(plugin).includes("pi-subagents")).toBe(pinned)
 })
 
 /** Every agent file a shipped pi tree carries, as `<plugin>/<file>`: what pi-subagents loads from `subagents.agents`. */
