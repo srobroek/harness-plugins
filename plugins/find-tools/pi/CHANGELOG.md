@@ -1,3 +1,5 @@
+## find-tools [1.0.3](https://github.com/srobroek/harness-plugins/compare/find-tools--v1.0.2...find-tools--v1.0.3) (2026-12-08)
+
 ## find-tools [1.0.2](https://github.com/srobroek/harness-plugins/compare/find-tools--v1.0.1...find-tools--v1.0.2) (2026-12-05)
 
 ### Bug Fixes

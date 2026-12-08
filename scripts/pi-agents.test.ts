@@ -112,6 +112,14 @@ describe("a read-only Pi agent hands files back through output", () => {
     const agent = agents.find((candidate) => label(candidate) === name) as PiAgent
     expect({ rule: agent.body.includes(OUTPUT_FILE_RULE) }).toEqual({ rule: true })
   })
+
+  test.each(["adversarial-challenger", "code-reviewer", "pr-reviewer", "security-auditor"].map((n) => `agent-reviewer/${n}`))(
+    "%s says the caller saves the reply, not pi-subagents",
+    (name) => {
+      const agent = agents.find((candidate) => label(candidate) === name) as PiAgent
+      expect(agent.body).toContain(OUTPUT_FILE_RULE)
+    },
+  )
 })
 
 describe("a Pi agent that is not read-only writes its own files", () => {
@@ -265,6 +273,15 @@ describe("each skill a Pi agent names is shipped by its own plugin or a global p
       rmSync(dir, { recursive: true })
     }
   })
+})
+
+test("the build pi install table does not tell a Kiro Crew user to install pi-subagents", () => {
+  // Crew runs children with spawn_run; pi-subagents is a standalone-pi companion only (#442).
+  const readme = readFileSync(path.join(PLUGINS, "build", "pi", "README.md"), "utf8")
+  const row = readme.split("\n").find((line) => line.startsWith("| `pi-subagents` |"))
+  expect(row).toBe(
+    "| `pi-subagents` | no | the subagent tool in standalone pi; Kiro Crew uses spawn_run | `pi install npm:pi-subagents` |",
+  )
 })
 
 describe("the documented Kiro Crew DELEGATE path is complete end to end", () => {
