@@ -1,11 +1,11 @@
 {
   "name": "herdr-core",
   "version": "1.1.1",
-  "description": "Opens pi-subagents inspectors in an hc side terminal under Herdr desktop, on this machine or a remote hc machine.",
+  "description": "Standalone pi only: opens pi-subagents inspectors in an hc side terminal under Herdr desktop, on this machine or a remote hc machine.",
   "private": true,
   "type": "module",
   "agent-plugins": {
-    "description": "Opens pi-subagents inspectors in an hc side terminal under Herdr desktop, on this machine or a remote hc machine.",
+    "description": "Standalone pi only: opens pi-subagents inspectors in an hc side terminal under Herdr desktop, on this machine or a remote hc machine.",
     "category": "development",
     "harnesses": [
       "pi"

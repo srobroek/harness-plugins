@@ -940,7 +940,7 @@
     {
       "name": "child-gates",
       "version": "1.0.3",
-      "description": "Registers the safety and Beads gate packages in every native pi-subagents child, and refuses a launch whose gates are not in force.",
+      "description": "Standalone pi only: registers the safety and Beads gate packages in every native pi-subagents child, and refuses a launch whose gates are not in force. Under Kiro Crew it refuses Pi's subagent tool and names spawn_run.",
       "category": "development",
       "harnesses": {
         "pi": {
@@ -1609,7 +1609,7 @@
     {
       "name": "herdr-core",
       "version": "1.1.1",
-      "description": "Opens pi-subagents inspectors in an hc side terminal under Herdr desktop, on this machine or a remote hc machine.",
+      "description": "Standalone pi only: opens pi-subagents inspectors in an hc side terminal under Herdr desktop, on this machine or a remote hc machine.",
       "category": "development",
       "harnesses": {
         "pi": {
