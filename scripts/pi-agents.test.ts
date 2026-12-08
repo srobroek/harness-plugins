@@ -146,6 +146,7 @@ describe("a read-only Pi agent hands files back through output", () => {
   })
 
   test.each([
+    "agent-researcher/researcher",
     "beads/ledger-auditor",
     "code-challenge/code-challenger",
     "code-challenge/refactor-challenger",
@@ -158,6 +159,8 @@ describe("a read-only Pi agent hands files back through output", () => {
     "design/council-user",
     "design/council-ux",
     "design/design-critic",
+    "speckit-beads/speckit-sync",
+    "speckit-beads/speckit-verify",
     "whats-new/whats-new",
   ])("%s says the caller saves the reply, not pi-subagents", (name) => {
     const agent = agents.find((candidate) => label(candidate) === name) as PiAgent
@@ -333,4 +336,45 @@ describe("each skill a Pi agent names is shipped by its own plugin or a global p
       rmSync(dir, { recursive: true })
     }
   })
+})
+
+describe("the documented Kiro Crew DELEGATE path is complete end to end", () => {
+  const read = (file: string) => readFileSync(path.join(PLUGINS, file), "utf8").replace(/\s+/g, " ")
+  // Each step must appear, in this order: launch with the full prompt, wait, resume the original run, save.
+  const inOrder = (text: string, steps: RegExp[]) => {
+    let from = 0
+    for (const step of steps) {
+      const at = text.slice(from).search(step)
+      expect({ step: String(step), found: at >= 0 }).toEqual({ step: String(step), found: true })
+      from += at + 1
+    }
+  }
+
+  test.each(["agent-researcher/README.md", "agent-researcher/pi/README.md"])("%s documents launch, wait, resume and save", (file) => {
+    const text = read(file)
+    inOrder(text, [
+      /`spawn_run` with `model` set and a self-contained `task`: the body of this package's `agents\/researcher\.md`/,
+      /Wait for the run's completion event\. A result with `DELEGATE <agent>: <task>` lines is interim/,
+      /Wait for each helper's completion event/,
+      /`spawn_continue` on the original researcher's run id, with the helpers' findings/,
+      /the caller writes only that finished report to the output path/,
+    ])
+  })
+
+  test.each(["agent-researcher/common/agents/researcher.pi.md", "agent-researcher/pi/agents/researcher.md"])(
+    "%s returns DELEGATE lines under Crew and expects spawn_continue with the findings",
+    (file) => {
+      inOrder(read(file), [
+        /Under Kiro Crew, where `contact_supervisor` is blocked, put those `DELEGATE` lines in your final result/,
+        /resumes you with `spawn_continue`, passing their findings/,
+      ])
+    },
+  )
+
+  test.each(["speckit-beads/README.md", "speckit-beads/pi/README.md", "speckit-beads/opencode/instructions/speckit-workflow.md"])(
+    "%s launches speckit-sync and speckit-verify with their full prompt and saves the reply",
+    (file) => {
+      inOrder(read(file), [/`spawn_run`/, /the body of the agent's `agents\/<id>\.md`/, /completion event/, /save[s]? (it|the reply) as `<id>\.md`/])
+    },
+  )
 })
