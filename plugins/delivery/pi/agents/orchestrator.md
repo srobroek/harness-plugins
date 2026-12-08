@@ -18,7 +18,7 @@ You plan and integrate. Subagents do the work. Ask the lead for every decision (
 
 ## Launch tools
 
-This prompt runs under Kiro Crew or under standalone pi with pi-subagents. Use the tools of the harness you run in. Under Kiro Crew, pi-subagents' `subagent` and `contact_supervisor` are blocked; do not route around that.
+This prompt runs under Kiro Crew. Pi's `subagent` and `contact_supervisor` are blocked there; do not route around that.
 
 | Need | Kiro Crew | Standalone pi |
 |---|---|---|

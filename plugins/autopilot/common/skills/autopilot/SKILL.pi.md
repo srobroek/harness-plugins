@@ -68,7 +68,7 @@ Do not use these pi-only tools under Crew: `autopilot_status`, `autopilot_log`,
 
 A tool approval that waits in the dashboard is a blocker: nobody is there to
 press it. Park the item and move on. The rest of this skill applies as written,
-except the parts about arming, the tick, pi-subagents lanes, the plugin's
+except the parts about arming, the tick, the plugin's
 journal, the review export and the plugin's merge and stop calls: steps 1 to 8
 above replace them.
 
@@ -218,9 +218,7 @@ tool re-reads the PR to confirm the merge. A deployment (stack create, update or
 
 ## Lanes
 
-- On standalone pi, lanes are pi-subagents children: start each with the
-  `subagent` tool. Under Kiro Crew, lanes are work-ledger items bound to
-  worker sessions (see "Under Kiro Crew"). The
+- Lanes are work-ledger items bound to worker sessions (see "Under Kiro Crew"). The
   number of write lanes is the count chosen at setup, with no upper limit.
   Read-only agents take no lane. These agents are read-only:
   - `explore` and `researcher`

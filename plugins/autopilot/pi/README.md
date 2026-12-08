@@ -439,7 +439,7 @@ on comes from a reviewer session that the host keeps. The plugin creates that
 session with fixed permissions and re-reads its record on every status call:
 parent, agent, metadata, a single prompt with a known hash, and the outcome.
 It also interrupts a reviewer that runs past its deadline. pi has no host
-session API for any of that. A pi-subagents reviewer's answer would live only
+session API for any of that. A pi subagent reviewer's answer would live only
 in the extension's memory and in files that the model can write. On pi,
 `/autopilot --allow self-review` and an arm with `self-review` are refused.
 
@@ -453,7 +453,7 @@ missing child view and the merge rules above.
 
 A pi session that Kiro Crew hosts loads the pi skill, but the pi run does not
 work there: Crew opens every turn itself, so the in-process tick cannot start
-one, and the pi-subagents launch tool is blocked (#412). Under Crew the skill runs
+one, and pi's `subagent` launch tool is blocked (#412). Under Crew the skill runs
 the autopilot as a `goal-conductor` run on Crew's own tools instead, and never
 arms the plugin:
 

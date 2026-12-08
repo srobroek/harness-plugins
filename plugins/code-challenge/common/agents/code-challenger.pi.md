@@ -30,9 +30,8 @@ cheaper readers (see Asking for readers).
 
 You spawn no subagent: you have no `subagent` tool. Do small and local reading inline. For
 bulk, judgement-free reading (many files, a whole package, an external question), ask your
-parent for a cheap reader. Under standalone pi, use `contact_supervisor` (pi-subagents
-provides it). Under Kiro Crew, where `contact_supervisor` is not in your tool list, send the
-same request another way:
+parent for a cheap reader. You have no `contact_supervisor` under Kiro Crew, so send the
+request another way:
 
 - Bound to a work item (`work_brief` returns one): `work_report` with `status: "question"`
   and the request as its `summary`, then wait for the `decision`.

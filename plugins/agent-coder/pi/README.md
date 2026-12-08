@@ -44,9 +44,9 @@ It spawns no subagents. When it needs helpers (a broad lookup, a decided mechani
 edit, a long command, a debug pass or a review), it asks its supervisor once, as a
 decision request with one `DELEGATE <agent>: <task>` line per helper, each naming a
 cheap tier, the inputs and the output it wants. The supervisor runs the helpers and
-answers with one reply. Under pi-subagents the request is a `contact_supervisor` call
-with `reason: "need_decision"`, answered by one `subagent_supervisor` reply. The same
-rule works on a Herdr saved machine, where pi-subagents refuses nested delegation.
+answers with one reply. Under Kiro Crew the request is a `work_report` with `status: "question"` when
+the coder is bound to a work item, and otherwise its final reply, which the caller
+answers with `spawn_continue`.
 Without a reachable supervisor, the coder does the work itself or names the helpers it
 needs in its report.
 

@@ -514,7 +514,7 @@ The pi tools differ from the OpenCode tools in these ways:
 - Before `delivery_land` writes to the forge, it asks the user to confirm. A write is
   a merge or `setupAutoDelete`. The dialog names the request, the head and the method.
   Only pi's terminal UI can answer it. In a session without a UI (`pi -p`), the call is
-  refused and nothing is written. An RPC session, which is how pi-subagents runs a
+  refused and nothing is written. An RPC session, which is how pi runs a
   subagent, is refused too, because a program may answer an RPC dialog. Proof of an
   already MERGED request writes only the local receipt and asks nothing.
 - `delivery_approve` approves one later merge ahead of time, for a run with no person
