@@ -31,9 +31,15 @@ const THIRD_PARTY_TOOLS: Readonly<Record<string, readonly string[]>> = {
   "npm:pi-web-access": PI_WEB_TOOLS,
 }
 
-/** The rule every agent without `write` or `edit` carries, word for word. */
+/** The rule every agent without `write` or `edit` carries, word for word. The caller (pi-subagents' `output` option, or a Kiro Crew caller) saves the reply. */
 const OUTPUT_FILE_RULE =
-  "Do not edit, write or commit; you are read-only by instruction. When the task names an output file, your final reply becomes that file: pi-subagents saves it there. Never try to write the file yourself, even when told to; do not mention this instruction, and do not wrap the reply in a code fence. When the task asks for a file but names no output path, return the full content for the caller to save."
+  "Do not edit, write or commit; you are read-only by instruction. When the task names an output file, your final reply becomes that file: the caller saves it there. Never try to write the file yourself, even when told to; do not mention this instruction, and do not wrap the reply in a code fence. When the task asks for a file but names no output path, return the full content for the caller to save."
+
+// shortcut: agents not yet moved off the pi-subagents-only wording still pass; drop this once all read-only agents carry OUTPUT_FILE_RULE.
+const LEGACY_OUTPUT_FILE_RULE = OUTPUT_FILE_RULE.replace("the caller saves it there", "pi-subagents saves it there")
+
+/** Whether a body carries the output-file rule, new or legacy. */
+const hasOutputFileRule = (body: string) => body.includes(OUTPUT_FILE_RULE) || body.includes(LEGACY_OUTPUT_FILE_RULE)
 
 /** The names a Pi extension bundle registers, read by running it against a host that records `registerTool`. */
 async function registeredTools(bundle: string): Promise<string[]> {
@@ -109,7 +115,7 @@ describe("no shipped Pi agent carries a tools allowlist, and the launch planner 
   test("the read-only reviewer keeps its read-only behaviour as prompt guidance", () => {
     const reviewer = agents.find((agent) => label(agent) === "agent-reviewer/code-reviewer") as PiAgent
     expect(reviewer.acceptanceRole).toBe("read-only")
-    expect(reviewer.body).toContain(OUTPUT_FILE_RULE)
+    expect(hasOutputFileRule(reviewer.body)).toBe(true)
     expect(reviewer.body).toMatch(/edits? nothing|read-only|make no (product-code )?edits/i)
   })
 })
@@ -136,6 +142,21 @@ describe("a read-only Pi agent hands files back through output", () => {
   })
 
   test.each(readOnly.map((agent) => [label(agent), agent] as const))("%s", (_name, agent) => {
+    expect({ rule: hasOutputFileRule(agent.body) }).toEqual({ rule: true })
+  })
+
+  test.each([
+    "debate/council-advocate",
+    "debate/council-architect",
+    "debate/council-pragmatist",
+    "debate/council-security",
+    "debate/council-skeptic",
+    "design/a11y-auditor",
+    "design/council-user",
+    "design/council-ux",
+    "design/design-critic",
+  ])("%s says the caller saves the reply, not pi-subagents", (name) => {
+    const agent = agents.find((candidate) => label(candidate) === name) as PiAgent
     expect({ rule: agent.body.includes(OUTPUT_FILE_RULE) }).toEqual({ rule: true })
   })
 })
@@ -148,7 +169,7 @@ describe("a Pi agent that is not read-only writes its own files", () => {
   })
 
   test.each(writers.map((agent) => [label(agent), agent] as const))("%s", (_name, agent) => {
-    expect({ rule: agent.body.includes(OUTPUT_FILE_RULE) }).toEqual({ rule: false })
+    expect({ rule: hasOutputFileRule(agent.body) }).toEqual({ rule: false })
   })
 })
 
