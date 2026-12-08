@@ -601,6 +601,7 @@ async def workflow(ctx):
                 + READER_RULE.replace("{n}", str(MAX_READERS))
             )
             last = None
+            found = []  # only ever added to: no later reply of this lens takes a finding back
             missing = refs
             lens_gaps = []
             # Every reply shape is handled: findings end the lens; a reader request is answered
@@ -617,6 +618,9 @@ async def workflow(ctx):
                     retried = True
                     continue
                 last, waiting, step = r, False, None
+                for f in as_list(r.get("findings")):
+                    if f not in found:
+                        found.append(f)
                 # Every attempt's gaps are kept: a retry that reads more never takes one back.
                 tag = f"lens {lens}" + ("" if label == f"lens:{lens}" else f" ({label.split(':', 2)[2]})")
                 lens_gaps.extend(f"{tag}: {g}" for g in as_list(r.get("gaps")))
@@ -627,6 +631,8 @@ async def workflow(ctx):
                     continued, waiting, retried, step = True, True, False, ":continue"
                     brief += "\nReader results for your requests (leads, not evidence):\n" + await read_for(
                         lens, asks, lens_gaps
+                    ) + (
+                        f"\nYour findings so far are kept: {found}. Return only new findings." if found else ""
                     ) + "\nNow finish the lens and return findings; do not ask for readers again."
                     continue
                 read = [str(x) for x in as_list(r.get("references_read"))]
@@ -638,8 +644,8 @@ async def workflow(ctx):
                 raise ValueError(f"lens {lens}: no reply")
             if waiting:
                 lens_gaps.append(f"lens {lens}: no reply after its reader results; findings are from the request reply")
-            # The last reply's findings, with the gaps of every attempt.
-            return {**last, "lens": lens, "unread": missing, "gaps": lens_gaps}
+            # Every reply's findings, with the gaps of every attempt.
+            return {**last, "findings": found, "lens": lens, "unread": missing, "gaps": lens_gaps}
 
         return run
 

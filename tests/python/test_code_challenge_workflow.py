@@ -555,7 +555,7 @@ class CrewReaderReplyShapes(unittest.TestCase):
         ("reader request, then findings", ASK, FOUND, {"result": "src/a.py:3 foo()"},
          ["lens:scope", "lens:scope:continue"], 1, 1, None),
         ("reader request with findings, then findings", dict(ASK, findings=[{"id": "F9", "lens": "scope"}]),
-         FOUND, {"result": "src/a.py:3"}, ["lens:scope", "lens:scope:continue"], 1, 1, None),
+         FOUND, {"result": "src/a.py:3"}, ["lens:scope", "lens:scope:continue"], 1, 2, None),
         ("reader request twice", ASK, ASK, {"result": "src/a.py:3"},
          ["lens:scope", "lens:scope:continue"], 1, 0, "reader requests unanswered after one round"),
         ("reader fails, lens continued", ASK, FOUND, None,
@@ -603,6 +603,63 @@ class CrewReaderReplyShapes(unittest.TestCase):
 
     def test_lens_schema_admits_reader_requests(self):
         self.assertIn("reader_requests", load_ns()["LENS_SCHEMA"]["properties"])
+
+
+F9 = {"id": "F9", "lens": "scope", "evidence": "src/b.py:7 dead branch"}
+ASK_F9 = dict(ASK, findings=[F9])
+EMPTY = {"verdict": "ok", "findings": [], "references_read": REFS_READ}
+
+
+class LensFindingsOnlyGrow(unittest.TestCase):
+    """X220 (GPT round 2 on #438): a lens's findings are only ever added to across its rounds.
+
+    A continuation merges into the earlier findings and never replaces them; an empty reply
+    after a reader round is never read as "no findings".
+    """
+
+    # (name, first reply, continuation reply, reader reply, raw findings, gap or None)
+    ROWS = [
+        ("findings, then reader round with no new findings", ASK_F9, EMPTY, {"result": "src/a.py:3"}, 1, None),
+        ("findings, then reader round with new findings", ASK_F9, FOUND, {"result": "src/a.py:3"}, 2, None),
+        ("findings, then the same finding again", ASK_F9, dict(EMPTY, findings=[F9]), {"result": "x"}, 1, None),
+        ("reader failure", ASK_F9, FOUND, None, 2, "reader 1 gave no reply"),
+        ("repeated request", ASK_F9, ASK, {"result": "src/a.py:3"}, 1,
+         "reader requests unanswered after one round"),
+        ("lost continuation", ASK_F9, "none", {"result": "src/a.py:3"}, 1,
+         "no reply after its reader results"),
+    ]
+
+    def run_row(self, first, cont, reader, merge=None):
+        def lens(label, _prompt):
+            if label == "lens:scope":
+                return first
+            return None if cont == "none" else cont
+
+        ctx = Ctx(args(depth="quick"), dict(answers({"verdicts": []}), **{"lens:": lens, "reader:": reader}, merge=merge))
+        return ctx, run(ctx)
+
+    def test_findings_only_grow(self):
+        for name, first, cont, reader, found, gap in self.ROWS:
+            with self.subTest(name):
+                ctx, out = self.run_row(first, cont, reader)
+                self.assertEqual(out["failed_lenses"], [])
+                self.assertEqual(out["findings"], found, out["gaps"])
+                if gap:
+                    self.assertTrue(any(gap in g for g in out["gaps"]), out["gaps"])
+
+    def test_merge_input_keeps_earlier_findings(self):
+        for name, cont in (("no new findings", EMPTY), ("distinct F1", FOUND)):
+            with self.subTest(name):
+                ctx, _ = self.run_row(ASK_F9, cont, {"result": "src/a.py:3"}, merge={"findings": []})
+                merge = [p for lb, p in ctx.calls if lb == "merge"][0]
+                self.assertIn("src/b.py:7 dead branch", merge)
+                if cont is FOUND:
+                    self.assertIn("'F1'", merge)
+
+    def test_continuation_is_told_its_earlier_findings_are_kept(self):
+        ctx, _ = self.run_row(ASK_F9, EMPTY, {"result": "src/a.py:3"})
+        cont = [p for lb, p in ctx.calls if lb == "lens:scope:continue"][0]
+        self.assertIn("src/b.py:7 dead branch", cont)
 
 
 class GptRegressionTable(unittest.TestCase):
