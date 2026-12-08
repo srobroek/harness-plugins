@@ -19,7 +19,7 @@
       "name": "agent-researcher",
       "description": "The researcher subagent: answers one scoped question from code, docs and the web with cited observations and inferences, and records it on a bead when given one.",
       "source": "./plugins/agent-researcher/omp",
-      "version": "0.16.0",
+      "version": "0.16.1",
       "category": "development"
     },
     {
@@ -131,7 +131,7 @@
       "name": "project",
       "description": "Project lifecycle: scaffold a project with /new-project and pick an OSI-approved license.",
       "source": "./plugins/project/omp",
-      "version": "2.3.0",
+      "version": "2.4.0",
       "category": "productivity"
     },
     {

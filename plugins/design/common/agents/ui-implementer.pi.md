@@ -2,7 +2,6 @@
 name: ui-implementer
 description: "Implements one UI unit on the project's tokens and components at three widths; escalates direction work to ui-ux-specialist."
 acceptanceRole: writer
-subagentOnlyExtensions: ../extensions/design.js
 async: true
 skills: impeccable, ui-review, design-token-discipline, design-no-slop, design-component-truth, design-evidence
 inheritProjectContext: true

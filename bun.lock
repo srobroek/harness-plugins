@@ -62,7 +62,7 @@
     },
     "plugins/agent-researcher": {
       "name": "agent-researcher",
-      "version": "0.16.0",
+      "version": "0.16.1",
     },
     "plugins/agent-reviewer": {
       "name": "agent-reviewer",
@@ -94,7 +94,7 @@
     },
     "plugins/beads": {
       "name": "beads",
-      "version": "2.7.3",
+      "version": "2.7.4",
     },
     "plugins/build": {
       "name": "build",
@@ -118,15 +118,15 @@
     },
     "plugins/code-challenge": {
       "name": "code-challenge",
-      "version": "2.7.0",
+      "version": "2.7.1",
     },
     "plugins/debate": {
       "name": "debate",
-      "version": "1.3.2",
+      "version": "1.3.3",
     },
     "plugins/delivery": {
       "name": "delivery",
-      "version": "1.3.1",
+      "version": "1.3.3",
     },
     "plugins/dep-update": {
       "name": "dep-update",
@@ -134,7 +134,7 @@
     },
     "plugins/design": {
       "name": "design",
-      "version": "0.16.2",
+      "version": "0.16.3",
     },
     "plugins/docs": {
       "name": "docs",
@@ -202,7 +202,7 @@
     },
     "plugins/ratchet": {
       "name": "ratchet",
-      "version": "1.5.2",
+      "version": "1.5.3",
     },
     "plugins/remote-workers": {
       "name": "remote-workers",
@@ -220,9 +220,13 @@
       "name": "session",
       "version": "1.0.4",
     },
+    "plugins/shell-audit": {
+      "name": "shell-audit",
+      "version": "0.1.0",
+    },
     "plugins/speckit-beads": {
       "name": "speckit-beads",
-      "version": "3.3.2",
+      "version": "3.3.3",
     },
     "plugins/statusline": {
       "name": "statusline",
@@ -242,7 +246,7 @@
     },
     "plugins/whats-new": {
       "name": "whats-new",
-      "version": "1.0.2",
+      "version": "1.0.3",
     },
     "plugins/worktrunk": {
       "name": "worktrunk",
@@ -1498,6 +1502,8 @@
     "shebang-command": ["shebang-command@2.0.0", "", { "dependencies": { "shebang-regex": "^3.0.0" } }, "sha512-kHxr2zZpYtdmrN1qDjrrX/Z1rR1kG8Dx+gkpK1G4eXmvXswmcE1hTWBWYUzlraYw1/yZp6YuDY77YtvbN0dmDA=="],
 
     "shebang-regex": ["shebang-regex@3.0.0", "", {}, "sha512-7++dFhtcx3353uBaq8DDR4NuxBetBzC7ZQOhmTQInHEd6bSrXdiEyzCvG07Z44UYdLShWUyXt5M/yhz8ekcb1A=="],
+
+    "shell-audit": ["shell-audit@workspace:plugins/shell-audit"],
 
     "signal-exit": ["signal-exit@4.1.0", "", {}, "sha512-bzyZ1e88w9O1iNJbKnOlvYTrWPDl46O1bG0D3XInv+9tkPrxrN8jUUTiFlDkkmKWgn1M6CfIA13SuGqOa9Korw=="],
 

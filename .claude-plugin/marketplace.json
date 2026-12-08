@@ -156,7 +156,7 @@
       "name": "project",
       "description": "Project lifecycle: scaffold a project with /new-project and pick an OSI-approved license.",
       "source": "./plugins/project/claude",
-      "version": "2.3.0",
+      "version": "2.4.0",
       "category": "productivity",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/project",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -192,7 +192,7 @@
       "name": "speckit-beads",
       "description": "SpecKit on Beads: a tasks.md guard, setup, ledger and bugfix skills, formulas, and the speckit-sync and speckit-verify subagents.",
       "source": "./plugins/speckit-beads/claude",
-      "version": "3.3.2",
+      "version": "3.3.3",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/speckit-beads",
       "repository": "https://github.com/srobroek/harness-plugins"

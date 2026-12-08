@@ -1,0 +1,19 @@
+{
+  "name": "shell-audit",
+  "version": "1.0.0",
+  "description": "Logs each bash call to Kiro Crew's audit.log, the pi port of Crew's default postToolUse shell audit hook.",
+  "private": true,
+  "type": "module",
+  "agent-plugins": {
+    "description": "Logs each bash call to Kiro Crew's audit.log, the pi port of Crew's default postToolUse shell audit hook.",
+    "category": "development",
+    "harnesses": [
+      "pi"
+    ],
+    "scope": "global",
+    "entries": {},
+    "piEntries": {
+      "shell-audit": "shell-audit"
+    }
+  }
+}

@@ -2,7 +2,6 @@
 name: ui-ux-specialist
 description: "Leads multi-component UI and UX work through six design phases, delegating critique; not for architecture or routine builds."
 acceptanceRole: writer
-subagentOnlyExtensions: ../extensions/design.js, npm:pi-web-access
 allowedAgents: design-critic, a11y-auditor, scout, worker
 allowNestedSubagents: true
 async: true

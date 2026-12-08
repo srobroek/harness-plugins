@@ -1,3 +1,9 @@
+## speckit-beads [3.3.3](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v3.3.2...speckit-beads--v3.3.3) (2026-12-08)
+
+### Bug Fixes
+
+* **speckit-beads,agent-researcher:** name the Kiro Crew subagent route ([f322c23](https://github.com/srobroek/harness-plugins/commit/f322c23f3e46a33e6e8ed3d33a959ca957ba4ad7))
+
 ## speckit-beads [3.3.2](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v3.3.1...speckit-beads--v3.3.2) (2026-12-08)
 
 ### Bug Fixes
