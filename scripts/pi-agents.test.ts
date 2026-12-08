@@ -264,6 +264,13 @@ test("a bound pi delivery agent reports a readiness result with a status that wa
     })
 })
 
+test("the delivery shepherd says the caller saves its output file, not pi-subagents", () => {
+  for (const form of ["common/agents/shepherd.pi.md", "pi/agents/shepherd.md"]) {
+    const body = readFileSync(path.join(PLUGINS, "delivery", form), "utf8")
+    expect({ form, rule: body.includes(OUTPUT_FILE_RULE), legacy: body.includes("pi-subagents saves it there") }).toEqual({ form, rule: true, legacy: false })
+  }
+})
+
 test("no two pi packages ship different agents of one name", () => {
   // pi-subagents loads every package's agents; two different ones of a name make the pick arbitrary.
   // A byte-identical copy (one agent several plugins share) is the same agent.
