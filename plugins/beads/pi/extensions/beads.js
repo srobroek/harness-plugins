@@ -6548,6 +6548,14 @@ var PIN_CACHE_MS = 5000;
 var EXTENSION_DIR = dirname8(fileURLToPath3(import.meta.url));
 var MAX_CLAIMED_CALLS = 1000;
 var isCrewSpawn = (toolName) => /^mcp__kirocrew[\w-]*__spawn_run$/.test(toolName);
+function withReceipt(native, content, note, receipt) {
+  const base = native !== null && typeof native === "object" && !Array.isArray(native) ? native : undefined;
+  const own = Array.isArray(base?.content) ? base.content : content;
+  const merged = { ...base, ...receipt };
+  if (own !== undefined)
+    merged.content = note === undefined ? own : [...own, note];
+  return merged;
+}
 function claimedCalls() {
   const key = Symbol.for("com.srobroek.beads.pi.gated-calls.v1");
   const existing = Reflect.get(globalThis, key);
@@ -6729,11 +6737,9 @@ function setupBeadsPi(pi, deps = {}) {
       handoffs.delete(key);
       if (event.isError || !binding)
         return;
-      const pending = {
-        content: [...event.content, { type: "text", text: crewPendingNote(binding) }],
-        structuredContent: { handoff: "pending", bead: binding.bead, event: binding.event }
-      };
-      return pending;
+      const note = { type: "text", text: crewPendingNote(binding) };
+      const receipt = { handoff: "pending", bead: binding.bead, event: binding.event };
+      return { content: [...event.content, note], structuredContent: withReceipt(event.structuredContent, event.content, note, receipt) };
     }
     if (event.toolName === "subagent") {
       const key = `${ctx.sessionManager.getSessionId()}\x00${event.toolCallId}`;
@@ -6745,7 +6751,11 @@ function setupBeadsPi(pi, deps = {}) {
       if (binding?.background) {
         const receipt = event.details;
         if (receipt?.mode === "single" && receipt.asyncId && receipt.asyncId === receipt.runId && Array.isArray(receipt.results) && receipt.results.length === 0) {
-          return { content: event.content, details: receipt, structuredContent: { handoff: "pending", runId: receipt.asyncId, bead: binding.bead } };
+          return {
+            content: event.content,
+            details: receipt,
+            structuredContent: withReceipt(event.structuredContent, undefined, undefined, { handoff: "pending", runId: receipt.asyncId, bead: binding.bead })
+          };
         }
       } else if (binding && await handoffVerified(binding, event.details, readHeader, verify, baseEnv()))
         return;

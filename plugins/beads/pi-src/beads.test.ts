@@ -99,7 +99,7 @@ describe("tracked Kiro Crew handoff", () => {
     expect(brief).toBeDefined()
     const result = await f.emit("tool_result", { ...event, content: [{ type: "text", text: "spawned run r1" }], isError: false }, ctxFor(ROOT)) as
       { content: { text: string }[]; structuredContent: Record<string, string> }
-    expect(result.structuredContent).toEqual({ handoff: "pending", bead: "proj-123", event: brief ?? "" })
+    expect(result.structuredContent).toMatchObject({ handoff: "pending", bead: "proj-123", event: brief ?? "" })
     expect(result.content.map(c => c.text).join("\n")).toContain("spawned run r1")
     expect(result.content.map(c => c.text).join("\n")).toContain(`event ${brief}`)
   })
@@ -125,6 +125,27 @@ describe("tracked Kiro Crew handoff", () => {
     expect(await f.emit("tool_call", event, ctxFor(ROOT))).toBeUndefined()
     expect(input.task).toBe("Fix it")
     expect(await f.emit("tool_result", { ...event, content: [], isError: false }, ctxFor(ROOT))).toBeUndefined()
+  })
+
+  // Pi's MCP adapter (convertMcpResult) puts the model text in `content` and the whole CallToolResult in
+  // `structuredContent`; a codemode script resolves to `structuredContent`. Both views keep the native receipt.
+  const NATIVE = "started run r1"
+  const mcpEnvelope = (text: string) => ({ content: [{ type: "text", text }], structuredContent: { content: [{ type: "text", text }] } })
+  for (const path of [
+    { name: "direct tool call", toolCallId: "crew-direct" },
+    { name: "codemode tools.<name>", toolCallId: "cm-1/1", parentToolCallId: "cm-1" },
+  ]) test(`a tracked spawn_run keeps the native receipt in both views: ${path.name}`, async () => {
+    const f = setup({ pinFor: () => store })
+    const input = { task: "Bead: proj-123\nDo work" }
+    const event = { toolName: SPAWN, ...path, input }
+    expect(await f.emit("tool_call", event, ctxFor(ROOT))).toBeUndefined()
+    const brief = /event ([0-9a-f-]{36})\./.exec(input.task)?.[1] ?? "unreachable"
+    const result = await f.emit("tool_result", { ...event, ...mcpEnvelope(NATIVE), isError: false }, ctxFor(ROOT)) as
+      { content: { text: string }[]; structuredContent: { content: { text: string }[]; handoff: string; bead: string; event: string } }
+    expect(result.content[0]?.text).toBe(NATIVE)
+    expect(result.structuredContent.content[0]?.text).toBe(NATIVE)
+    expect(result.structuredContent).toMatchObject({ handoff: "pending", bead: "proj-123", event: brief })
+    expect(result.structuredContent.content.map(c => c.text).join("\n")).toContain(`event ${brief}`)
   })
 })
 
@@ -191,6 +212,17 @@ describe("tracked foreground handoff", () => {
     expect(input.options.sessionDir).toBeTruthy()
     const result = await f.emit("tool_result", {...event, details:{mode:"single", asyncId:"run", runId:"run", results:[]}}, ctxFor(ROOT))
     expect(result).toMatchObject({structuredContent:{handoff:"pending",runId:"run"}})
+  })
+
+  test("marked background dispatch keeps the native content and envelope (pi subagent path)", async () => {
+    const f = setup({ pinFor: () => store })
+    const input = { agent:"worker", async:true, task:"Bead: proj-123\nImplement", options:{ acceptance:{ level:"verified", verify:[] } } }
+    const event = { toolName:"subagent", toolCallId:"background-envelope", input }
+    await f.emit("tool_call", event, ctxFor(ROOT))
+    const result = await f.emit("tool_result", {...event, content:[{type:"text", text:"async run run"}], structuredContent:{ native:true },
+      details:{mode:"single", asyncId:"run", runId:"run", results:[]}}, ctxFor(ROOT)) as { content: { text: string }[]; structuredContent: Record<string, unknown> }
+    expect(result.content[0]?.text).toBe("async run run")
+    expect(result.structuredContent).toMatchObject({ native:true, handoff:"pending", runId:"run", bead:"proj-123" })
   })
 
   test("tracked async refuses contract overrides and conflicting checks", async () => {

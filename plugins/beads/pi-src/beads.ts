@@ -62,6 +62,23 @@ const MAX_CLAIMED_CALLS = 1_000
 /** Kiro Crew's child launch as pi names its MCP tool (`mcp__<server>__spawn_run`); the Crew path for a `Bead:` handoff. */
 const isCrewSpawn = (toolName: string): boolean => /^mcp__kirocrew[\w-]*__spawn_run$/.test(toolName)
 
+type TextPart = { type: "text"; text: string }
+type JsonValue = NonNullable<ToolResultEventResult["structuredContent"]>
+
+/**
+ * The tool's own structured result with the handoff receipt merged in, so a codemode script (which
+ * resolves to `structuredContent`) still sees the native receipt. An MCP envelope's `content` gets the
+ * note appended, as the model's view does. Without a native object, the receipt stands alone; when
+ * `content` is given (an MCP tool, whose output schema is a CallToolResult) it carries that too.
+ */
+function withReceipt(native: unknown, content: unknown[] | undefined, note: TextPart | undefined, receipt: Record<string, string>): JsonValue {
+  const base = native !== null && typeof native === "object" && !Array.isArray(native) ? (native as Record<string, unknown>) : undefined
+  const own = Array.isArray(base?.content) ? (base.content as unknown[]) : content
+  const merged: Record<string, unknown> = { ...base, ...receipt }
+  if (own !== undefined) merged.content = note === undefined ? own : [...own, note]
+  return merged as JsonValue
+}
+
 /**
  * Call ids some instance of this extension already gated, shared by every instance in the
  * process. A detached pi-subagents runner can load the extension twice (ambient discovery and
@@ -287,9 +304,9 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
       const binding = handoffs.get(key)
       handoffs.delete(key)
       if (event.isError || !binding) return undefined
-      const pending: ToolResultEventResult = { content: [...event.content, { type: "text", text: crewPendingNote(binding) }],
-        structuredContent: { handoff: "pending", bead: binding.bead, event: binding.event } }
-      return pending
+      const note = { type: "text" as const, text: crewPendingNote(binding) }
+      const receipt = { handoff: "pending", bead: binding.bead, event: binding.event }
+      return { content: [...event.content, note], structuredContent: withReceipt(event.structuredContent, event.content, note, receipt) }
     }
     if (event.toolName === "subagent") {
       const key = `${ctx.sessionManager.getSessionId()}\0${event.toolCallId}`
@@ -300,7 +317,8 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
       if (binding?.background) {
         const receipt = event.details as { mode?: string; asyncId?: string; runId?: string; results?: unknown[] } | undefined
         if (receipt?.mode === "single" && receipt.asyncId && receipt.asyncId === receipt.runId && Array.isArray(receipt.results) && receipt.results.length === 0) {
-          return { content: event.content, details: receipt, structuredContent: { handoff: "pending", runId: receipt.asyncId, bead: binding.bead } }
+          return { content: event.content, details: receipt,
+            structuredContent: withReceipt(event.structuredContent, undefined, undefined, { handoff: "pending", runId: receipt.asyncId, bead: binding.bead }) }
         }
       } else if (binding && await handoffVerified(binding, event.details, readHeader, verify, baseEnv())) return undefined
       const failure: Record<string, string> = { handoff: "unverified", bead: binding.bead, event: binding.event }
