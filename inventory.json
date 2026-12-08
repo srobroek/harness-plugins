@@ -2681,6 +2681,27 @@
       "scope": "global"
     },
     {
+      "name": "shell-audit",
+      "version": "0.1.0",
+      "description": "Logs each bash call to Kiro Crew's audit.log, the pi port of Crew's default postToolUse shell audit hook.",
+      "category": "development",
+      "harnesses": {
+        "pi": {
+          "skills": [],
+          "agents": [],
+          "commands": [],
+          "rules": [],
+          "hooks": [],
+          "tools": [],
+          "extensions": [
+            "shell-audit"
+          ],
+          "mcp": []
+        }
+      },
+      "scope": "global"
+    },
+    {
       "name": "speckit-beads",
       "version": "3.3.2",
       "description": "SpecKit on Beads: a tasks.md guard, setup, ledger and bugfix skills, formulas, and the speckit-sync and speckit-verify subagents.",

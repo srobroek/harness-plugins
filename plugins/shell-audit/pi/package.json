@@ -1,0 +1,28 @@
+{
+  "name": "@srobroek/pi-shell-audit",
+  "version": "0.1.0",
+  "description": "Logs each bash call to Kiro Crew's audit.log, the pi port of Crew's default postToolUse shell audit hook.",
+  "keywords": [
+    "pi-package"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/srobroek/harness-plugins.git",
+    "directory": "plugins/shell-audit/pi"
+  },
+  "files": [
+    "LICENSE",
+    "README.md",
+    "extensions"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/shell-audit.js"
+    ]
+  }
+}
