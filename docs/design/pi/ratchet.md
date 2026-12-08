@@ -15,7 +15,7 @@ Research notes: `~/unison/pi-ratchet/research.md` (not in the repository).
 
 ## Settled decisions
 
-The user settled these in the Plannotator Inbox thread "Pi ratchet plugin" (rounds 1 to 3).
+The user settled these in rounds 1 to 3.
 
 | Topic | Decision |
 | --- | --- |
@@ -25,7 +25,7 @@ The user settled these in the Plannotator Inbox thread "Pi ratchet plugin" (roun
 | Policies | Both `ratchet` (linear) and `frontier` (Pareto) ship in v1. The user chooses one per run at setup. |
 | Guard budget reference | The baseline. The total drift over the whole run stays within the budget. |
 | Rigor | Presets `light`, `medium` and `full`, each knob overridable, default `full`. A pilot shows the cost and the smallest detectable change. |
-| Approval | The user approves the setup once, then the run goes on without the user. Approval comes through a pi dialog, or through the Plannotator Inbox when it is installed. The plugin reads the Inbox answer itself; the agent relays it only if the client spike fails. |
+| Approval | The user approves the setup once, then the run goes on without the user. Approval comes through a pi dialog. |
 | Metric input | JSONL rows are the canonical form. `METRIC name=value` lines are read for single-case scripts. |
 | Who measures | The plugin runs the measurement command: repeats, timeouts, interleaving and concurrency. |
 | Isolation | One worktree and branch per run. A kept change is a commit. A revert resets to the best commit. Every attempt is saved as a ref. |
@@ -331,7 +331,6 @@ Its SHA-256 over the canonical JSON, plus the frozen-path content hashes, is the
 Channels:
 
 - **pi dialog.** In TUI mode (`ctx.mode === "tui"`), the plugin shows the packet in a `ctx.ui.custom()` view with Approve, Revise (with feedback) and Abort. In RPC mode, where `custom()` returns `undefined` (`extensions.md`, "Mode Behavior"), it writes the packet to `.ratchet/<run>/setup.md` and asks with `ctx.ui.select()`.
-- **Plannotator Inbox.** When the Inbox is available, the plugin itself sends the packet as a `:::question` and reads the answer back. It spawns `plannotator inbox call <action> <json>` once per action (the client the spike chose over a long-lived `plannotator inbox mcp` child), checks the plannotator version at runtime, and falls back to the pi dialog when the Inbox is off or missing. The question carries the approval key. The plugin accepts only an answer to that question, so the approval comes from the person and not from the agent. No Inbox tool answers a question on the person's behalf (`plannotator inbox --help`, "Tools").
 - Without a UI and without the Inbox, the plugin can only continue a run whose approval is current.
 
 The frontier pick at finish uses the same channels.
@@ -413,7 +412,7 @@ plugins/ratchet/
     state.ts              state.json schema and atomic writes
 ```
 
-Companions: `pi-subagents` (required, for the analyzer) and `@plannotator/pi-extension` (optional, for Inbox approvals). Prerequisites: `git` (required), `wt` (optional), `gh` or `glab` (optional, for PRs).
+Companions: `pi-subagents` (required, for the analyzer). Prerequisites: `git` (required), `wt` (optional), `gh` or `glab` (optional, for PRs).
 
 ## Testing
 
@@ -427,7 +426,6 @@ Companions: `pi-subagents` (required, for the analyzer) and `@plannotator/pi-ext
 
 1. **Cost of `full` rigor.** Five reps over three interleaved arms (best, candidate, baseline) make 15 executions per case and round. The pilot shows this before approval. For slow processes `medium` is the practical preset.
 2. **Background measurement and pi's lifecycle.** `ratchet_attempt` returns at once, and a custom message starts the next turn after the gate. A spike must confirm that `pi.sendMessage(..., { triggerTurn: true })` from a background task works while the session is idle, and that a measurement survives `/reload`. Otherwise the runner moves to a detached process that writes a completion file, which a scheduled check reads.
-3. **Inbox approval client.** The plugin must start and speak to `plannotator inbox mcp` itself. A spike must confirm that this client can send a question and read its answer by key, outside the agent's tool calls. If the spike fails, the agent relays the answer, and the setup packet states that this approval rests on the agent.
 4. **Single-case statistics.** A benchmark with one case uses reps as samples. Drift between reps breaks the independence the t interval assumes. Interleaving reduces it. The report states the assumption.
 5. **Frontier cost.** Re-measuring 5 members every 5 rounds adds about one round of runs per 5 rounds.
 6. **Holm correction with many targets** makes keeps harder to reach. The setup packet shows the MDE after the correction.

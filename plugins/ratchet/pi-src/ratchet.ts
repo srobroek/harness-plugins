@@ -203,8 +203,6 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     worktreeRoot: overrides.worktreeRoot,
     runCmd: overrides.runCmd,
     forge: overrides.forge,
-    // The pi dialog is the default channel: Plannotator is dropped. A caller can still inject an Inbox runner.
-    inbox: overrides.inbox,
     registryPrices:
       overrides.registryPrices ??
       (() => {

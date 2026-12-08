@@ -21,7 +21,7 @@ Pi has no registry of its own. Publish one Apache-2.0 npm package per plugin und
 ```bash
 pi install npm:@srobroek/pi-<feature>@<version>
 ```
-Use these descriptive names where the feature differs from the plugin name: build → `pi-external-repo-worker`, aws → `pi-aws-guidance`, quality → `pi-code-quality`, journeys → `pi-user-journeys`, beads → `pi-beads-enforcer`, trunk-dev → `pi-trunk-dev-policy`, worktrunk → `pi-worktrunk-merge-policy`, chezmoi → `pi-chezmoi-editor`, parley → `pi-parley-rounds`, modes → `pi-agent-modes`. Publish project secrets as `pi-project-secrets` and the safety secret-store tool as `pi-secret-store`. Publish through the npm CLI using OIDC trusted publishing, without lifecycle scripts. Declare CLI prerequisites and companion packages in `agent-plugins.prerequisites` and `agent-plugins.companions`; harness-kit 1.9.0 generates `_kit/prereqs.ts` to check them at session start.
+Use these descriptive names where the feature differs from the plugin name: build → `pi-external-repo-worker`, aws → `pi-aws-guidance`, quality → `pi-code-quality`, journeys → `pi-user-journeys`, beads → `pi-beads-enforcer`, trunk-dev → `pi-trunk-dev-policy`, worktrunk → `pi-worktrunk-merge-policy`, chezmoi → `pi-chezmoi-editor`, modes → `pi-agent-modes`. Publish project secrets as `pi-project-secrets` and the safety secret-store tool as `pi-secret-store`. Publish through the npm CLI using OIDC trusted publishing, without lifecycle scripts. Declare CLI prerequisites and companion packages in `agent-plugins.prerequisites` and `agent-plugins.companions`; harness-kit 1.9.0 generates `_kit/prereqs.ts` to check them at session start.
 
 | Catalog | Kind |
 |---|---|
@@ -41,7 +41,6 @@ Status as of 2026-11-23. Adopt: installed on every Pi host and seeded by the dot
 | Browser | pi-agent-browser-native | `pi install npm:pi-agent-browser-native` | none | adopt |
 | Beads context and recovery | pi-beads-companion | `pi install npm:pi-beads-companion` | beads context (partial); our gates stay as an extension | adopt |
 | Plan mode | @narumitw/pi-plan-mode | `pi install npm:@narumitw/pi-plan-mode` | modes plan reminders (partial) | adopt |
-| Plan and code review UI | @plannotator/pi-extension (its own `/plannotator-plan-mode` and Ctrl+Alt+P cannot be disabled; use `/plan`) | `pi install npm:@plannotator/pi-extension` | none | adopt |
 | Todo list | @juicesharp/rpiv-todo | `pi install npm:@juicesharp/rpiv-todo` | none | adopt |
 | Footer | @narumitw/pi-statusline | `pi install npm:@narumitw/pi-statusline` | statusline | adopt |
 | Session search and handoff | pi-sessions (its `subagents` feature off) | `pi install npm:pi-sessions` | session, agent-seance | adopt |
@@ -56,7 +55,6 @@ Status as of 2026-11-23. Adopt: installed on every Pi host and seeded by the dot
 
 Keep ours:
 
-- Parley. `rpiv-ask-user-question` is a one-shot questionnaire. Parley supports a round lifecycle.
 - Autopilot. No goal package keeps Beads claims, lanes, stop policy and merge proof.
 - Delivery landing and cleanup, the beads write lock and lifecycle, trunk-dev, worktrunk and chezmoi guidance.
 - Quality, Repomix and Journeys tools.
@@ -138,7 +136,6 @@ The existing-equivalent column names packages with related features. It does not
 | lang-typescript | skill-only | Ship the TypeScript guidance skills. The plugin has no runtime behavior. | none mature | port ours |
 | model-roles | skip | Pi does not need a model-roles extension: `pi-subagents` agent definitions carry per-agent `model` fields. | pi-subagents per-agent models | drop for Pi |
 | modes | extension | `pi.on("tool_call")` enforces Git allowlists and resolved-path debug-write rules (`plugins/modes/opencode/src/index.ts:41-64`; `plugins/modes/opencode/src/git-guard.ts:190-347,420-495`; `plugins/modes/opencode/src/path-guard.ts:72-94`). Permission patterns cover common commands, not scratch paths or branch ownership. Ship agents with pi-subagents. | @narumitw/pi-plan-mode (partial) | port ours after subagents |
-| parley | extension | Register `parley_ask`, `parley_wait` and `parley_end`, plus a resumable multi-round UI behind one panel module that isolates `pi-tui` and `ctx.ui.custom`, so an OMP variant can replace it. Preserve rounds, wait/cancel/delivery and attached-UI-only takeover (`plugins/parley/opencode/src/index.ts:33-59,66-145,156-213`). | @juicesharp/rpiv-ask-user-question (partial) | port shared panel seam |
 | project | config-only | Ship the scaffold skill and expose it as `/new-project`. OpenCode's command only submits a prompt that loads the skill (`plugins/project/opencode/src/index.ts:10-18,21-39`). Pi prompt templates provide slash commands (`pi docs/prompt-templates.md:3-19`). | none | port ours |
 | quality | extension | Port `quality_test_summarize` and `quality_test_compare` as Pi tools over existing TypeScript modules (`plugins/quality/opencode/src/test-audit.ts:115-183`; `plugins/quality/opencode/src/audit-util.ts:70-90`). Keep standards as skills or `AGENTS.md` context. | none | port tools and skills |
 | repomix | extension | Port `repomix_pack` as a Pi tool over its existing TypeScript module (`plugins/repomix/opencode/src/pack.ts:24-30,151-174,324-360`); keep the CLI as fallback. | pi-repomix (0★) | port tool; CLI fallback |
@@ -222,7 +219,6 @@ Detailed reviews behind the recommended stack, as of 2026-11-23. Metrics are npm
 - [Orchestration and subagents](pi/orchestration.md)
 - [Orchestration stack decision](pi/orchestration-stack.md)
 - [MCP, web, context and memory](pi/mcp-web-context.md)
-- [UI, planning and interaction](pi/ui-planning.md)
 - [Code tools, browser and beads](pi/code-tools-beads.md)
 - [Ecosystem survey](pi/ecosystem-survey.md)
 - [Plugin adoption](pi/plugin-adoption.md)

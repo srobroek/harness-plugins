@@ -25,14 +25,10 @@
   },
   "peerDependencies": {
     "@srobroek/pi-beads-enforcer": "*",
-    "@srobroek/pi-parley-rounds": "*",
     "pi-subagents": "*"
   },
   "peerDependenciesMeta": {
     "@srobroek/pi-beads-enforcer": {
-      "optional": true
-    },
-    "@srobroek/pi-parley-rounds": {
       "optional": true
     },
     "pi-subagents": {

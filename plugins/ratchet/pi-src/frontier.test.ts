@@ -3,7 +3,6 @@ import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { inboxChannel } from "./approvals-inbox.ts"
 import { ApprovalAuthority } from "./authority.ts"
 import { validateConfig } from "./config.ts"
 import { type Deps, Run } from "./controller.ts"
@@ -513,18 +512,12 @@ describe("frontier run on a temporary repository", () => {
     expect(res.text).toContain("no UI to ask the user")
   })
 
-  test("the pick asks the Inbox first and falls back to the pi dialog; tests never reach a live Inbox", async () => {
-    const calls: string[][] = []
-    const inbox = async (args: string[]) => {
-      calls.push(args)
-      return { code: 1, stdout: "", stderr: "inbox is off" }
-    }
-    const h = await running("fr10", {}, { inbox })
+  test("the pick asks through the pi dialog", async () => {
+    const h = await running("fr10")
     round(h, m(20, 150), BASE)
     h.run.finish()
     remeasured(h, { baseline: BASE, v1: m(20, 150) })
     const res = await h.run.finishAndPublish(undefined, pickCtx("m0"))
-    expect(calls[0]).toEqual(["--version"])
     expect(res.text).toContain("Frontier pick")
     expect(h.run.state().frontier?.pick?.channel).toBe("pi-dialog")
   })
@@ -561,33 +554,6 @@ describe("frontier run on a temporary repository", () => {
     expect(msg).toContain("not owned by this run")
     expect(git(h.dir, "rev-parse", "refs/ratchet/fr15/members/m1")).toBe(h.run.state().baseline.sha)
     expect(h.run.state().frontier?.members.map((x) => x.id)).toEqual(["m0", "m1"])
-  })
-
-  test("the Inbox pick offers the member ids and Abort, and only an exact id picks", async () => {
-    for (const [name, label, want] of [["fr16", "m0", "m0"], ["fr17", "Approve", undefined], ["fr18", "Abort", undefined]] as const) {
-      const h = await running(name)
-      round(h, m(20, 150), BASE)
-      h.run.finish()
-      remeasured(h, { baseline: BASE, v1: m(20, 150) })
-      const bodies: string[] = []
-      let prompt = ""
-      const inbox = async (args: string[]) => {
-        if (args[0] === "--version") return { code: 0, stdout: "plannotator 0.29.17\n", stderr: "" }
-        const body = JSON.parse(args[3] as string) as { body?: string }
-        if (args[2] === "send_message") prompt = (body.body ?? "").split(":::question\n")[1]?.split("\n")[0] ?? ""
-        const reply = args[2] === "send_message" ? { message_id: "M", thread_id: "T", questions: [{ prompt, key: "K" }] } : { thread: { messages: [{ id: "M", questions: [{ key: "K", prompt, message_id: "M", state: "sent", answer: { selected: [label] } }] }] } }
-        if (args[2] === "send_message") bodies.push(body.body ?? "")
-        return { code: 0, stdout: JSON.stringify(reply), stderr: "" }
-      }
-      const never = { name: "never", ask: async () => ({ kind: "abort" as const }) }
-      const channel = inboxChannel({ run: inbox, fallback: never, nonce: () => "n", sleep: async () => {}, pollMs: 0 })
-      await h.run.finishAndPublish(undefined, pickCtx("m1"), [channel])
-      expect(bodies[0]).toContain("- [ ] m0")
-      expect(bodies[0]).toContain("- [ ] Abort")
-      expect(bodies[0]).not.toContain("- [ ] Approve")
-      expect(h.run.state().frontier?.pick?.id).toBe(want)
-      if (want) expect(h.run.state().frontier?.pick?.channel).toBe("inbox")
-    }
   })
 
   /** A finish asked for during a round's measurement, then the production wake: gate, re-measurement, pick, publish. */
