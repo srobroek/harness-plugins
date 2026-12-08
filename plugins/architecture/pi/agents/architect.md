@@ -1,7 +1,6 @@
 ---
 name: architect
 description: "Architect for software, system, module and API design and complex plans; writes design and research documents, never product code."
-subagentOnlyExtensions: npm:pi-lens, npm:pi-web-access, npm:@srobroek/pi-repomix, npm:@srobroek/pi-dep-update, npm:@srobroek/pi-whats-new
 allowedAgents: scout
 allowNestedSubagents: true
 skills: architecture-guide, architecture-top-level, architecture-ownership, architecture-docs-files, quality-code-design, lang-go, lang-python, lang-rust, lang-typescript, toolchain-guide, aws-guidance

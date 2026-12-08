@@ -1,35 +1,16 @@
-// Checks every shipped Pi agent against how pi-subagents runs a child session: the child
-// gets only the tools its `tools` list names, a foreground child loads none of its parent's
-// extensions, and a child without `write` or `edit` hands a file back only through the
-// `output` option, which saves its final reply.
+// Checks every shipped Pi agent against how a child session runs it: the child gets only the
+// tools its `tools` list names, no agent picks its extensions (a Kiro Crew pi child loads every
+// installed pi package itself), and a child without `write` or `edit` hands a file back only
+// through its final reply, which the caller saves.
 
 import { describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { resolvePiLaunchToolPlan } from "pi-subagents/child-tool-plan"
-import {
-  CONTEXT_MODE_TOOLS,
-  globalPiPackages,
-  PI_LENS_TOOLS,
-  PI_WEB_TOOLS,
-  type PiAgent,
-  packagePlugins,
-  piAgents,
-  unresolvedSkills,
-} from "./pi-agents.ts"
+import { globalPiPackages, type PiAgent, packagePlugins, piAgents, unresolvedSkills } from "./pi-agents.ts"
 
 const PLUGINS = path.join(import.meta.dir, "..", "plugins")
-
-/** Pi's built-in tools and the child tools pi-subagents adds; no extension provides them. */
-const BUILTIN_TOOLS = new Set(["read", "bash", "edit", "write", "grep", "find", "ls", "subagent", "contact_supervisor"])
-
-/** The tools of the third-party Pi packages the agents load. */
-const THIRD_PARTY_TOOLS: Readonly<Record<string, readonly string[]>> = {
-  "npm:context-mode": CONTEXT_MODE_TOOLS,
-  "npm:pi-lens": PI_LENS_TOOLS,
-  "npm:pi-web-access": PI_WEB_TOOLS,
-}
 
 /** The rule every agent without `write` or `edit` carries, word for word. The caller (pi-subagents' `output` option, or a Kiro Crew caller) saves the reply. */
 const OUTPUT_FILE_RULE =
@@ -40,47 +21,6 @@ const LEGACY_OUTPUT_FILE_RULE = OUTPUT_FILE_RULE.replace("the caller saves it th
 
 /** Whether a body carries the output-file rule, new or legacy. */
 const hasOutputFileRule = (body: string) => body.includes(OUTPUT_FILE_RULE) || body.includes(LEGACY_OUTPUT_FILE_RULE)
-
-/** The names a Pi extension bundle registers, read by running it against a host that records `registerTool`. */
-async function registeredTools(bundle: string): Promise<string[]> {
-  const names: string[] = []
-  const host = new Proxy(
-    {},
-    {
-      get: (_target, key) =>
-        key === "registerTool" ? (tool: { name: string }) => void names.push(tool.name) : () => undefined,
-    },
-  )
-  const mod = (await import(bundle)) as { default?: (pi: unknown) => unknown }
-  await mod.default?.(host)
-  return names
-}
-
-/** The bundles of the plugin whose Pi package is `name`. */
-function packageBundles(name: string): string[] {
-  for (const plugin of readdirSync(PLUGINS)) {
-    const manifest = path.join(PLUGINS, plugin, "pi", "package.json")
-    if (!existsSync(manifest) || (JSON.parse(readFileSync(manifest, "utf8")) as { name?: string }).name !== name) continue
-    const dir = path.join(PLUGINS, plugin, "pi", "extensions")
-    return existsSync(dir)
-      ? readdirSync(dir)
-          .filter((file) => file.endsWith(".js"))
-          .map((file) => path.join(dir, file))
-      : []
-  }
-  return []
-}
-
-/** The tools one `subagentOnlyExtensions` entry of `agent` provides; undefined when the entry resolves to nothing. */
-async function providedTools(agent: PiAgent, source: string): Promise<string[] | undefined> {
-  const thirdParty = THIRD_PARTY_TOOLS[source]
-  if (thirdParty !== undefined) return [...thirdParty]
-  const bundles = source.startsWith("npm:")
-    ? packageBundles(source.slice("npm:".length))
-    : [path.resolve(PLUGINS, agent.plugin, "pi", "agents", source)].filter(existsSync)
-  if (bundles.length === 0) return undefined
-  return (await Promise.all(bundles.map(registeredTools))).flat()
-}
 
 const agents = piAgents(PLUGINS)
 const label = (agent: PiAgent) => `${agent.plugin}/${agent.id}`
@@ -120,16 +60,22 @@ describe("no shipped Pi agent carries a tools allowlist, and the launch planner 
   })
 })
 
-describe("each tool a Pi agent names is a built-in or comes from an extension it loads", () => {
-  test.each(agents.map((agent) => [label(agent), agent] as const))("%s", async (_name, agent) => {
-    const provided = new Set<string>()
-    for (const source of agent.extensions) {
-      const tools = await providedTools(agent, source)
-      expect({ source, resolves: tools !== undefined }).toEqual({ source, resolves: true })
-      for (const tool of tools ?? []) provided.add(tool)
+describe("no shipped Pi agent carries subagentOnlyExtensions", () => {
+  // A Kiro Crew pi child runs `pi --mode rpc` plus Crew's gate extension and loads every package in
+  // pi's settings.json; it never reads this pi-subagents key, so the key only diverged from what runs.
+  test("the scan reads the key", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "pi-agents-"))
+    try {
+      mkdirSync(path.join(dir, "p", "common", "agents"), { recursive: true })
+      writeFileSync(path.join(dir, "p", "common", "agents", "a.pi.md"), "---\nname: a\nsubagentOnlyExtensions: npm:pi-lens\n---\nbody\n")
+      expect(piAgents(dir).map((agent) => agent.hasSubagentOnlyExtensionsKey)).toEqual([true])
+    } finally {
+      rmSync(dir, { recursive: true })
     }
-    const unprovided = agent.tools.filter((tool) => !tool.startsWith("mcp:") && !BUILTIN_TOOLS.has(tool) && !provided.has(tool))
-    expect(unprovided).toEqual([])
+  })
+
+  test.each(agents.map((agent) => [label(agent), agent] as const))("%s", (_name, agent) => {
+    expect({ key: agent.hasSubagentOnlyExtensionsKey }).toEqual({ key: false })
   })
 })
 
@@ -178,23 +124,6 @@ describe("a Pi agent that is not read-only writes its own files", () => {
   test.each(writers.map((agent) => [label(agent), agent] as const))("%s", (_name, agent) => {
     expect({ rule: hasOutputFileRule(agent.body) }).toEqual({ rule: false })
   })
-})
-
-test("every npm package a plugin's Pi agents load is a required companion of that plugin", () => {
-  for (const [plugin, owned] of Map.groupBy(agents, (agent) => agent.plugin)) {
-    const manifest = JSON.parse(readFileSync(path.join(PLUGINS, plugin, "package.json"), "utf8")) as {
-      "agent-plugins"?: { companions?: { package: string; required?: boolean }[] }
-    }
-    const required = new Set(
-      (manifest["agent-plugins"]?.companions ?? []).filter((companion) => companion.required).map((companion) => companion.package),
-    )
-    const own = (JSON.parse(readFileSync(path.join(PLUGINS, plugin, "pi", "package.json"), "utf8")) as { name: string }).name
-    const loaded = new Set(
-      owned.flatMap((agent) => agent.extensions.filter((source) => source.startsWith("npm:")).map((source) => source.slice("npm:".length))),
-    )
-    const missing = [...loaded].filter((name) => name !== own && !required.has(name))
-    expect({ plugin, missing }).toEqual({ plugin, missing: [] })
-  }
 })
 
 /** Every agent file a shipped pi tree carries, as `<plugin>/<file>`: what pi-subagents loads from `subagents.agents`. */

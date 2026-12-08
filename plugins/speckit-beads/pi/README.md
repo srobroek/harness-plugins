@@ -254,9 +254,10 @@ Each location runs its own plugin instance, so with `specAgent: "auto"` the agen
 listed (and in the primary-agent cycle) only in SpecKit repositories. A `speckit_setup`
 that creates `.specify/` at the location registers it without a restart.
 
-On pi it is a pi-subagents agent, from `common/agents/spec.pi.md`. Its own session loads
-this package's extension (`subagentOnlyExtensions`). It has the `speckit_*` tools, the
-guard and the workflow section even where the parent session does not load the package.
+On pi it is a pi-subagents agent, from `common/agents/spec.pi.md`. It names no
+extensions: its session gets the `speckit_*` tools, the guard and the workflow section
+from this package when it is installed. A foreground child in standalone pi needs the
+package in `subagents.defaultSubagentOnlyExtensions`.
 
 - Tools: every pi file tool, edit and write included, plus bash, `subagent`, `contact_supervisor` and the three `speckit_*` tools.
 - Subagents: `scout`, `researcher` and `architect`, plus `speckit-verify` and `speckit-sync`.

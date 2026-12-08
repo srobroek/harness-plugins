@@ -2,7 +2,6 @@
 name: code-reviewer
 description: "Read-only review of a local diff (working tree, branch or commits) for bugs the author wants fixed before merge; returns a verdict."
 acceptanceRole: read-only
-subagentOnlyExtensions: npm:pi-lens, npm:@srobroek/pi-code-quality, npm:@srobroek/pi-repomix, npm:@srobroek/pi-dep-update, npm:@srobroek/pi-whats-new
 skills: quality-code-design, quality-code-policy, quality-testing, quality-test-audit, lang-go, lang-python, lang-rust, lang-typescript, review-security, delivery-git-workflow, ci-github-actions, toolchain-guide
 inheritProjectContext: true
 inheritSkills: true

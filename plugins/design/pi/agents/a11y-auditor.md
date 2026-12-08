@@ -2,7 +2,6 @@
 name: a11y-auditor
 description: "Audits a rendered surface and its source against WCAG 2.2 AA with measured values; spawn at CRITIQUE beside design-critic."
 acceptanceRole: read-only
-subagentOnlyExtensions: ../extensions/design.js, npm:pi-web-access
 async: true
 skills: accessibility-audit, ui-review, design-upstream-preflight, design-no-slop, design-evidence
 inheritProjectContext: true

@@ -2,7 +2,6 @@
 name: spec
 description: "Drives a SpecKit feature from setup through specify, clarify, plan, tasks as beads and analyze; writes spec artifacts, never implements."
 allowedAgents: scout, researcher, architect, speckit-verify, speckit-sync
-subagentOnlyExtensions: npm:@srobroek/pi-speckit-beads
 inheritProjectContext: true
 inheritSkills: true
 ---

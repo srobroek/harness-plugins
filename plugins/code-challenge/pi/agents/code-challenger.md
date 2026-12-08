@@ -2,7 +2,6 @@
 name: code-challenger
 description: "Read-only advisory challenger for one lens or a whole target: finds simplification, performance, stability and structure wins with evidence."
 acceptanceRole: read-only
-subagentOnlyExtensions: ../extensions/index.js, npm:pi-lens, npm:pi-web-access, npm:@srobroek/pi-code-quality, npm:@srobroek/pi-repomix, npm:@srobroek/pi-dep-update, npm:@srobroek/pi-whats-new
 skills: code-challenge
 inheritSkills: true
 ---
