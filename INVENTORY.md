@@ -7,7 +7,7 @@
 | agent-efficiency | 1.0.2 | development | global | opencode |
 | agent-mechanic | 0.12.1 | development | global | opencode, omp, pi |
 | agent-researcher | 0.16.1 | development | global | opencode, omp, pi |
-| agent-reviewer | 0.21.1 | development | global | opencode, claude, omp, pi |
+| agent-reviewer | 0.21.2 | development | global | opencode, claude, omp, pi |
 | agent-seance | 1.0.4 | development | global | opencode |
 | architecture | 0.15.3 | development | global | opencode, claude, omp, pi |
 | ast-grep | 1.4.1 | development | global | opencode, claude |
