@@ -1,3 +1,9 @@
+## delivery [1.3.2](https://github.com/srobroek/harness-plugins/compare/delivery--v1.3.1...delivery--v1.3.2) (2026-12-08)
+
+### Bug Fixes
+
+* **delivery:** pi-subagents companion is standalone pi only ([ff0c5cb](https://github.com/srobroek/harness-plugins/commit/ff0c5cbc78cddba687955ab5fd31abb900ed0518))
+
 ## delivery [1.3.1](https://github.com/srobroek/harness-plugins/compare/delivery--v1.3.0...delivery--v1.3.1) (2026-12-07)
 
 ### Bug Fixes

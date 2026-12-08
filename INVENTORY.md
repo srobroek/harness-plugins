@@ -21,10 +21,10 @@
 | child-gates | 1.0.3 | development | global | pi |
 | claude-compat | 0.6.2 | development | project | opencode |
 | code-challenge | 2.7.0 | development | global | opencode, omp, pi |
-| debate | 1.3.2 | productivity | global | opencode, claude, omp, pi |
-| delivery | 1.3.1 | development | global | opencode, pi |
+| debate | 1.3.3 | productivity | global | opencode, claude, omp, pi |
+| delivery | 1.3.2 | development | global | opencode, pi |
 | dep-update | 1.0.1 | development | global | opencode, pi |
-| design | 0.16.2 | development | project | opencode, claude, pi |
+| design | 0.16.3 | development | project | opencode, claude, pi |
 | docs | 0.5.4 | development | global | opencode, omp, pi |
 | eli5 | 0.9.0 | productivity | global | opencode, claude, omp, pi |
 | find-tools | 1.0.2 | development | global | opencode, omp, pi |
@@ -42,7 +42,7 @@
 | project | 2.3.0 | productivity | global | opencode, claude, omp, pi |
 | project-secrets | 1.2.2 | productivity | global | opencode, claude, omp, pi |
 | quality | 0.24.1 | development | global | opencode, claude, omp, pi |
-| ratchet | 1.5.2 | development | global | pi |
+| ratchet | 1.5.3 | development | global | pi |
 | remote-workers | 1.5.0 | development | global | pi |
 | repomix | 0.8.2 | development | global | opencode, claude, pi |
 | secret-store | 2.0.4 | development | global | opencode, pi |
@@ -52,7 +52,7 @@
 | subagent-worktree | 0.9.14 | development | global | opencode |
 | toolchain | 0.14.0 | development | global | opencode, claude, omp, pi |
 | trunk-dev | 2.1.2 | development | global | opencode, claude, omp, pi |
-| whats-new | 1.0.2 | development | global | opencode, pi |
+| whats-new | 1.0.3 | development | global | opencode, pi |
 | worktrunk | 1.0.4 | development | project | opencode, claude, omp, pi |
 
 Each plugin's own `INVENTORY.md` lists what it ships per harness.
