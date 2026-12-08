@@ -746,5 +746,5 @@ This package works with these pi packages. Install them next to it.
 
 | Package | Required | For | Install |
 | --- | --- | --- | --- |
-| `pi-subagents` | no | the orchestrator and shepherd agents and the orchestrator's subagent tool | `pi install npm:pi-subagents` |
+| `pi-subagents` | no | standalone pi only: the orchestrator and shepherd agents and the orchestrator's subagent tool. A Kiro Crew pi session needs none of it: delivery_land and delivery_cleanup run without it, and the orchestrator uses spawn_run | `pi install npm:pi-subagents` |
 | `pi-web-access` | yes | the orchestrator's web tools | `pi install npm:pi-web-access` |

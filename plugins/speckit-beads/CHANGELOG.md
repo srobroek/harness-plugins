@@ -1,3 +1,9 @@
+## speckit-beads [3.3.2](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v3.3.1...speckit-beads--v3.3.2) (2026-12-08)
+
+### Bug Fixes
+
+* **speckit-beads:** spec mode allows Kiro Crew spawn_run ([d97a365](https://github.com/srobroek/harness-plugins/commit/d97a36559cdd26505cbff6f21a13eb8f35c263d3))
+
 ## speckit-beads [3.3.1](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v3.3.0...speckit-beads--v3.3.1) (2026-12-07)
 
 ### Bug Fixes
