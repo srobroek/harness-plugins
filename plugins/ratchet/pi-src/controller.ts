@@ -10,7 +10,6 @@ import { randomBytes, randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { type ApprovalChannel, type BaselineIdentity, buildPacket, buildPilotPacket, canonicalJson, type DialogContext, packetMarkdown, piDialogChannel, requestApproval, type SetupPacket } from "./approvals.ts"
-import { type InboxRun, inboxChannel } from "./approvals-inbox.ts"
 import { type ApprovalAuthority, type ApprovedSnapshot, sameConfig } from "./authority.ts"
 import { type ConfigResult, frontierSettings, type RunConfig, validateConfig } from "./config.ts"
 import { resolveBudget } from "./engine/budget.ts"
@@ -47,8 +46,6 @@ export type Deps = {
   authority: ApprovalAuthority
   /** Parent directory of new run worktrees. Default: a sibling of the repository. */
   worktreeRoot?: string
-  /** Runs `plannotator`. Set, the Inbox asks for approval first and the pi dialog is its fallback. */
-  inbox?: InboxRun
   /** Runs `git`, `gh` and `glab` for the pull request. Tests inject a fake; the default is a child process. */
   runCmd?: CmdRunner
   /** Forces the forge CLI, else the `origin` remote decides. */
@@ -393,11 +390,9 @@ export class Run {
     return { packet, frozen, destination }
   }
 
-  /** The Inbox when a runner is set, with the pi dialog as its fallback; the dialog alone otherwise. */
+  /** The pi dialog: the one approval channel. */
   private approvalChannel(ctx: DialogContext, setup: string): ApprovalChannel {
-    const dialog = piDialogChannel(ctx, setup)
-    const run = this.deps.inbox
-    return run ? inboxChannel({ run, fallback: dialog, thread: `Ratchet: ${this.run}` }) : dialog
+    return piDialogChannel(ctx, setup)
   }
 
   async approve(ctx: DialogContext, channels?: ApprovalChannel[], signal?: AbortSignal): Promise<Outcome> {
@@ -1586,8 +1581,8 @@ export class Run {
   }
 
   /**
-   * The user's pick, through the approval channel of the setup (Inbox first, the pi dialog as its fallback).
-   * Only a structured choice of a member id picks: the Inbox options are the ids, and the dialog is a select of
+   * The user's pick, through the approval channel of the setup (the pi dialog).
+   * Only a structured choice of a member id picks: the dialog is a select of
    * ids. Approve, revision text, Abort or no UI pick nothing and the run branch stays at the suggested member.
    * The pick is recorded only after the run branch tip equals the member's commit. `ok` is false when the move failed.
    */

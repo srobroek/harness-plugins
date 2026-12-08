@@ -50,9 +50,6 @@ permissions:
   - action: execute
     resource: "*"
     effect: allow
-  - action: parley
-    resource: "*"
-    effect: allow
   - action: "speckit_*"
     resource: "*"
     effect: allow

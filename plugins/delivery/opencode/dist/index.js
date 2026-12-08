@@ -83,7 +83,6 @@ var RESERVED_TOOL_PREFIXES = [
   "lsp_",
   "model_roles_",
   "opencode_",
-  "parley_",
   "plugin_audit_",
   "quality_",
   "repomix_",
@@ -1770,7 +1769,7 @@ function stashesOnBranch(subjects, branch) {
 // plugins/delivery/package.json
 var package_default = {
   name: "delivery",
-  version: "1.3.2",
+  version: "1.3.3",
   description: "Pull-request landing with merge proof and receipts, receipt-driven worktree cleanup, delivery agents and fan-out instructions for OpenCode V2.",
   private: true,
   type: "module",

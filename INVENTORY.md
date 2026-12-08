@@ -20,9 +20,9 @@
 | chezmoi | 1.0.1 | development | global | opencode, claude, pi |
 | child-gates | 1.0.3 | development | global | pi |
 | claude-compat | 0.6.2 | development | project | opencode |
-| code-challenge | 2.7.0 | development | global | opencode, omp, pi |
+| code-challenge | 2.7.1 | development | global | opencode, omp, pi |
 | debate | 1.3.3 | productivity | global | opencode, claude, omp, pi |
-| delivery | 1.3.2 | development | global | opencode, pi |
+| delivery | 1.3.3 | development | global | opencode, pi |
 | dep-update | 1.0.1 | development | global | opencode, pi |
 | design | 0.16.3 | development | project | opencode, claude, pi |
 | docs | 0.5.4 | development | global | opencode, omp, pi |
@@ -37,7 +37,6 @@
 | lsp | 1.0.1 | development | project | opencode |
 | model-roles | 1.0.1 | development | global | opencode |
 | modes | 2.3.1 | development | global | opencode, omp, pi |
-| parley | 0.5.6 | development | global | opencode, pi |
 | plugin-audit | 0.2.2 | development | project | opencode |
 | project | 2.3.0 | productivity | global | opencode, claude, omp, pi |
 | project-secrets | 1.2.2 | productivity | global | opencode, claude, omp, pi |
