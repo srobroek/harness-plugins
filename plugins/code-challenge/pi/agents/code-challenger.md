@@ -37,6 +37,8 @@ same request another way:
 - Bound to a work item (`work_brief` returns one): `work_report` with `status: "question"`
   and the request as its `summary`, then wait for the `decision`.
 - A dashboard session with no work item: `ask_question` with the request as the question.
+- A workflow lens (the Brief says it runs inside a workflow): put the request lines in
+  `reader_requests` in your reply; the workflow runs the readers once and continues you.
 - A `spawn_run` child (neither of the above): end your turn with the request as your final
   reply; the caller answers with `spawn_continue`.
 
