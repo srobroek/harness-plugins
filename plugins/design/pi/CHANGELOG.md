@@ -1,3 +1,9 @@
+## design [0.16.3](https://github.com/srobroek/harness-plugins/compare/design--v0.16.2...design--v0.16.3) (2026-12-08)
+
+### Bug Fixes
+
+* **debate,design:** read-only agents say the caller saves the reply ([737b76b](https://github.com/srobroek/harness-plugins/commit/737b76b3ef31c26b24cd5bf0b5cb88c360efb02e)), closes [#438](https://github.com/srobroek/harness-plugins/issues/438)
+
 ## design [0.16.2](https://github.com/srobroek/harness-plugins/compare/design--v0.16.1...design--v0.16.2) (2026-12-08)
 
 ### Bug Fixes

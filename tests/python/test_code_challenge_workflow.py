@@ -533,6 +533,135 @@ class CodeChallengeWorkflow(unittest.TestCase):
         self.assertFalse(any("has no verdict" in g for g in out["gaps"]))
 
 
+REFS_READ = ["lens-scope.md", "evidence.md"]
+FOUND = {"verdict": "ok", "findings": [{"id": "F1", "lens": "scope"}], "references_read": REFS_READ}
+ASK = {"verdict": "needs readers", "findings": [], "references_read": REFS_READ,
+       "reader_requests": ["DELEGATE scout: list call sites of foo in src/"]}
+
+
+class CrewReaderReplyShapes(unittest.TestCase):
+    """X181: every reply shape a challenger may return on the Crew workflow path is handled.
+
+    A reader request is answered by a cheap reader and the lens is continued with the result;
+    it is never read as a lens with no findings.
+    """
+
+    # (name, first reply, continuation reply, reader reply,
+    #  expected lens labels, reader calls, findings, gap that must appear or None)
+    ROWS = [
+        ("findings", FOUND, None, None, ["lens:scope"], 0, 1, None),
+        ("final with empty reader_requests", dict(FOUND, reader_requests=[]), None, None,
+         ["lens:scope"], 0, 1, None),
+        ("reader request, then findings", ASK, FOUND, {"result": "src/a.py:3 foo()"},
+         ["lens:scope", "lens:scope:continue"], 1, 1, None),
+        ("reader request with findings, then findings", dict(ASK, findings=[{"id": "F9", "lens": "scope"}]),
+         FOUND, {"result": "src/a.py:3"}, ["lens:scope", "lens:scope:continue"], 1, 2, None),
+        ("reader request twice", ASK, ASK, {"result": "src/a.py:3"},
+         ["lens:scope", "lens:scope:continue"], 1, 0, "reader requests unanswered after one round"),
+        ("reader fails, lens continued", ASK, FOUND, None,
+         ["lens:scope", "lens:scope:continue"], 1, 1, "reader 1 gave no reply"),
+        ("continuation gives no reply", ASK, "none", {"result": "src/a.py:3"},
+         ["lens:scope", "lens:scope:continue", "lens:scope:continue:retry"], 1, 0,
+         "no reply after its reader results"),
+    ]
+
+    def run_row(self, first, cont, reader):
+        def lens(label, _prompt):
+            if label == "lens:scope":
+                return first
+            return None if cont == "none" else cont
+
+        ctx = Ctx(args(depth="quick"), dict(answers({"verdicts": []}), **{"lens:": lens, "reader:": reader}, merge=None))
+        return ctx, run(ctx)
+
+    def test_every_reply_shape(self):
+        for name, first, cont, reader, labels, readers, found, gap in self.ROWS:
+            with self.subTest(name):
+                ctx, out = self.run_row(first, cont, reader)
+                self.assertEqual([lb for lb, _ in ctx.calls if lb.startswith("lens:")], labels)
+                self.assertEqual(len([lb for lb, _ in ctx.calls if lb.startswith("reader:")]), readers)
+                self.assertEqual(out["failed_lenses"], [])
+                self.assertEqual(out["findings"], found)
+                self.assertFalse(any("no reply after one retry" in g for g in out["gaps"]), out["gaps"])
+                if gap:
+                    self.assertTrue(any(gap in g for g in out["gaps"]), out["gaps"])
+                else:
+                    self.assertFalse(any("reader" in g for g in out["gaps"]), out["gaps"])
+
+    def test_continuation_carries_the_reader_result(self):
+        ctx, _ = self.run_row(ASK, FOUND, {"result": "src/a.py:3 foo()"})
+        reader = [p for lb, p in ctx.calls if lb.startswith("reader:")][0]
+        self.assertIn("DELEGATE scout: list call sites of foo in src/", reader)
+        cont = [p for lb, p in ctx.calls if lb == "lens:scope:continue"][0]
+        self.assertIn("src/a.py:3 foo()", cont)
+
+    def test_brief_tells_the_lens_how_to_ask_for_readers(self):
+        ctx, _ = self.run_row(FOUND, None, None)
+        brief = [p for lb, p in ctx.calls if lb == "lens:scope"][0]
+        self.assertIn("reader_requests", brief)
+        self.assertIn("no supervisor", brief)
+
+    def test_lens_schema_admits_reader_requests(self):
+        self.assertIn("reader_requests", load_ns()["LENS_SCHEMA"]["properties"])
+
+
+F9 = {"id": "F9", "lens": "scope", "evidence": "src/b.py:7 dead branch"}
+ASK_F9 = dict(ASK, findings=[F9])
+EMPTY = {"verdict": "ok", "findings": [], "references_read": REFS_READ}
+
+
+class LensFindingsOnlyGrow(unittest.TestCase):
+    """X220 (GPT round 2 on #438): a lens's findings are only ever added to across its rounds.
+
+    A continuation merges into the earlier findings and never replaces them; an empty reply
+    after a reader round is never read as "no findings".
+    """
+
+    # (name, first reply, continuation reply, reader reply, raw findings, gap or None)
+    ROWS = [
+        ("findings, then reader round with no new findings", ASK_F9, EMPTY, {"result": "src/a.py:3"}, 1, None),
+        ("findings, then reader round with new findings", ASK_F9, FOUND, {"result": "src/a.py:3"}, 2, None),
+        ("findings, then the same finding again", ASK_F9, dict(EMPTY, findings=[F9]), {"result": "x"}, 1, None),
+        ("reader failure", ASK_F9, FOUND, None, 2, "reader 1 gave no reply"),
+        ("repeated request", ASK_F9, ASK, {"result": "src/a.py:3"}, 1,
+         "reader requests unanswered after one round"),
+        ("lost continuation", ASK_F9, "none", {"result": "src/a.py:3"}, 1,
+         "no reply after its reader results"),
+    ]
+
+    def run_row(self, first, cont, reader, merge=None):
+        def lens(label, _prompt):
+            if label == "lens:scope":
+                return first
+            return None if cont == "none" else cont
+
+        ctx = Ctx(args(depth="quick"), dict(answers({"verdicts": []}), **{"lens:": lens, "reader:": reader}, merge=merge))
+        return ctx, run(ctx)
+
+    def test_findings_only_grow(self):
+        for name, first, cont, reader, found, gap in self.ROWS:
+            with self.subTest(name):
+                ctx, out = self.run_row(first, cont, reader)
+                self.assertEqual(out["failed_lenses"], [])
+                self.assertEqual(out["findings"], found, out["gaps"])
+                if gap:
+                    self.assertTrue(any(gap in g for g in out["gaps"]), out["gaps"])
+
+    def test_merge_input_keeps_earlier_findings(self):
+        for name, cont in (("no new findings", EMPTY), ("distinct F1", FOUND)):
+            with self.subTest(name):
+                ctx, _ = self.run_row(ASK_F9, cont, {"result": "src/a.py:3"}, merge={"findings": []})
+                merge = [p for lb, p in ctx.calls if lb == "merge"][0]
+                self.assertIn("src/b.py:7 dead branch", merge)
+                if cont is FOUND:
+                    self.assertIn("'F1'", merge)
+
+    def test_continuation_is_told_its_earlier_findings_are_kept(self):
+        ctx, _ = self.run_row(ASK_F9, EMPTY, {"result": "src/a.py:3"})
+        cont = [p for lb, p in ctx.calls if lb == "lens:scope:continue"][0]
+        self.assertIn("src/b.py:7 dead branch", cont)
+
+
 class GptRegressionTable(unittest.TestCase):
     """Every case GPT reported in rounds 1-8 (X34, X49, X60, X70, X79/X84, X88/X93, X101/X111, X123)."""
 

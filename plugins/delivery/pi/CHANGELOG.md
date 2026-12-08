@@ -1,3 +1,15 @@
+## delivery [1.3.3](https://github.com/srobroek/harness-plugins/compare/delivery--v1.3.2...delivery--v1.3.3) (2026-12-08)
+
+### Bug Fixes
+
+* **delivery:** shepherd says the caller saves its output file (S36 G4b) ([471026c](https://github.com/srobroek/harness-plugins/commit/471026cf18df133aad1ccc97c20e52f384599996))
+
+## delivery [1.3.2](https://github.com/srobroek/harness-plugins/compare/delivery--v1.3.1...delivery--v1.3.2) (2026-12-08)
+
+### Bug Fixes
+
+* **delivery:** pi-subagents companion is standalone pi only ([ff0c5cb](https://github.com/srobroek/harness-plugins/commit/ff0c5cbc78cddba687955ab5fd31abb900ed0518))
+
 ## delivery [1.3.1](https://github.com/srobroek/harness-plugins/compare/delivery--v1.3.0...delivery--v1.3.1) (2026-12-07)
 
 ### Bug Fixes
