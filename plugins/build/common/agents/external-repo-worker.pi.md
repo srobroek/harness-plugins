@@ -1,7 +1,6 @@
 ---
 name: external-repo-worker
 description: "Works in an external repository: clones, follows its conventions, edits, verifies, and publishes only when delegated."
-subagentOnlyExtensions: npm:pi-lens, npm:pi-web-access, npm:@srobroek/pi-repomix
 skills: lang-go, lang-python, lang-rust, lang-typescript, quality-code-design, quality-testing, toolchain-guide, shell-language, terraform-language, backend-background-jobs, ci-github-actions, coexistence-worktree, infrastructure-tfstate-guard, ops-no-global-cargo-target, ops-toolchain-cache-policy, architecture-guide, worktrunk-worktrees, worktrunk-preflight, repomix, delivery-git-workflow, project-secrets, aws-guidance
 inheritProjectContext: false
 inheritSkills: true

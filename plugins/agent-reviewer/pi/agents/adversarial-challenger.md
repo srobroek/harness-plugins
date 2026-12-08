@@ -2,7 +2,6 @@
 name: adversarial-challenger
 description: "Read-only challenger that stress-tests a claim, plan, design or decision and returns evidence-backed counter-arguments."
 acceptanceRole: read-only
-subagentOnlyExtensions: npm:pi-web-access, npm:pi-lens
 skills: quality-code-design, quality-code-policy, quality-testing, quality-test-audit, quality-profiling, lang-go, lang-python, lang-rust, lang-typescript, architecture-guide
 inheritProjectContext: true
 inheritSkills: true

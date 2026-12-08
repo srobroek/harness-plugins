@@ -139,7 +139,7 @@
     },
     {
       "name": "agent-researcher",
-      "version": "0.16.0",
+      "version": "0.16.1",
       "description": "The researcher subagent: answers one scoped question from code, docs and the web with cited observations and inferences, and records it on a bead when given one.",
       "category": "development",
       "harnesses": {
@@ -2147,7 +2147,7 @@
     },
     {
       "name": "project",
-      "version": "2.3.0",
+      "version": "2.4.0",
       "description": "Project lifecycle: scaffold a project with /new-project and pick an OSI-approved license.",
       "category": "productivity",
       "harnesses": {
@@ -2587,8 +2587,29 @@
       "scope": "global"
     },
     {
+      "name": "shell-audit",
+      "version": "1.0.0",
+      "description": "Logs each bash call to Kiro Crew's audit.log, the pi port of Crew's default postToolUse shell audit hook.",
+      "category": "development",
+      "harnesses": {
+        "pi": {
+          "skills": [],
+          "agents": [],
+          "commands": [],
+          "rules": [],
+          "hooks": [],
+          "tools": [],
+          "extensions": [
+            "shell-audit"
+          ],
+          "mcp": []
+        }
+      },
+      "scope": "global"
+    },
+    {
       "name": "speckit-beads",
-      "version": "3.3.2",
+      "version": "3.3.3",
       "description": "SpecKit on Beads: a tasks.md guard, setup, ledger and bugfix skills, formulas, and the speckit-sync and speckit-verify subagents.",
       "category": "development",
       "harnesses": {

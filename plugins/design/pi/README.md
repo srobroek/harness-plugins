@@ -385,8 +385,9 @@ The four agents keep their contracts and list their pi tools explicitly:
 | `design-critic` | read, `design_impeccable_scan`, web tools, Playwright |
 | `a11y-auditor` | read, bash for probes and the axe CLI, `design_impeccable_scan`, web tools, Playwright |
 
-Each agent loads the package extension, and pi-web-access when it has web tools, through
-`subagentOnlyExtensions`. `ui-ux-specialist` may start only `design-critic`,
+No agent names its extensions: the package extension and pi-web-access come from the
+installed packages (a foreground child in standalone pi needs them in
+`subagents.defaultSubagentOnlyExtensions`). `ui-ux-specialist` may start only `design-critic`,
 `a11y-auditor`, `scout` and `worker`. On standalone pi it asks its intent questions
 through `contact_supervisor` and continues with the answers. The agents pin no model. Set one with
 `subagents.agentOverrides.<name>.model` in pi's settings.
