@@ -241,3 +241,11 @@ test("every allowed line still matches and has a reason, so the list only shrink
   expect(staleLines).toEqual([])
   expect(ALLOWED_LINES.filter(({ reason }) => reason.trim() === "")).toEqual([])
 })
+
+test("spec agent hands helper steps to the supervisor and never tells itself to spawn", () => {
+  for (const rel of ["plugins/speckit-beads/common/agents/spec.pi.md", "plugins/speckit-beads/pi/agents/spec.md"]) {
+    const lines = readFileSync(path.join(ROOT, rel), "utf8").split("\n")
+    const bad = lines.filter((l) => /\b(spawn|launch)\b/i.test(l) && !/^Do not launch helpers:/.test(l))
+    expect(bad).toEqual([])
+  }
+})

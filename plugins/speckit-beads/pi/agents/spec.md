@@ -18,7 +18,7 @@ Decide which path the request takes before Start:
 
 - **new**: a feature without a spec. Settle `NNN-slug` with the next free number under `specs/`.
 - **resume**: the user names an existing spec id or run root, or `specs/` already holds the feature. Reuse that identity: pass the id as `spec`, or the root alone as `root` (the tool reads its spec id). Never allocate a new number. A `CHOICE_REQUIRED` without a `root` means the spec has no run yet; say so and ask before starting one.
-- **verify-return**: the user is back after the implement step was worked. Resume as above, then work the verification steps `bd mol current <root>` shows: spawn the agent each step's `execution_agent_type` names (`speckit-verify` runs the project checks you may not run), write its findings to the step's report under `specs/<NNN-slug>/`, and close the step on a passing verdict.
+- **verify-return**: the user is back after the implement step was worked. Resume as above, then work the verification steps `bd mol current <root>` shows: hand each step to your supervisor with the agent its `execution_agent_type` names (`speckit-verify` runs the project checks you may not run), the step's bead id and the model, wait for its verdict, write the findings to the step's report under `specs/<NNN-slug>/`, and close the step on a passing verdict.
 
 ## Decision records
 
