@@ -15,7 +15,7 @@
 | autopilot | 2.1.10 | development | global | opencode, pi |
 | aws | 0.11.2 | development | global | opencode, claude, omp, pi |
 | beads | 2.7.4 | development | project | opencode, claude, pi |
-| build | 0.13.6 | development | project | opencode, omp, pi |
+| build | 0.13.7 | development | project | opencode, omp, pi |
 | business-rules | 1.1.0 | development | global | opencode, claude, omp, pi |
 | chezmoi | 1.0.1 | development | global | opencode, claude, pi |
 | child-gates | 1.0.3 | development | global | pi |
