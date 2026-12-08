@@ -21,7 +21,8 @@
     "extensions",
     "formulas",
     "mcp-servers.ts",
-    "skills"
+    "skills",
+    "workflows"
   ],
   "publishConfig": {
     "access": "public",
