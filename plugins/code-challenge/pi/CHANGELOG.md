@@ -1,3 +1,9 @@
+## code-challenge [2.7.1](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.7.0...code-challenge--v2.7.1) (2026-12-08)
+
+### Bug Fixes
+
+* **code-challenge:** Kiro Crew path for reader requests and output files ([48e44a7](https://github.com/srobroek/harness-plugins/commit/48e44a71d5fba5e4124eb9d450da10081dabb37f)), closes [#438](https://github.com/srobroek/harness-plugins/issues/438)
+
 ## code-challenge [2.7.0](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.6.0...code-challenge--v2.7.0) (2026-12-07)
 
 ### Features

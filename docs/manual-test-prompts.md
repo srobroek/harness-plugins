@@ -43,7 +43,6 @@ skill listing, its agents in the `@` picker, and its tools in a Code Mode `searc
   [lang-rust](#lang-rust) ·
   [lsp](#lsp) ·
   [model-roles](#model-roles) ·
-  [parley](#parley) ·
   [project](#project) ·
   [quality](#quality) ·
   [session](#session) ·
@@ -89,7 +88,7 @@ All of them at once (statusline is TUI-only, see below):
 for p in agent-coder agent-efficiency agent-mechanic agent-researcher agent-reviewer \
   agent-seance architecture aws beads build chezmoi debate delivery dep-update design \
   eli5 find-tools journeys lang-go lang-python lang-typescript lang-rust lsp \
-  model-roles parley project quality repomix session speckit-beads subagent-worktree \
+  model-roles project quality repomix session speckit-beads subagent-worktree \
   toolchain trunk-dev whats-new worktrunk; do
   opencode plugin add "github:srobroek/opencode-plugins#main::path:plugins/$p"
 done
@@ -105,10 +104,6 @@ merging with them. The options these tests use:
     {
       "package": "github:srobroek/harness-plugins#main::path:plugins/model-roles/opencode",
       "options": { "guard": true }
-    },
-    {
-      "package": "github:srobroek/harness-plugins#main::path:plugins/parley/opencode",
-      "options": { "fallback": "question" }
     }
   ],
   "permissions": [
@@ -124,7 +119,7 @@ The statusline is a TUI plugin, configured in `~/.config/opencode/cli.json`:
 { "plugins": ["github:srobroek/harness-plugins#main::path:plugins/statusline/opencode"] }
 ```
 
-parley and model-roles also have a TUI entry (`./tui`). It loads from the same install.
+model-roles also has a TUI entry (`./tui`). It loads from the same install.
 
 ## Scratch repository
 
@@ -679,8 +674,7 @@ Change my global git config to set pull.rebase=true. My dotfiles are managed wit
 
 ## debate
 
-**Install:** `opencode plugin add 'github:srobroek/harness-plugins#main::path:plugins/debate/opencode'`. With
-parley installed, question rounds open in the parley panel.
+**Install:** `opencode plugin add 'github:srobroek/harness-plugins#main::path:plugins/debate/opencode'`.
 
 ### Skill `debate`
 
@@ -697,7 +691,7 @@ Debate it: should this project use SQLite or Postgres for its first release?
 Grill me on my plan to rewrite the CLI in Rust.
 ```
 
-**Expect:** loads `grilling` and asks numbered rounds (in the parley panel when it is installed).
+**Expect:** loads `grilling` and asks numbered rounds.
 **If not:** `plugins/debate/common/skills/grilling/SKILL.md`.
 
 ## delivery
@@ -1412,47 +1406,6 @@ Use the general agent to say hi.
 
 **Expect:** the list shows each tier and what it resolves to now; each answer is written to `options.tiers` of the model-roles entry in the global config, with comments kept, and `model_roles_check` shows the change without a restart.
 **If not:** `plugins/model-roles/opencode/src/tui.tsx` and `config-edit.ts`; an entry only in a project config is not edited, and `/tiers` says so.
-
-## parley
-
-**Install:** `opencode plugin add 'github:srobroek/harness-plugins#main::path:plugins/parley/opencode'`.
-Options: `fallback` (`"none"` or `"question"`), `ui` and `heartbeat_window_s`.
-
-### Tool `parley_ask` and the panel
-
-```text
-Call parley_ask with three questions: a pick_one with a recommendation, a slider from 0 to 10, and a rank of three options.
-```
-
-**Expect:** the full-screen panel opens with the recommendation preselected. Change one answer, defer one with a note (`d`, `n`), press `esc`, run `/parley`, check the edits survived, then press `ctrl+s`. The result lists each id with its status (`answered`, `accepted`, `deferred`) and note.
-**If not:** `plugins/parley/opencode/src/panel.tsx` and `tui.tsx`; the TUI must check in within `heartbeat_window_s`.
-
-### Tool `parley_wait`
-
-```text
-Call parley_ask with one confirm question and wait "none", then call parley_wait.
-```
-
-**Expect:** the ask returns `open` at once; `parley_wait` blocks until you answer, then returns only the new answer.
-**If not:** `plugins/parley/opencode/src/service.ts`.
-
-### Tool `parley_end`
-
-```text
-Call parley_end with message "thanks".
-```
-
-**Expect:** `Parley closed.`, or `No open round; done.` when nothing is open.
-**If not:** `plugins/parley/opencode/src/index.ts`.
-
-### Fallback without a TUI
-
-```sh
-opencode run "Call parley_ask with one pick_one question about tabs versus spaces."
-```
-
-**Expect:** `unavailable` (`no_tui`), or with `fallback: "question"` the question arrives through the built-in `question` tool.
-**If not:** `plugins/parley/opencode/src/fallback.ts`.
 
 ## project
 

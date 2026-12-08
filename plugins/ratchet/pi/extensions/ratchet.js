@@ -337,205 +337,9 @@ var sameConfig = (approved, current) => canonicalJson(approved) === canonicalJso
 
 // plugins/ratchet/pi-src/controller.ts
 import { execFileSync as execFileSync5 } from "child_process";
-import { randomBytes as randomBytes2, randomUUID as randomUUID2 } from "crypto";
+import { randomBytes as randomBytes2, randomUUID } from "crypto";
 import { existsSync as existsSync9, mkdirSync as mkdirSync6, readdirSync as readdirSync5, readFileSync as readFileSync8, writeFileSync as writeFileSync5 } from "fs";
 import { join as join7 } from "path";
-
-// plugins/ratchet/pi-src/approvals-inbox.ts
-import { randomUUID } from "crypto";
-var SUPPORTED_VERSIONS = ["0.29.17"];
-var CHOICES = ["Approve", "Revise", "Abort"];
-function choicesOf(req) {
-  return req.packet.stage === "pick" ? [...pickMemberIds(req.packet), "Abort"] : CHOICES;
-}
-var INBOX_CHANNEL = "inbox";
-var DEFAULT_POLL_MS = 5000;
-var DEFAULT_TIMEOUT_MS = 12 * 60 * 60 * 1000;
-var MAX_READ_FAILURES = 3;
-function versionSupported(text) {
-  return text.trim().split(/\s+/).some((token) => {
-    const m = /^v?(\d+\.\d+\.\d+)$/.exec(token);
-    return m !== null && SUPPORTED_VERSIONS.includes(m[1]);
-  });
-}
-function questionPrompt(req, nonce) {
-  if (req.packet.stage === "pick")
-    return `Pick the ratchet result for run ${String(req.packet.run ?? "")}? Choose a member id, or Abort. Approval key: ${req.key} Attempt: ${nonce}`;
-  return `Approve the ratchet setup for run ${String(req.packet.run ?? "")}? Approval key: ${req.key} Attempt: ${nonce}`;
-}
-function questionBody(req, nonce) {
-  return [
-    req.markdown.trimEnd(),
-    "",
-    ":::question",
-    questionPrompt(req, nonce),
-    "",
-    req.packet.stage === "pick" ? "Choose one member id to pick it. Abort picks none; the run branch stays at the suggested member." : "The run starts after your answer and goes on without asking you until a frozen input changes or a stop rule fires.",
-    "",
-    ...choicesOf(req).map((c) => `- [ ] ${c}`),
-    ":::"
-  ].join(`
-`);
-}
-var asObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v) ? v : undefined;
-var asString = (v) => typeof v === "string" && v !== "" ? v : undefined;
-function parseJson(text) {
-  try {
-    return asObject(JSON.parse(text));
-  } catch {
-    return;
-  }
-}
-function sentQuestionKey(send, prompt) {
-  if (!Array.isArray(send.questions))
-    return;
-  const ours = send.questions.map(asObject).filter((q) => q !== undefined && q.prompt === prompt);
-  return ours.length === 1 ? asString(ours[0]?.key) : undefined;
-}
-function findOurs(read, bound) {
-  const messages = asObject(read.thread)?.messages;
-  if (!Array.isArray(messages))
-    return;
-  for (const m of messages) {
-    const msg = asObject(m);
-    if (!msg || msg.id !== bound.messageId || !Array.isArray(msg.questions))
-      continue;
-    const matches = msg.questions.map(asObject).filter((q) => q !== undefined && q.key === bound.questionKey && q.prompt === bound.prompt && (q.message_id === undefined || q.message_id === bound.messageId));
-    if (matches.length === 1)
-      return { state: String(matches[0].state ?? ""), answer: matches[0].answer, record: matches[0] };
-  }
-  return;
-}
-var notApproved = (why) => ({ kind: "revise", feedback: `${why} The setup is not approved; ask what to change.`, channel: INBOX_CHANNEL });
-function chosenLabel(answer, choices) {
-  const a = asObject(answer);
-  if (!a || !Array.isArray(a.selected) || a.selected.length !== 1)
-    return;
-  if (typeof a.other === "string" && a.other.trim() !== "")
-    return;
-  if (typeof a.text === "string" && a.text.trim() !== "")
-    return;
-  const label = a.selected[0];
-  return typeof label === "string" && choices.includes(label) ? label : undefined;
-}
-function sentBeforeArchive(record) {
-  const { revision, sent_revision: sentRevision, sent_reply_id: replyId, set_aside_at: setAside } = record;
-  return typeof revision === "number" && revision > 0 && sentRevision === revision && typeof replyId === "string" && replyId !== "" && (setAside === null || setAside === undefined);
-}
-function decide(reply, req) {
-  const state = reply.state === "closed" && sentBeforeArchive(reply.record) ? "sent" : reply.state;
-  if (state === "open" || state === "picked")
-    return "wait";
-  if (state === "skipped")
-    return notApproved("The person skipped the question in the Inbox.");
-  if (state !== "sent")
-    return notApproved(`The Inbox question ended as "${reply.state}" without an answer.`);
-  const label = chosenLabel(reply.answer, choicesOf(req));
-  if (req.packet.stage === "pick") {
-    if (label === "Abort")
-      return { kind: "abort", channel: INBOX_CHANNEL };
-    if (label !== undefined)
-      return { kind: "choose", member: label, channel: INBOX_CHANNEL };
-    return notApproved("The person's Inbox answer was not exactly one member id or Abort.");
-  }
-  if (label === "Approve")
-    return { kind: "approve", channel: INBOX_CHANNEL };
-  if (label === "Abort")
-    return { kind: "abort", channel: INBOX_CHANNEL };
-  if (label === "Revise")
-    return notApproved("The person chose Revise in the Inbox.");
-  return notApproved("The person's Inbox answer was not exactly one of Approve, Revise or Abort.");
-}
-var defaultSleep = (ms, signal) => new Promise((resolve) => {
-  if (signal?.aborted)
-    return resolve();
-  const done = () => {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", done);
-    resolve();
-  };
-  const timer = setTimeout(done, ms);
-  signal?.addEventListener("abort", done, { once: true });
-});
-function inboxChannel(opts) {
-  const sleep = opts.sleep ?? defaultSleep;
-  const now = opts.now ?? Date.now;
-  const pollMs = opts.pollMs ?? DEFAULT_POLL_MS;
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const newNonce = opts.nonce ?? randomUUID;
-  async function ask(req, signal) {
-    const call = async (action, args, limitMs) => {
-      const within = limitMs === undefined ? signal : signal ? AbortSignal.any([signal, AbortSignal.timeout(limitMs)]) : AbortSignal.timeout(limitMs);
-      const r = await opts.run(["inbox", "call", action, JSON.stringify(args)], within);
-      return r.code === 0 ? parseJson(r.stdout) : undefined;
-    };
-    const cancelled = () => notApproved("The approval request was cancelled before the person answered.");
-    const viaDialog = async () => {
-      const answer = await opts.fallback.ask(req, signal);
-      return signal?.aborted ? cancelled() : { ...answer, channel: opts.fallback.name };
-    };
-    if (signal?.aborted)
-      return cancelled();
-    const nonce = newNonce();
-    const prompt = questionPrompt(req, nonce);
-    let bound;
-    try {
-      const v = await opts.run(["--version"], signal);
-      if (v.code !== 0 || !versionSupported(v.stdout))
-        return viaDialog();
-      const send = await call("send_message", {
-        subject: `Ratchet ${req.packet.stage === "pick" ? "pick" : "setup"}: ${String(req.packet.run ?? "")}`,
-        ...opts.thread ? { thread: opts.thread } : {},
-        body: questionBody(req, nonce),
-        idempotency_key: `ratchet-approval-${req.key}-${nonce}`
-      });
-      const messageId = asString(send?.message_id);
-      const threadId = asString(send?.thread_id);
-      const questionKey = send ? sentQuestionKey(send, prompt) : undefined;
-      if (!send || send.replayed === true || !messageId || !threadId || !questionKey)
-        return viaDialog();
-      bound = { messageId, threadId, questionKey, prompt };
-    } catch {
-      if (signal?.aborted)
-        return cancelled();
-      return viaDialog();
-    }
-    opts.record?.({ messageId: bound.messageId, threadId: bound.threadId, key: req.key });
-    const deadline = now() + timeoutMs;
-    let failures = 0;
-    for (;; ) {
-      if (signal?.aborted)
-        return cancelled();
-      const before = now();
-      if (before >= deadline)
-        return notApproved("No answer arrived in the Inbox in time.");
-      let reply;
-      try {
-        const read = await call("read_thread", { thread_id: bound.threadId, format: "full" }, Math.max(1, deadline - before));
-        reply = read ? findOurs(read, bound) : undefined;
-      } catch {
-        if (signal?.aborted)
-          return cancelled();
-        reply = undefined;
-      }
-      if (signal?.aborted)
-        return cancelled();
-      const after = now();
-      if (after >= deadline)
-        return notApproved("No answer arrived in the Inbox in time.");
-      if (reply) {
-        failures = 0;
-        const verdict = decide(reply, req);
-        if (verdict !== "wait")
-          return verdict;
-      } else if (++failures >= MAX_READ_FAILURES) {
-        return viaDialog();
-      }
-      await sleep(Math.max(0, Math.min(pollMs, deadline - after)), signal);
-    }
-  }
-  return { name: "plannotator-inbox", ask };
-}
 
 // plugins/ratchet/pi-src/engine/numeric.ts
 function stableSum(xs) {
@@ -5408,9 +5212,7 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     return { packet, frozen, destination };
   }
   approvalChannel(ctx, setup) {
-    const dialog = piDialogChannel(ctx, setup);
-    const run = this.deps.inbox;
-    return run ? inboxChannel({ run, fallback: dialog, thread: `Ratchet: ${this.run}` }) : dialog;
+    return piDialogChannel(ctx, setup);
   }
   async approve(ctx, channels, signal) {
     const s = this.state();
@@ -5802,7 +5604,7 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     } catch {}
   }
   setWake(s, message) {
-    s.wake = { id: randomUUID2(), message, at: this.deps.now() };
+    s.wake = { id: randomUUID(), message, at: this.deps.now() };
     return s.wake;
   }
   ackWake(id) {
@@ -7088,7 +6890,6 @@ function createRatchet(pi, overrides = {}) {
     worktreeRoot: overrides.worktreeRoot,
     runCmd: overrides.runCmd,
     forge: overrides.forge,
-    inbox: overrides.inbox,
     registryPrices: overrides.registryPrices ?? (() => {
       const out = {};
       for (const m of ctx.modelRegistry?.getAll?.() ?? [])

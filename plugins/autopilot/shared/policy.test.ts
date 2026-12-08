@@ -6,9 +6,7 @@ import { endsWithQuestion, grantedMergeAsk, holdsLane, identifyRoot, isAskTool, 
 
 test.each([
   ["question", true],
-  ["parley_ask", true],
-  ["parley.wait", true],
-  ["tools.parley_end", true],
+  ["tools.ask_question", true],
   ["ask_question", true],
   ["mcp__kirocrew_core__ask_question", true],
   ["mcp__kirocrew_core__spawn_run", false],

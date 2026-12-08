@@ -2,7 +2,6 @@
 name: spec
 description: "Drives a SpecKit feature from setup through specify, clarify, plan, tasks as beads and analyze; writes spec artifacts, never implements."
 allowedAgents: scout, researcher, architect, speckit-verify, speckit-sync
-subagentOnlyExtensions: npm:@srobroek/pi-speckit-beads
 inheritProjectContext: true
 inheritSkills: true
 ---
@@ -44,7 +43,9 @@ When the user points at a decision record (`docs/adr/` or `docs/decisions/`), re
 
 ## Helpers
 
-Spawn them with the `subagent` tool:
+Spawn them as subagents. Set the model on every launch, and run `speckit-verify` on a model family other than the one that wrote what it checks. In standalone pi, use the `subagent` tool with the helper's name and `model` set. Under Kiro Crew, do not launch helpers: a Crew child or workflow can write anywhere, so spec mode refuses `spawn_run`, `spawn_continue`, `workflow_run` and `workflow_rerun_subtree`. Do a quick lookup yourself with the read-only tools. Hand any other helper step to your supervisor (in the main session, the user) with the helper's name, its task, the step's bead id and the model, and continue when its reply comes back. Do not route around the refusal through another tool or a shell command.
+
+The helpers:
 
 - `scout`: codebase lookups that need more than a few reads.
 - `researcher`: an external question the repository cannot answer.

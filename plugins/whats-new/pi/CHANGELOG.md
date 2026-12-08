@@ -1,3 +1,9 @@
+## whats-new [1.0.3](https://github.com/srobroek/harness-plugins/compare/whats-new--v1.0.2...whats-new--v1.0.3) (2026-12-08)
+
+### Bug Fixes
+
+* **ratchet,whats-new:** name spawn_run in the cap rule; whats-new caller saves the reply ([2188405](https://github.com/srobroek/harness-plugins/commit/218840565b9d7cbdec31846866d452d8652e85ee)), closes [#441](https://github.com/srobroek/harness-plugins/issues/441)
+
 ## whats-new [1.0.2](https://github.com/srobroek/harness-plugins/compare/whats-new--v1.0.1...whats-new--v1.0.2) (2026-12-07)
 
 ### Bug Fixes

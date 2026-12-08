@@ -40,7 +40,7 @@ Each lens has its rules in `references/lens-<lens>.md` of this skill. Each audit
 
    With a user present, ask only the settings that the request leaves open, in one round. Use your question tool when one exists, with the defaults as the recommended answers.
 
-   When an agent invokes the skill, its brief must name the lenses, the scope and the mode. Filters and thresholds take their defaults. If the brief omits one of the three, ask the parent once through `contact_supervisor` or `intercom`. If there is no channel or no answer, return `NEEDS-INTAKE` with the open questions.
+   When an agent invokes the skill, its brief must name the lenses, the scope and the mode. Filters and thresholds take their defaults. If the brief omits one of the three, ask the parent once: under Kiro Crew a spawned agent returns `NEEDS-INTAKE` with the open questions in its final reply and the parent answers with `spawn_continue`; a worker bound to a work item reports `question` with `work_report`; a pi-subagents child uses `contact_supervisor` or `intercom`. If there is no channel or no answer, return `NEEDS-INTAKE` with the open questions.
 2. SYNC. Run `bd dolt pull` when the ledger has a remote. Retry it as the DELIVERY section of [ledger.md](ledger.md) says. If the pull still fails, add `--stale-read` to the scan. The run then only reports.
 3. SCAN. Run `H scan [filters] [--lenses ...] [--spec ...]`. It prints the run directory, the store, the counts per lens and a `spawn` plan. Findings go only to beads that match the filters. Their parents, children and dependency neighbors load as read-only context.
 4. FAN-OUT. Spawn one auditor per `spawn` entry, all in parallel, in one call. Give each auditor this brief:

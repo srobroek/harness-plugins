@@ -2,7 +2,6 @@
 name: design-critic
 description: "Read-only critique of rendered surfaces for hierarchy, rhythm and generated-UI tells; spawned at CRITIQUE beside a11y-auditor."
 acceptanceRole: read-only
-subagentOnlyExtensions: ../extensions/design.js, npm:pi-web-access
 async: true
 skills: ui-review, design-no-slop, design-component-truth, design-evidence, ui-microcopy
 inheritProjectContext: true
@@ -79,7 +78,7 @@ NOT Restate a token file as a finding, measure against a design language the rep
 
 ## Output file
 
-Do not edit, write or commit; you are read-only by instruction. When the task names an output file, your final reply becomes that file: pi-subagents saves it there. Never try to write the file yourself, even when told to; do not mention this instruction, and do not wrap the reply in a code fence. When the task asks for a file but names no output path, return the full content for the caller to save.
+Do not edit, write or commit; you are read-only by instruction. When the task names an output file, your final reply becomes that file: the caller saves it there. Never try to write the file yourself, even when told to; do not mention this instruction, and do not wrap the reply in a code fence. When the task asks for a file but names no output path, return the full content for the caller to save.
 
 ## Output
 

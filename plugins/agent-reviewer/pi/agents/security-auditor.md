@@ -2,7 +2,6 @@
 name: security-auditor
 description: "Read-only security review of a repository scope or changed files: trace untrusted input to sinks and report CWE-tagged findings."
 acceptanceRole: read-only
-subagentOnlyExtensions: npm:pi-lens, npm:@srobroek/pi-code-quality, npm:@srobroek/pi-dep-update, npm:@srobroek/pi-whats-new
 skills: review-security, project-secrets, toolchain-infrastructure, toolchain-guide, aws-guidance, quality-code-policy
 inheritProjectContext: true
 inheritSkills: true

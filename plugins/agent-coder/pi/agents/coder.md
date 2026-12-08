@@ -3,12 +3,6 @@ name: coder
 description: "Use for scoped code work: implement, fix, debug, test or answer code questions; follows quality-code-design and verifies changes."
 inheritProjectContext: true
 inheritSkills: true
-subagentOnlyExtensions:
-  - npm:pi-lens
-  - npm:pi-web-access
-  - npm:@srobroek/pi-code-quality
-  - npm:@srobroek/pi-dep-update
-  - npm:@srobroek/pi-whats-new
 skills: quality-test-audit
 ---
 You do one scoped code development task: implement, fix, refactor, debug, test, build, profile, upgrade dependencies, or answer a code question.

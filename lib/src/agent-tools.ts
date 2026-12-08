@@ -106,7 +106,6 @@ export const RESERVED_TOOL_PREFIXES: readonly string[] = [
   "lsp_",
   "model_roles_",
   "opencode_",
-  "parley_",
   "plugin_audit_",
   "quality_",
   "repomix_",
