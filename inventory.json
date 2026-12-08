@@ -3033,7 +3033,7 @@
     },
     {
       "name": "worktrunk",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "description": "Worktrunk (wt) skills: work in linked worktrees and run deterministic preflight checks before an agent run or merge.",
       "category": "development",
       "harnesses": {

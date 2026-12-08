@@ -1,3 +1,5 @@
+## worktrunk [1.0.5](https://github.com/srobroek/harness-plugins/compare/worktrunk--v1.0.4...worktrunk--v1.0.5) (2026-12-08)
+
 ## worktrunk [1.0.4](https://github.com/srobroek/harness-plugins/compare/worktrunk--v1.0.3...worktrunk--v1.0.4) (2026-12-06)
 
 ### Bug Fixes
