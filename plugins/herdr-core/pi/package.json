@@ -1,6 +1,6 @@
 {
   "name": "@srobroek/pi-herdr-core",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Standalone pi only: opens pi-subagents inspectors in an hc side terminal under Herdr desktop, on this machine or a remote hc machine.",
   "keywords": [
     "pi-package"
