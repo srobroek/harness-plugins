@@ -61,7 +61,12 @@ const NEVER: readonly string[] = ["git push*", "git -C * push*", "git -c * push*
 /** The helpers the spec agent may launch on pi. */
 export const SPEC_HELPERS: readonly string[] = ["scout", "researcher", "architect", "speckit-verify", "speckit-sync"]
 
-/** The pi tools the spec mode may call: the spec agent's file, shell and helper tools and the speckit tools of the spec phases. */
+/**
+ * The pi tools the spec mode may call: the spec agent's file, shell and helper tools and the speckit tools of the spec phases.
+ * Under Kiro Crew the helpers launch with `spawn_run` (pi names Crew's MCP tool `mcp__kirocrew_core__spawn_run`). The modes
+ * guard checks only the tool name for it, not the helper: Crew has no `scout` or `researcher` agent, so the helper's name
+ * and role go in the task text.
+ */
 export const SPEC_TOOLS: readonly string[] = [
   "read",
   "ls",
@@ -71,6 +76,7 @@ export const SPEC_TOOLS: readonly string[] = [
   "edit",
   "write",
   "subagent",
+  "mcp__kirocrew_core__spawn_run",
   "speckit_setup",
   "speckit_start",
   "speckit_commit",

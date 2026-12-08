@@ -31,6 +31,11 @@ describe("the spec mode stays in step with the spec agent", () => {
     expect(SPEC_TOOLS).not.toContain("speckit_watch")
     expect(SPEC_TOOLS).not.toContain("contact_supervisor")
   })
+
+  test("its tools include Kiro Crew's spawn_run, so its helpers can launch under Crew", () => {
+    expect(SPEC_TOOLS).toContain("mcp__kirocrew_core__spawn_run")
+    expect(readOfferedMode(specMode(() => "body"))?.tools).toContain("mcp__kirocrew_core__spawn_run")
+  })
 })
 
 const shippedBody = () =>
