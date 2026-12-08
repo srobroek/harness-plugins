@@ -1,3 +1,5 @@
+## child-gates [1.0.4](https://github.com/srobroek/harness-plugins/compare/child-gates--v1.0.3...child-gates--v1.0.4) (2026-12-08)
+
 ## child-gates [1.0.3](https://github.com/srobroek/harness-plugins/compare/child-gates--v1.0.2...child-gates--v1.0.3) (2026-12-05)
 
 ### Bug Fixes
