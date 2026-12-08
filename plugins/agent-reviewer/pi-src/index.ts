@@ -8,17 +8,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import registerGitRead from "./git-read.ts"
 import registerPrReviewerGate from "./pr-reviewer-gate.ts"
 
-export {
-  COMMAND_REASON,
-  CREW_GATE_ENV,
-  CREW_SESSION_KEY_ENV,
-  isCrewPrReviewer,
-  PR_REVIEWER,
-  PR_REVIEWER_TAG,
-  prReviewerBlockReason,
-  READ_REASON,
-  skillDirectories,
-} from "./pr-reviewer-gate.ts"
+export { COMMAND_REASON, PR_REVIEWER, prReviewerBlockReason, READ_REASON, skillDirectories } from "./pr-reviewer-gate.ts"
 
 export default function agentReviewer(pi: ExtensionAPI): void {
   registerPrReviewerGate(pi)

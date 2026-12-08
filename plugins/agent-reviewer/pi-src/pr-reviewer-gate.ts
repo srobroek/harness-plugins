@@ -3,8 +3,11 @@
 // pi-subagents gives the child. Every other bash command and every other read is refused. The agent
 // carries no `tools` allowlist, so the child's tool selection is unset (Pi defaults plus explicitly loaded extensions); this gate
 // is therefore the evidence boundary and refuses every tool except `bash`, `read` (both gated) and
-// `contact_supervisor`. The gate acts only in a pr-reviewer child: a pi-subagents child, or a Kiro
-// Crew `spawn_run` child whose task names the agent (see `isCrewPrReviewer`).
+// `contact_supervisor`. The gate acts only in a pr-reviewer child session.
+// shortcut: a Kiro Crew `spawn_run` pr-reviewer child is not gated. Crew 0.14.2.6 gives a pi child no
+// agent identity (no agent env var, a random `subagent:<id>` key), and its task can quote any brief, so
+// the reviewer cannot be told from an orchestrator forwarding its brief. Gate it once Crew passes a pi
+// child its agent name.
 
 import { realpathSync } from "node:fs"
 import { homedir } from "node:os"
@@ -13,45 +16,6 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { isPiChildAgent } from "@srobroek/opencode-lib/pi-child-agent"
 
 export const PR_REVIEWER = "pr-reviewer"
-
-/** The line that names the agent: pi-subagents puts it in the child's system prompt; a Kiro Crew caller puts it in the task. */
-export const PR_REVIEWER_TAG = `<active_agent name="${PR_REVIEWER}"/>`
-
-/** Set by Kiro Crew's pi launcher in every pi session it starts. */
-export const CREW_GATE_ENV = "KIROCREW_PI_GATE_SESSION"
-
-/** The session key Kiro Crew gives each process; a `spawn_run` child's key is `subagent:<id>`. */
-export const CREW_SESSION_KEY_ENV = "KIROCREW_SESSION_KEY"
-
-/** The text of a session entry when it is a user message, else `undefined`. */
-function userText(entry: unknown): string | undefined {
-  const message = (entry as { type?: unknown; message?: { role?: unknown; content?: unknown } })?.message
-  if ((entry as { type?: unknown })?.type !== "message" || message?.role !== "user") return undefined
-  const content = message.content
-  if (typeof content === "string") return content
-  if (!Array.isArray(content)) return ""
-  return content.map((part) => (typeof part?.text === "string" ? part.text : "")).join("\n")
-}
-
-/**
- * Whether this is a Kiro Crew `spawn_run` pr-reviewer child. Two keys, both required:
- * - the session is a `spawn_run` child: Crew's pi launcher set `CREW_GATE_ENV`, and the session key
- *   Crew gives the child is `subagent:<id>`. A parent (`dashboard:`, `cron:`, a channel) never
- *   matches, so a parent that forwards the tagged brief is not gated.
- * - the child is the pr-reviewer: Crew passes a pi child no agent name, so the caller puts
- *   `PR_REVIEWER_TAG` on a line of its own in the task. Only the session's first user message counts:
- *   that is the caller's task, and pull request content arrives later.
- * shortcut: a caller that leaves the tag out gets an ungated child; the shipped delivery orchestrator
- * and the README tell callers to add it. Upgrade when Crew hands a pi child its agent name.
- */
-export function isCrewPrReviewer(entries: readonly unknown[], env: NodeJS.ProcessEnv = process.env): boolean {
-  if (!env[CREW_GATE_ENV] || !env[CREW_SESSION_KEY_ENV]?.startsWith("subagent:")) return false
-  for (const entry of entries) {
-    const text = userText(entry)
-    if (text !== undefined) return text.split("\n").some((line) => line.trim() === PR_REVIEWER_TAG)
-  }
-  return false
-}
 
 const NUMBER = "[1-9][0-9]*"
 const REPO = "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
@@ -75,9 +39,8 @@ export const TOOL_REASON =
  * The one tool besides `bash` and `read` the child may call. `contact_supervisor` messages the
  * parent session: it runs no command, reads no file and reaches no network service. Its native
  * implementation writes one bounded request to pi-subagents' own supervisor channel, never to the
- * project, and the child needs it to report a blocker. A Kiro Crew child has no supervisor channel
- * and reports a blocker in its final reply instead. Anything else, including inherited MCP tools
- * such as Kiro Crew's, is denied by name.
+ * project, and the child needs it to report a blocker. Anything else, including inherited MCP
+ * tools, is denied by name.
  */
 const ALLOWED_OTHER_TOOLS: ReadonlySet<string> = new Set(["contact_supervisor"])
 
@@ -146,16 +109,14 @@ export function prReviewerBlockReason(
 }
 
 /**
- * Registers the gate. It matches a pi-subagents child by its `<active_agent>` prompt tag only, not by
+ * Registers the gate. It matches the child by pi-subagents' `<active_agent>` prompt tag only, not by
  * session name: OMP loads this bundle too and may name a child session after its agent, and there
- * the gate must stay inert, since OMP's pr-reviewer reads through its `github` tool. It also matches
- * a Kiro Crew child by its task (`isCrewPrReviewer`).
+ * the gate must stay inert, since OMP's pr-reviewer reads through its `github` tool.
  */
 export default function registerPrReviewerGate(pi: Pick<ExtensionAPI, "on">): void {
   pi.on("tool_call", (event, ctx) => {
     const prompt = ctx.getSystemPrompt?.() ?? ""
-    const entries = ctx.sessionManager?.getEntries?.() ?? []
-    if (!isPiChildAgent(PR_REVIEWER, prompt, undefined, true) && !isCrewPrReviewer(entries)) return
+    if (!isPiChildAgent(PR_REVIEWER, prompt, undefined, true)) return
     const reason = prReviewerBlockReason(event, prompt, ctx.cwd)
     return reason ? { block: true, reason } : undefined
   })

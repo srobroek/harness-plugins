@@ -560,32 +560,6 @@ function isPiChildAgent(agent, systemPrompt, sessionName, isChild) {
 
 // plugins/agent-reviewer/pi-src/pr-reviewer-gate.ts
 var PR_REVIEWER = "pr-reviewer";
-var PR_REVIEWER_TAG = `<active_agent name="${PR_REVIEWER}"/>`;
-var CREW_GATE_ENV = "KIROCREW_PI_GATE_SESSION";
-var CREW_SESSION_KEY_ENV = "KIROCREW_SESSION_KEY";
-function userText(entry) {
-  const message = entry?.message;
-  if (entry?.type !== "message" || message?.role !== "user")
-    return;
-  const content = message.content;
-  if (typeof content === "string")
-    return content;
-  if (!Array.isArray(content))
-    return "";
-  return content.map((part) => typeof part?.text === "string" ? part.text : "").join(`
-`);
-}
-function isCrewPrReviewer(entries, env = process.env) {
-  if (!env[CREW_GATE_ENV] || !env[CREW_SESSION_KEY_ENV]?.startsWith("subagent:"))
-    return false;
-  for (const entry of entries) {
-    const text = userText(entry);
-    if (text !== undefined)
-      return text.split(`
-`).some((line) => line.trim() === PR_REVIEWER_TAG);
-  }
-  return false;
-}
 var NUMBER = "[1-9][0-9]*";
 var REPO = "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+";
 var FIELDS = "[A-Za-z]+(?:,[A-Za-z]+)*";
@@ -636,8 +610,7 @@ function prReviewerBlockReason(event, systemPrompt, cwd, home = homedir(), realp
 function registerPrReviewerGate(pi) {
   pi.on("tool_call", (event, ctx) => {
     const prompt = ctx.getSystemPrompt?.() ?? "";
-    const entries = ctx.sessionManager?.getEntries?.() ?? [];
-    if (!isPiChildAgent(PR_REVIEWER, prompt, undefined, true) && !isCrewPrReviewer(entries))
+    if (!isPiChildAgent(PR_REVIEWER, prompt, undefined, true))
       return;
     const reason = prReviewerBlockReason(event, prompt, ctx.cwd);
     return reason ? { block: true, reason } : undefined;
@@ -651,13 +624,9 @@ function agentReviewer(pi) {
 }
 export {
   COMMAND_REASON,
-  CREW_GATE_ENV,
-  CREW_SESSION_KEY_ENV,
   PR_REVIEWER,
-  PR_REVIEWER_TAG,
   READ_REASON,
   agentReviewer as default,
-  isCrewPrReviewer,
   prReviewerBlockReason,
   skillDirectories
 };
