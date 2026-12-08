@@ -287,11 +287,3 @@ Rows are parsed by the engine's `rows.ts`, so one definition of a row serves bot
 
 `git` is required. `wt`, `gh` and `glab` are optional. The companion `pi-subagents` is required
 for the analyzer.
-
-## Works with
-
-This package works with these pi packages. Install them next to it.
-
-| Package | Required | For | Install |
-| --- | --- | --- | --- |
-| `pi-subagents` | yes | the analyzer subagent of each round | `pi install npm:pi-subagents` |

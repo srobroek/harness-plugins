@@ -116,7 +116,6 @@ This package works with these pi packages. Install them next to it.
 
 | Package | Required | For | Install |
 | --- | --- | --- | --- |
-| `pi-subagents` | yes | the subagent tool | `pi install npm:pi-subagents` |
 | `pi-lens` | yes | code-intelligence tools for the subagent | `pi install npm:pi-lens` |
 | `@srobroek/pi-repomix` | yes | the repomix_pack tool | `pi install npm:@srobroek/pi-repomix` |
 | `pi-web-access` | yes | web research tools | `pi install npm:pi-web-access` |

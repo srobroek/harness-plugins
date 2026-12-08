@@ -134,6 +134,22 @@ describe("a Pi agent that is not read-only writes its own files", () => {
   })
 })
 
+// pi-subagents is a standalone-pi extra: the S37-d plugins do not pin it. build and modes keep their pin on purpose.
+const DROPPED_PIN = ["agent-coder", "agent-mechanic", "agent-researcher", "autopilot", "debate", "delivery", "design", "ratchet"]
+const KEPT_PIN = ["build", "modes"]
+const companionsOf = (plugin: string) => {
+  const manifest = JSON.parse(readFileSync(path.join(PLUGINS, plugin, "package.json"), "utf8")) as {
+    "agent-plugins"?: { companions?: { package: string }[] }
+  }
+  return (manifest["agent-plugins"]?.companions ?? []).map((companion) => companion.package)
+}
+test.each([
+  ...DROPPED_PIN.map((plugin) => [plugin, false] as const),
+  ...KEPT_PIN.map((plugin) => [plugin, true] as const),
+])("%s pins pi-subagents as a companion: %p", (plugin, pinned) => {
+  expect(companionsOf(plugin).includes("pi-subagents")).toBe(pinned)
+})
+
 /** Every agent file a shipped pi tree carries, as `<plugin>/<file>`: what pi-subagents loads from `subagents.agents`. */
 const shippedPiAgentFiles = () => [...new Bun.Glob("*/pi/agents/*.md").scanSync(PLUGINS)].filter((file) => !file.endsWith(".chain.md")).sort()
 

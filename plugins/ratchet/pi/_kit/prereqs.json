@@ -33,12 +33,5 @@
         "url": "https://gitlab.com/gitlab-org/cli"
       }
     }
-  ],
-  "companions": [
-    {
-      "package": "pi-subagents",
-      "for": "the analyzer subagent of each round",
-      "required": true
-    }
   ]
 }

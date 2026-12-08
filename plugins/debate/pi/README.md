@@ -70,11 +70,3 @@ They pin no model. Set one per advisor in `~/.pi/agent/settings.json`, replacing
   }
 }
 ```
-
-## Works with
-
-This package works with these pi packages. Install them next to it.
-
-| Package | Required | For | Install |
-| --- | --- | --- | --- |
-| `pi-subagents` | no | the council in standalone pi; Kiro Crew uses spawn_run | `pi install npm:pi-subagents` |

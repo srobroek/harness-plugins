@@ -38,11 +38,6 @@
   ],
   "companions": [
     {
-      "package": "pi-subagents",
-      "for": "standalone pi only: the orchestrator and shepherd agents and the orchestrator's subagent tool. A Kiro Crew pi session needs none of it: delivery_land and delivery_cleanup run without it, and the orchestrator uses spawn_run",
-      "required": false
-    },
-    {
       "package": "pi-web-access",
       "for": "the orchestrator's web tools",
       "required": true

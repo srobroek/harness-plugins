@@ -23,14 +23,10 @@
     "provenance": true
   },
   "peerDependencies": {
-    "pi-lens": "*",
-    "pi-subagents": "*"
+    "pi-lens": "*"
   },
   "peerDependenciesMeta": {
     "pi-lens": {
-      "optional": true
-    },
-    "pi-subagents": {
       "optional": true
     }
   },
