@@ -1,3 +1,5 @@
+## project [2.4.1](https://github.com/srobroek/harness-plugins/compare/project--v2.4.0...project--v2.4.1) (2026-12-08)
+
 ## project [2.4.0](https://github.com/srobroek/harness-plugins/compare/project--v2.3.0...project--v2.4.0) (2026-12-08)
 
 ### Features
