@@ -17,7 +17,8 @@
     "README.md",
     "agents",
     "extensions",
-    "skills"
+    "skills",
+    "workflows"
   ],
   "publishConfig": {
     "access": "public",
