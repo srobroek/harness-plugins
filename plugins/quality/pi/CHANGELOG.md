@@ -1,3 +1,5 @@
+## quality [0.24.2](https://github.com/srobroek/harness-plugins/compare/quality--v0.24.1...quality--v0.24.2) (2026-12-08)
+
 ## quality [0.24.1](https://github.com/srobroek/harness-plugins/compare/quality--v0.24.0...quality--v0.24.1) (2026-12-05)
 
 ### Bug Fixes
