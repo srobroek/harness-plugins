@@ -36,11 +36,6 @@
       "scope": "global",
       "companions": [
         {
-          "package": "pi-subagents",
-          "for": "the subagent tool",
-          "required": true
-        },
-        {
           "package": "pi-lens",
           "for": "code-intelligence tools for the subagent",
           "required": true
@@ -136,11 +131,6 @@
       "scope": "global",
       "companions": [
         {
-          "package": "pi-subagents",
-          "for": "the subagent tool",
-          "required": true
-        },
-        {
           "package": "pi-lens",
           "for": "code-intelligence and structural-edit tools for the subagent",
           "required": true
@@ -194,11 +184,6 @@
       },
       "scope": "global",
       "companions": [
-        {
-          "package": "pi-subagents",
-          "for": "the subagent tool",
-          "required": true
-        },
         {
           "package": "pi-lens",
           "for": "code-intelligence tools for the subagent",
@@ -574,11 +559,6 @@
       },
       "scope": "global",
       "companions": [
-        {
-          "package": "pi-subagents",
-          "for": "the subagent tool that runs the run's write lanes and reviewers",
-          "required": true
-        },
         {
           "package": "@srobroek/pi-beads-enforcer",
           "for": "the bd gates and per-session actors the lanes' bead claims rely on",
@@ -1136,14 +1116,7 @@
           "mcp": []
         }
       },
-      "scope": "global",
-      "companions": [
-        {
-          "package": "pi-subagents",
-          "for": "the council in standalone pi; Kiro Crew uses spawn_run",
-          "required": false
-        }
-      ]
+      "scope": "global"
     },
     {
       "name": "delivery",
@@ -1232,11 +1205,6 @@
         }
       ],
       "companions": [
-        {
-          "package": "pi-subagents",
-          "for": "standalone pi only: the orchestrator and shepherd agents and the orchestrator's subagent tool. A Kiro Crew pi session needs none of it: delivery_land and delivery_cleanup run without it, and the orchestrator uses spawn_run",
-          "required": false
-        },
         {
           "package": "pi-web-access",
           "for": "the orchestrator's web tools",
@@ -1424,11 +1392,6 @@
         }
       ],
       "companions": [
-        {
-          "package": "pi-subagents",
-          "for": "the design agents, /design-review and /council-product",
-          "required": true
-        },
         {
           "package": "pi-web-access",
           "for": "web search and fetch in ui-ux-specialist, design-critic and a11y-auditor",
@@ -2471,13 +2434,6 @@
           "install": {
             "url": "https://gitlab.com/gitlab-org/cli"
           }
-        }
-      ],
-      "companions": [
-        {
-          "package": "pi-subagents",
-          "for": "the analyzer subagent of each round",
-          "required": true
         }
       ]
     },
