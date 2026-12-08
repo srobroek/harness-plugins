@@ -562,6 +562,7 @@ function isPiChildAgent(agent, systemPrompt, sessionName, isChild) {
 var PR_REVIEWER = "pr-reviewer";
 var PR_REVIEWER_TAG = `<active_agent name="${PR_REVIEWER}"/>`;
 var CREW_GATE_ENV = "KIROCREW_PI_GATE_SESSION";
+var CREW_SESSION_KEY_ENV = "KIROCREW_SESSION_KEY";
 function userText(entry) {
   const message = entry?.message;
   if (entry?.type !== "message" || message?.role !== "user")
@@ -575,7 +576,7 @@ function userText(entry) {
 `);
 }
 function isCrewPrReviewer(entries, env = process.env) {
-  if (!env[CREW_GATE_ENV])
+  if (!env[CREW_GATE_ENV] || !env[CREW_SESSION_KEY_ENV]?.startsWith("subagent:"))
     return false;
   for (const entry of entries) {
     const text = userText(entry);
@@ -651,6 +652,7 @@ function agentReviewer(pi) {
 export {
   COMMAND_REASON,
   CREW_GATE_ENV,
+  CREW_SESSION_KEY_ENV,
   PR_REVIEWER,
   PR_REVIEWER_TAG,
   READ_REASON,

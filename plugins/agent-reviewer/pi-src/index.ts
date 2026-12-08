@@ -11,6 +11,7 @@ import registerPrReviewerGate from "./pr-reviewer-gate.ts"
 export {
   COMMAND_REASON,
   CREW_GATE_ENV,
+  CREW_SESSION_KEY_ENV,
   isCrewPrReviewer,
   PR_REVIEWER,
   PR_REVIEWER_TAG,

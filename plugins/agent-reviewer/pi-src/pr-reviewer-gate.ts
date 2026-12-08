@@ -20,6 +20,9 @@ export const PR_REVIEWER_TAG = `<active_agent name="${PR_REVIEWER}"/>`
 /** Set by Kiro Crew's pi launcher in every pi session it starts. */
 export const CREW_GATE_ENV = "KIROCREW_PI_GATE_SESSION"
 
+/** The session key Kiro Crew gives each process; a `spawn_run` child's key is `subagent:<id>`. */
+export const CREW_SESSION_KEY_ENV = "KIROCREW_SESSION_KEY"
+
 /** The text of a session entry when it is a user message, else `undefined`. */
 function userText(entry: unknown): string | undefined {
   const message = (entry as { type?: unknown; message?: { role?: unknown; content?: unknown } })?.message
@@ -31,13 +34,18 @@ function userText(entry: unknown): string | undefined {
 }
 
 /**
- * Whether this is a Kiro Crew `spawn_run` pr-reviewer child. Crew loads no Pi agent file, so the
- * caller names the agent with `PR_REVIEWER_TAG` on a line of its own in the task. Only the session's
- * first user message counts: that is the caller's task, and pull request content arrives later.
- * shortcut: a caller that leaves the tag out gets an ungated child; the README says to add it.
+ * Whether this is a Kiro Crew `spawn_run` pr-reviewer child. Two keys, both required:
+ * - the session is a `spawn_run` child: Crew's pi launcher set `CREW_GATE_ENV`, and the session key
+ *   Crew gives the child is `subagent:<id>`. A parent (`dashboard:`, `cron:`, a channel) never
+ *   matches, so a parent that forwards the tagged brief is not gated.
+ * - the child is the pr-reviewer: Crew passes a pi child no agent name, so the caller puts
+ *   `PR_REVIEWER_TAG` on a line of its own in the task. Only the session's first user message counts:
+ *   that is the caller's task, and pull request content arrives later.
+ * shortcut: a caller that leaves the tag out gets an ungated child; the shipped delivery orchestrator
+ * and the README tell callers to add it. Upgrade when Crew hands a pi child its agent name.
  */
 export function isCrewPrReviewer(entries: readonly unknown[], env: NodeJS.ProcessEnv = process.env): boolean {
-  if (!env[CREW_GATE_ENV]) return false
+  if (!env[CREW_GATE_ENV] || !env[CREW_SESSION_KEY_ENV]?.startsWith("subagent:")) return false
   for (const entry of entries) {
     const text = userText(entry)
     if (text !== undefined) return text.split("\n").some((line) => line.trim() === PR_REVIEWER_TAG)

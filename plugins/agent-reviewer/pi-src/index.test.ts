@@ -1,11 +1,12 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { afterEach, describe, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import agentReviewer from "./index.ts"
 import {
   COMMAND_REASON,
   CREW_GATE_ENV,
+  CREW_SESSION_KEY_ENV,
   PR_REVIEWER_TAG,
   prReviewerBlockReason,
   READ_REASON,
@@ -167,7 +168,7 @@ describe("agent-reviewer pi extension", () => {
     expect(register("pr-reviewer")(call, ctx("plain prompt", "/p.jsonl"))).toBeUndefined()
   })
 
-  describe("a Kiro Crew spawn_run child", () => {
+  describe("a Kiro Crew session", () => {
     const crewCtx = (...userTexts: unknown[]) => ({
       cwd: "/repo",
       getSystemPrompt: () => "[AGENT SYSTEM PROMPT]\n# Kiro Crew Worker",
@@ -177,34 +178,66 @@ describe("agent-reviewer pi extension", () => {
           userTexts.map((content, i) => ({ type: "message", id: `m${i}`, message: { role: "user", content } })),
       },
     })
+    /** Crew wraps a spawn_run task in its own context before the child sees it. */
+    const assembled = (task: string) => `[SESSION CONTEXT]\nmemory\n[END OF SESSION CONTEXT]\n[CURRENT USER REQUEST]\n${task}`
     const task = `${PR_REVIEWER_TAG}\nReview PR 7 in o/r.`
-    const saved = process.env[CREW_GATE_ENV]
-    beforeEach(() => {
-      process.env[CREW_GATE_ENV] = "s"
-    })
+    /** The first line the shipped delivery orchestrator tells a Crew caller to put in a pr-reviewer task. */
+    const shippedCallerTag = (): string => {
+      const body = readFileSync(join(import.meta.dir, "..", "..", "delivery", "pi", "agents", "orchestrator.md"), "utf8")
+      return /under Kiro Crew, start its `spawn_run` task with `([^`]+)` on a line of its own/.exec(body)?.[1] ?? ""
+    }
+    const keys = [CREW_GATE_ENV, CREW_SESSION_KEY_ENV] as const
+    const saved = keys.map((key) => process.env[key])
     afterEach(() => {
-      if (saved === undefined) delete process.env[CREW_GATE_ENV]
-      else process.env[CREW_GATE_ENV] = saved
-    })
-
-    test("is gated when its task opens with the pr-reviewer tag line", () => {
-      const hook = register(undefined)
-      expect(hook({ toolName: "bash", input: { command: "cat .env" } }, crewCtx(task))).toEqual({ block: true, reason: COMMAND_REASON })
-      expect(hook({ toolName: "mcp__kirocrew_core__spawn_run", input: {} }, crewCtx([{ type: "text", text: task }]))).toEqual({
-        block: true,
-        reason: TOOL_REASON,
+      keys.forEach((key, i) => {
+        if (saved[i] === undefined) delete process.env[key]
+        else process.env[key] = saved[i]
       })
-      expect(hook({ toolName: "bash", input: { command: "gh pr diff 7 --repo o/r" } }, crewCtx(task))).toBeUndefined()
     })
 
-    test("is left alone without the tag line, outside Kiro Crew, or when only a later message carries it", () => {
+    // Invariant: exactly the pr-reviewer child is gated, never the session that launches it.
+    const rows: [string, { gate?: string; key?: string; messages: () => unknown[]; gated: boolean }][] = [
+      ["a parent forwarding the tagged brief", { gate: "s", key: "dashboard:chat-1", messages: () => [task], gated: false }],
+      ["a cron parent forwarding the tagged brief", { gate: "s", key: "cron:job-1", messages: () => [task], gated: false }],
+      ["a tagged spawn_run child", { gate: "s", key: "subagent:abc", messages: () => [assembled(task)], gated: true }],
+      ["a tagged child whose task arrives as content parts", { gate: "s", key: "subagent:abc", messages: () => [[{ type: "text", text: assembled(task) }]], gated: true }],
+      [
+        "a child launched as the shipped delivery caller says",
+        { gate: "s", key: "subagent:abc", messages: () => [assembled(`${shippedCallerTag()}\nReview PR 7 in o/r.`)], gated: true },
+      ],
+      ["a continued child, whose key keeps the original id", { gate: "s", key: "subagent:abc", messages: () => [assembled(task), "Re-review the new head."], gated: true }],
+      ["an untagged spawn_run child (another agent)", { gate: "s", key: "subagent:abc", messages: () => [assembled("Review PR 7 in o/r.")], gated: false }],
+      ["a child quoting the tag inline", { gate: "s", key: "subagent:abc", messages: () => [assembled(`Quote: ${PR_REVIEWER_TAG} inline`)], gated: false }],
+      ["a child given the tag only in a later message", { gate: "s", key: "subagent:abc", messages: () => ["Review PR 7.", task], gated: false }],
+      ["a normal Crew session", { gate: "s", key: "dashboard:chat-1", messages: () => ["Fix the build."], gated: false }],
+      ["standalone pi with a tagged first message", { messages: () => [task], gated: false }],
+      ["a spawn_run child of a non-pi harness", { key: "subagent:abc", messages: () => [assembled(task)], gated: false }],
+    ]
+    test.each(rows)("%s", (_name, row) => {
+      for (const [key, value] of [[CREW_GATE_ENV, row.gate], [CREW_SESSION_KEY_ENV, row.key]] as const) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
       const hook = register(undefined)
-      const call = { toolName: "bash", input: { command: "cat .env" } }
-      expect(hook(call, crewCtx("Review PR 7 in o/r."))).toBeUndefined()
-      expect(hook(call, crewCtx(`Quote: ${PR_REVIEWER_TAG} inline`))).toBeUndefined()
-      expect(hook(call, crewCtx("Review PR 7.", task))).toBeUndefined()
-      delete process.env[CREW_GATE_ENV]
-      expect(hook(call, crewCtx(task))).toBeUndefined()
+      const context = crewCtx(...row.messages())
+      const command = hook({ toolName: "bash", input: { command: "cat .env" } }, context)
+      const spawn = hook({ toolName: "mcp__kirocrew_core__spawn_run", input: {} }, context)
+      if (row.gated) {
+        expect(command).toEqual({ block: true, reason: COMMAND_REASON })
+        expect(spawn).toEqual({ block: true, reason: TOOL_REASON })
+        expect(hook({ toolName: "bash", input: { command: "gh pr diff 7 --repo o/r" } }, context)).toBeUndefined()
+      } else {
+        expect(command).toBeUndefined()
+        expect(spawn).toBeUndefined()
+      }
+    })
+
+    test("standalone pi still gates a pi-subagents pr-reviewer child by its prompt tag", () => {
+      for (const key of keys) delete process.env[key]
+      expect(register("pr-reviewer: review")({ toolName: "bash", input: { command: "cat .env" } }, ctx(prompt, "/p.jsonl"))).toEqual({
+        block: true,
+        reason: COMMAND_REASON,
+      })
     })
   })
 })
