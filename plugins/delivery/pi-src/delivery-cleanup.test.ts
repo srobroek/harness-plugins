@@ -257,6 +257,7 @@ describe("an explicit cleanup in the session's repository", () => {
   })
 
   // An OpenCode server's idle hook wrote the report; Pi has no session lookup, so a job it cannot place holds.
+  // `kind: "subagent"` is an OpenCode server job (a child session), not pi-subagents: Pi itself never writes one.
   test.each([
     ["a shell whose command names the worktree", (f: Landed) => ({ kind: "shell", sessionID: "ses_a", shellID: "sh1", command: `tail -f ${f.linked}/log` })],
     ["a job whose session location cannot be resolved", () => ({ kind: "subagent", sessionID: "ses_a", childSessionID: "ses_child" })],
@@ -431,4 +432,14 @@ test("deliverySettings reads the delivery key's gitlabHosts and warns when that 
   expect(unusable.confirm).toBe(true)
   expect(unusable.warning).toContain('the "delivery" key')
   expect(deliverySettings(join(scratch("absent"), "settings.json"))).toEqual({ gitlabHosts: [], confirm: true, warning: undefined })
+})
+
+// A Kiro Crew pi session has no pi-subagents: the tools here never need it, so the companion stays
+// optional, and its description says it serves standalone pi and names the Crew path (spawn_run).
+test("pi-subagents is an optional companion for standalone pi that names the Kiro Crew path", () => {
+  const companion = pkg["agent-plugins"].companions.find((entry) => entry.package === "pi-subagents")
+  expect(companion).toBeDefined()
+  expect(companion && "required" in companion ? companion.required : false).toBe(false)
+  expect(companion?.for).toContain("standalone pi")
+  expect(companion?.for).toContain("spawn_run")
 })
