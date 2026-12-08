@@ -310,6 +310,11 @@ name, the step's bead id and its `mode:` or `scope:` in the task text. A review 
 model family other than the implementer's. The reply comes back as the run's result, not
 as a saved `<id>.md`.
 
+Spec mode does not launch them under Kiro Crew. A Crew child or workflow can write
+anywhere, so the mode refuses `spawn_run`, `spawn_continue`, `workflow_run` and
+`workflow_rerun_subtree`, and the spec agent hands helper steps to the user. It may
+still read a run with `spawn_status`, `workflow_status` and `workflow_result`.
+
 `speckit-verify` is composed by `bun run build` from `agents.src/speckit-verify.md` and
 the evidence and report parts of the shared review core (`lib/src/review-core.md`);
 edit the source, not `agents/`. Its reply starts with `VERDICT: PASS|GAPS`.
