@@ -94,7 +94,9 @@ model. Set `agent.adversarial-challenger.model` to pin one.
 
 On Pi, quality ships no agent: `pi-agent-reviewer` ships `adversarial-challenger`.
 pi-subagents keeps the first package's copy of an agent name and skips the rest, so a
-second copy in `pi-code-quality` never ran.
+second copy in `pi-code-quality` never ran. Kiro Crew runs no pi agent file and blocks Pi's
+`subagent` tool: there, launch the challenge through `spawn_run`, as the Kiro Crew section of
+`pi-agent-reviewer`'s README shows.
 
 ## MCP tools
 
