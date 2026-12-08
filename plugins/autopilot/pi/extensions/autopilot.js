@@ -3680,13 +3680,14 @@ function fixedSetupChanges(options, setup) {
   ];
   return changed.filter(([, differs]) => differs).map(([field]) => field);
 }
+var ASK_ROUND = "parley_ask when mounted, else Kiro Crew's ask_question card";
 function setupPrompt(runId, invocation, askFallback) {
   const given = JSON.stringify(invocation.options);
   const missing = invocation.missing.length ? invocation.missing.join(", ") : "none";
   return [
     `Autopilot run ${runId} is in setup. Load the ${SKILL} skill and follow it.`,
     `Given on the command line: ${given}. Still to ask: ${missing}.`,
-    invocation.missing.length ? `Ask every missing value in ONE parley_ask round (${askFallback}), with a recommendation for each; lanes take any whole number, recommend 3. Then call autopilot_status with action "arm" and the answers in setup.` : 'Nothing to ask: call autopilot_status with action "arm" now.',
+    invocation.missing.length ? `Ask every missing value in ONE question round (${ASK_ROUND}, else ${askFallback}), with a recommendation for each; lanes take any whole number, recommend 3. Then call autopilot_status with action "arm" and the answers in setup.` : 'Nothing to ask: call autopilot_status with action "arm" now.',
     "After arming, never ask the user anything until the run stops."
   ].join(`
 `);
@@ -4047,7 +4048,7 @@ class Autopilot {
         return [
           `Review autopilot run ${dir.runId}. Summary from ${dir.summaryPath}:`,
           summary,
-          'Open ONE parley_ask round with one question per "Needs input" item (recommend an answer for each), then apply the answers: update beads, unpark items, and close the handoff bead when nothing is left.'
+          `Open ONE question round (${ASK_ROUND}) with one question per "Needs input" item (recommend an answer for each), then apply the answers: update beads, unpark items, and close the handoff bead when nothing is left.`
         ].join(`
 
 `);
@@ -5233,7 +5234,7 @@ function fileStorage(dir) {
 
 // plugins/autopilot/pi-src/autopilot.ts
 var MESSAGE_TYPE = "autopilot";
-var ASK_FALLBACK = "without parley, ask them all in one message and end the turn until the user answers";
+var ASK_FALLBACK = "ask them all in one message and end the turn until the user answers";
 var errorText2 = (error) => error instanceof Error ? error.message : String(error);
 var sessionOf = (ctx) => ctx.sessionManager.getSessionId();
 var sendPrompt = (pi, text) => pi.sendUserMessage(text, { deliverAs: "followUp" });

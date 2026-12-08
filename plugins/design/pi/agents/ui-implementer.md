@@ -40,7 +40,8 @@ Drive web surfaces with the browser your host mounts.
   probes, `browser_resize` for each width, `browser_press_key` for the keyboard walk,
   `browser_console_messages` and `browser_network_requests` at the end, and
   `browser_take_screenshot` last. The `ui-review` skill's `references/tools.md` maps each step.
-- Kiro Crew's `browser` tool, when it is mounted and Playwright is not: `op: "navigate"`,
+- Kiro Crew's `browser` tool (`mcp__kirocrew_core__browser` on pi),
+  when it is mounted and Playwright is not: `op: "navigate"`,
   `op: "snapshot"` for the accessibility outline (its refs are the ARIA evidence),
   `op: "js"` for computed styles and probes, `op: "resize"` for each width,
   `op: "press_key"` for the keyboard walk, `op: "console"` at the end, and

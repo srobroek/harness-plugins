@@ -95,7 +95,7 @@ export type HostStorage = {
  */
 export type HostProfile = {
   ticks: "automation" | "timer"
-  /** What the setup prompt says to use when `parley_ask` is missing. */
+  /** What the setup prompt says to use when neither `parley_ask` nor Kiro Crew's `ask_question` is mounted. */
   askFallback: string
 }
 
@@ -340,7 +340,10 @@ export function fixedSetupChanges(options: RunOptions, setup: NonNullable<Status
   return changed.filter(([, differs]) => differs).map(([field]) => field)
 }
 
-/** The prompt `/autopilot` sends to start the setup round; `askFallback` names the host's way to ask without parley. */
+/** The question tools the setup and review rounds use, in order of preference. Kiro Crew's card takes up to 4 questions, so a longer round uses several cards. */
+export const ASK_ROUND = "parley_ask when mounted, else Kiro Crew's ask_question card"
+
+/** The prompt `/autopilot` sends to start the setup round; `askFallback` names the host's way to ask without a question tool. */
 export function setupPrompt(runId: string, invocation: Extract<Invocation, { kind: "start" }>, askFallback: string): string {
   const given = JSON.stringify(invocation.options)
   const missing = invocation.missing.length ? invocation.missing.join(", ") : "none"
@@ -348,7 +351,7 @@ export function setupPrompt(runId: string, invocation: Extract<Invocation, { kin
     `Autopilot run ${runId} is in setup. Load the ${SKILL} skill and follow it.`,
     `Given on the command line: ${given}. Still to ask: ${missing}.`,
     invocation.missing.length
-      ? `Ask every missing value in ONE parley_ask round (${askFallback}), with a recommendation for each; lanes take any whole number, recommend 3. Then call autopilot_status with action "arm" and the answers in setup.`
+      ? `Ask every missing value in ONE question round (${ASK_ROUND}, else ${askFallback}), with a recommendation for each; lanes take any whole number, recommend 3. Then call autopilot_status with action "arm" and the answers in setup.`
       : 'Nothing to ask: call autopilot_status with action "arm" now.',
     "After arming, never ask the user anything until the run stops.",
   ].join("\n")
@@ -768,7 +771,7 @@ export class Autopilot {
         return [
           `Review autopilot run ${dir.runId}. Summary from ${dir.summaryPath}:`,
           summary,
-          'Open ONE parley_ask round with one question per "Needs input" item (recommend an answer for each), then apply the answers: update beads, unpark items, and close the handoff bead when nothing is left.',
+          `Open ONE question round (${ASK_ROUND}) with one question per "Needs input" item (recommend an answer for each), then apply the answers: update beads, unpark items, and close the handoff bead when nothing is left.`,
         ].join("\n\n")
       }
     }

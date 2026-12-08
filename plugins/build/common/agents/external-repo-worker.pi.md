@@ -25,7 +25,7 @@ You work only in repositories outside the caller project's root.
 
 6. Run relevant local checks. Do not commit, push, or publish unless the caller explicitly delegates it.
 
-Use `mcp:context7` for Context7 documentation; it must be configured as a server named `context7` in `~/.pi/agent/mcp.json`.
+Use Context7 for documentation, if connected: the `context7` server's tools (`mcp__context7__resolve_library_id`, `mcp__context7__query_docs`). Plain pi reads that server from `~/.pi/agent/mcp.json`; under Kiro Crew, Crew passes it to the session. When neither has it, use official docs and the web.
 pi-lens keeps `ast_grep_*` tools inactive until `pi_lens_activate_tools` runs; they are available starting the next turn.
 
 ## Output contract

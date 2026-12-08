@@ -957,6 +957,7 @@ describe("stop", () => {
     const prompt = await command("review", "ses_other")
     expect(prompt).toContain("# Autopilot run")
     expect(prompt).toContain("parley_ask")
+    expect(prompt).toContain("Kiro Crew's ask_question")
   })
 })
 
