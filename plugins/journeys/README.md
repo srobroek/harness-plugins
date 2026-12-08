@@ -81,6 +81,14 @@ through one, set the validator's `tools` in `subagents.agentOverrides` to the li
 plus that tool (for example `mcp:<server>`); an override replaces the whole list. Without
 it, the validator reports those steps as `blocked`.
 
+The `tools` list, `subagentOnlyExtensions` and `subagents.agentOverrides` apply only
+to standalone Pi with pi-subagents. Kiro Crew blocks Pi's subagent tool and runs no
+agent file, so under Crew `journey-verify` and `journey-write` launch each agent with
+`spawn_run`: the task tells the child to act as the agent defined in
+`agents/<agent>.md` and states its limits, and the caller reads the reply. The child
+is a normal Pi session with this package's extension loaded, so it has the journeys
+tools and the session's own tools, including MCP and browser tools.
+
 As on OpenCode, the Pi validator gets no skills. It follows `FORMAT.md` and its own
 definition. `journey-verify` launches the validator, so the validator does not load it.
 

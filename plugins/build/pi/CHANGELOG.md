@@ -1,3 +1,9 @@
+## build [0.13.6](https://github.com/srobroek/harness-plugins/compare/build--v0.13.5...build--v0.13.6) (2026-12-08)
+
+### Bug Fixes
+
+* name Kiro Crew tools for context7, ask_question and browser ([f068560](https://github.com/srobroek/harness-plugins/commit/f068560fb742b6e81423285b8fc09c3e7cb6a3f1))
+
 ## build [0.13.5](https://github.com/srobroek/harness-plugins/compare/build--v0.13.4...build--v0.13.5) (2026-12-07)
 
 ## build [0.13.4](https://github.com/srobroek/harness-plugins/compare/build--v0.13.3...build--v0.13.4) (2026-12-05)

@@ -390,6 +390,49 @@ describe("the live Inbox is never reached from a test", () => {
   })
 })
 
+describe("S24: the pi dialog is the default approval channel", () => {
+  test("createRatchet without an injected Inbox runner never starts plannotator, even where the live Inbox is allowed", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "ratchet-fakebin-"))
+    const marker = join(bin, "spawned")
+    // A stand-in `plannotator` that records that it was started, then fails so nothing waits on it.
+    writeExecutable(join(bin, "plannotator"), `#!/bin/sh\ntouch ${marker}\nexit 1\n`)
+    const savedPath = process.env.PATH
+    const savedGuard = process.env.RATCHET_NO_LIVE_INBOX
+    const savedNodeEnv = process.env.NODE_ENV
+    try {
+      const dir = repo("dialogdefault")
+      const { inbox: _none, ...noInbox } = deps
+      const f = fakePi()
+      createRatchet(f.pi as never, { ...noInbox, worktreeRoot: join(root, "dialogdefault-wt") })
+      const ctx = fakeCtx(dir, f.entries)
+      await f.commands.get("ratchet")?.handler("make score higher", ctx)
+      const init = await f.tools.get("ratchet_init")?.execute("1", initParams("dialogdefault"), undefined, undefined, ctx)
+      if (!init) throw new Error("ratchet_init is not registered")
+      const worktree = (init.details as { worktree: string }).worktree
+      const file = statePath(worktree, "dialogdefault")
+      const s = readState(file)
+      if (!s) throw new Error("no state")
+      s.pilot = { baselineMeans: { score: 10 }, table: [], at: 0 }
+      s.phase = "piloted"
+      writeState(file, s)
+      // Lift both test guards: only the default wiring may keep plannotator from running.
+      process.env.PATH = `${bin}:${savedPath ?? ""}`
+      delete process.env.RATCHET_NO_LIVE_INBOX
+      process.env.NODE_ENV = "production"
+      const out = await f.tools.get("ratchet_approve")?.execute("2", {}, undefined, undefined, ctx)
+      expect(out).toBeDefined()
+      expect(existsSync(marker)).toBe(false)
+    } finally {
+      process.env.PATH = savedPath
+      if (savedGuard === undefined) delete process.env.RATCHET_NO_LIVE_INBOX
+      else process.env.RATCHET_NO_LIVE_INBOX = savedGuard
+      if (savedNodeEnv === undefined) delete process.env.NODE_ENV
+      else process.env.NODE_ENV = savedNodeEnv
+      rmSync(bin, { recursive: true, force: true })
+    }
+  })
+})
+
 describe("726b.2#8: /ratchet finish cancels an open approval question", () => {
   test("an Inbox setup question left open is cancelled by /ratchet finish, so ratchet_approve returns", async () => {
     const dir = repo("openq")

@@ -12,7 +12,7 @@
       "name": "agent-reviewer",
       "description": "A security review skill: trace untrusted input to sinks, tag CWE ids and check cross-boundary dispatch.",
       "source": "./plugins/agent-reviewer/claude",
-      "version": "0.21.0",
+      "version": "0.21.1",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/agent-reviewer",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -84,7 +84,7 @@
       "name": "debate",
       "description": "Stress-test a decision from both sides or grill a plan in frontier rounds.",
       "source": "./plugins/debate/claude",
-      "version": "1.3.2",
+      "version": "1.3.3",
       "category": "productivity",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/debate",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -93,7 +93,7 @@
       "name": "design",
       "description": "UI and UX design skills: design-system audit, DESIGN.md, rendered-surface review, accessibility audit, motion, microcopy, prototypes, and wireframes.",
       "source": "./plugins/design/claude",
-      "version": "0.16.1",
+      "version": "0.16.3",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/design",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -111,7 +111,7 @@
       "name": "journeys",
       "description": "Author, validate and maintain user journeys: seven skills, the journeys.py helper, and the journey-scribe and journey-validator subagents.",
       "source": "./plugins/journeys/claude",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/journeys",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -192,7 +192,7 @@
       "name": "speckit-beads",
       "description": "SpecKit on Beads: a tasks.md guard, setup, ledger and bugfix skills, formulas, and the speckit-sync and speckit-verify subagents.",
       "source": "./plugins/speckit-beads/claude",
-      "version": "3.3.1",
+      "version": "3.3.2",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/speckit-beads",
       "repository": "https://github.com/srobroek/harness-plugins"

@@ -4,9 +4,8 @@
 import { existsSync as existsSync10, readFileSync as readFileSync9 } from "fs";
 import { Type } from "typebox";
 
-// plugins/ratchet/pi-src/approvals-inbox.ts
-import { execFile } from "child_process";
-import { randomUUID } from "crypto";
+// plugins/ratchet/pi-src/authority.ts
+import { createHash as createHash2, createHmac, randomBytes, timingSafeEqual } from "crypto";
 
 // plugins/ratchet/pi-src/approvals.ts
 import { createHash } from "crypto";
@@ -301,7 +300,49 @@ async function requestApproval(opts) {
   return { status: "abort", key, channel: via };
 }
 
+// plugins/ratchet/pi-src/authority.ts
+var deepFreeze = (v) => {
+  if (typeof v === "object" && v !== null && !Object.isFrozen(v)) {
+    Object.freeze(v);
+    for (const x of Object.values(v))
+      deepFreeze(x);
+  }
+  return v;
+};
+var digest = (s) => createHash2("sha256").update(canonicalJson(s)).digest("hex");
+
+class ApprovalAuthority {
+  #key = randomBytes(32);
+  #records = new Map;
+  #mac(s) {
+    return createHmac("sha256", this.#key).update(digest(s)).digest();
+  }
+  record(run, snapshot) {
+    const copy = deepFreeze(structuredClone(snapshot));
+    this.#records.set(`${run}\x00${snapshot.scope}`, { mac: this.#mac(copy), snapshot: copy });
+  }
+  verify(run, scope) {
+    const rec = this.#records.get(`${run}\x00${scope}`);
+    if (!rec)
+      return;
+    const now = this.#mac(rec.snapshot);
+    return now.length === rec.mac.length && timingSafeEqual(now, rec.mac) ? rec.snapshot : undefined;
+  }
+  revoke(run, scope) {
+    for (const s of scope ? [scope] : ["pilot", "run"])
+      this.#records.delete(`${run}\x00${s}`);
+  }
+}
+var sameConfig = (approved, current) => canonicalJson(approved) === canonicalJson(current);
+
+// plugins/ratchet/pi-src/controller.ts
+import { execFileSync as execFileSync5 } from "child_process";
+import { randomBytes as randomBytes2, randomUUID as randomUUID2 } from "crypto";
+import { existsSync as existsSync9, mkdirSync as mkdirSync6, readdirSync as readdirSync5, readFileSync as readFileSync8, writeFileSync as writeFileSync5 } from "fs";
+import { join as join7 } from "path";
+
 // plugins/ratchet/pi-src/approvals-inbox.ts
+import { randomUUID } from "crypto";
 var SUPPORTED_VERSIONS = ["0.29.17"];
 var CHOICES = ["Approve", "Revise", "Abort"];
 function choicesOf(req) {
@@ -310,26 +351,7 @@ function choicesOf(req) {
 var INBOX_CHANNEL = "inbox";
 var DEFAULT_POLL_MS = 5000;
 var DEFAULT_TIMEOUT_MS = 12 * 60 * 60 * 1000;
-var CALL_TIMEOUT_MS = 60000;
 var MAX_READ_FAILURES = 3;
-var NO_LIVE_INBOX_ENV = "RATCHET_NO_LIVE_INBOX";
-function liveInboxForbidden(env = process.env) {
-  const v = env[NO_LIVE_INBOX_ENV];
-  return v !== undefined && v !== "" && v !== "0" || env.NODE_ENV === "test";
-}
-var execInbox = (args, signal) => new Promise((resolve, reject) => {
-  if (liveInboxForbidden())
-    return reject(new Error(`Refusing to run plannotator: ${NO_LIVE_INBOX_ENV} is set or NODE_ENV is test, so this process must not reach the live Inbox. Inject a fake InboxRun.`));
-  execFile("plannotator", args, { encoding: "utf8", timeout: CALL_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, ...signal ? { signal } : {} }, (err, stdout, stderr) => {
-    if (err) {
-      const code = err.code;
-      if (typeof code !== "number")
-        return reject(err);
-      return resolve({ code, stdout, stderr });
-    }
-    resolve({ code: 0, stdout, stderr });
-  });
-});
 function versionSupported(text) {
   return text.trim().split(/\s+/).some((token) => {
     const m = /^v?(\d+\.\d+\.\d+)$/.exec(token);
@@ -514,48 +536,6 @@ function inboxChannel(opts) {
   }
   return { name: "plannotator-inbox", ask };
 }
-
-// plugins/ratchet/pi-src/authority.ts
-import { createHash as createHash2, createHmac, randomBytes, timingSafeEqual } from "crypto";
-var deepFreeze = (v) => {
-  if (typeof v === "object" && v !== null && !Object.isFrozen(v)) {
-    Object.freeze(v);
-    for (const x of Object.values(v))
-      deepFreeze(x);
-  }
-  return v;
-};
-var digest = (s) => createHash2("sha256").update(canonicalJson(s)).digest("hex");
-
-class ApprovalAuthority {
-  #key = randomBytes(32);
-  #records = new Map;
-  #mac(s) {
-    return createHmac("sha256", this.#key).update(digest(s)).digest();
-  }
-  record(run, snapshot) {
-    const copy = deepFreeze(structuredClone(snapshot));
-    this.#records.set(`${run}\x00${snapshot.scope}`, { mac: this.#mac(copy), snapshot: copy });
-  }
-  verify(run, scope) {
-    const rec = this.#records.get(`${run}\x00${scope}`);
-    if (!rec)
-      return;
-    const now = this.#mac(rec.snapshot);
-    return now.length === rec.mac.length && timingSafeEqual(now, rec.mac) ? rec.snapshot : undefined;
-  }
-  revoke(run, scope) {
-    for (const s of scope ? [scope] : ["pilot", "run"])
-      this.#records.delete(`${run}\x00${s}`);
-  }
-}
-var sameConfig = (approved, current) => canonicalJson(approved) === canonicalJson(current);
-
-// plugins/ratchet/pi-src/controller.ts
-import { execFileSync as execFileSync5 } from "child_process";
-import { randomBytes as randomBytes2, randomUUID as randomUUID2 } from "crypto";
-import { existsSync as existsSync9, mkdirSync as mkdirSync6, readdirSync as readdirSync5, readFileSync as readFileSync8, writeFileSync as writeFileSync5 } from "fs";
-import { join as join7 } from "path";
 
 // plugins/ratchet/pi-src/engine/numeric.ts
 function stableSum(xs) {
@@ -7108,7 +7088,7 @@ function createRatchet(pi, overrides = {}) {
     worktreeRoot: overrides.worktreeRoot,
     runCmd: overrides.runCmd,
     forge: overrides.forge,
-    inbox: "inbox" in overrides ? overrides.inbox : execInbox,
+    inbox: overrides.inbox,
     registryPrices: overrides.registryPrices ?? (() => {
       const out = {};
       for (const m of ctx.modelRegistry?.getAll?.() ?? [])

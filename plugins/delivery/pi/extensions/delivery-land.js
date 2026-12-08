@@ -1241,7 +1241,7 @@ import { resolve as resolve5 } from "path";
 // plugins/delivery/package.json
 var package_default = {
   name: "delivery",
-  version: "1.3.1",
+  version: "1.3.2",
   description: "Pull-request landing with merge proof and receipts, receipt-driven worktree cleanup, delivery agents and fan-out instructions for OpenCode V2.",
   private: true,
   type: "module",
@@ -1258,7 +1258,7 @@ var package_default = {
     companions: [
       {
         package: "pi-subagents",
-        for: "the orchestrator and shepherd agents and the orchestrator's subagent tool"
+        for: "standalone pi only: the orchestrator and shepherd agents and the orchestrator's subagent tool. A Kiro Crew pi session needs none of it: delivery_land and delivery_cleanup run without it, and the orchestrator uses spawn_run"
       },
       {
         package: "pi-web-access",

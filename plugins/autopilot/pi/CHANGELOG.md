@@ -1,3 +1,9 @@
+## autopilot [2.1.10](https://github.com/srobroek/harness-plugins/compare/autopilot--v2.1.9...autopilot--v2.1.10) (2026-12-08)
+
+### Bug Fixes
+
+* name Kiro Crew tools for context7, ask_question and browser ([f068560](https://github.com/srobroek/harness-plugins/commit/f068560fb742b6e81423285b8fc09c3e7cb6a3f1))
+
 ## autopilot [2.1.9](https://github.com/srobroek/harness-plugins/compare/autopilot--v2.1.8...autopilot--v2.1.9) (2026-12-07)
 
 ## autopilot [2.1.8](https://github.com/srobroek/harness-plugins/compare/autopilot--v2.1.7...autopilot--v2.1.8) (2026-12-07)
