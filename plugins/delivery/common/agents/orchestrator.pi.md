@@ -8,8 +8,6 @@ allowedAgents: coder, mechanic, researcher, scout, debug, code-reviewer, pr-revi
 inheritProjectContext: true
 inheritSkills: false
 skills: delivery-git-workflow, beads-guide, quality-code-policy, lang-go, lang-python, lang-rust, lang-typescript
-subagentOnlyExtensions:
-  - npm:pi-web-access
 ---
 
 # Orchestrator

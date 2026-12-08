@@ -8,7 +8,6 @@ request:
     x-opencode-model-role: standard
 skills: whats-new, lang-go, lang-python, lang-rust, lang-typescript, toolchain-guide
 inheritSkills: false
-subagentOnlyExtensions: ../extensions/index.js, npm:pi-web-access
 ---
 
 Research what changed between the version of a dependency, tool, or service a project uses and the latest one, then report it. Never upgrade anything.

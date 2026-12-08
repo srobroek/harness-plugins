@@ -2,7 +2,6 @@
 name: refactor-challenger
 description: "Read-only critic that attacks refactoring, library-swap, performance and simplification findings so only changes that earn their cost survive."
 acceptanceRole: read-only
-subagentOnlyExtensions: ../extensions/index.js, npm:pi-lens, npm:pi-web-access, npm:@srobroek/pi-code-quality, npm:@srobroek/pi-repomix, npm:@srobroek/pi-dep-update, npm:@srobroek/pi-whats-new
 inheritSkills: true
 ---
 
