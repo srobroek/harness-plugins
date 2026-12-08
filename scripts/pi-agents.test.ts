@@ -155,6 +155,7 @@ describe("a read-only Pi agent hands files back through output", () => {
     "design/council-user",
     "design/council-ux",
     "design/design-critic",
+    "whats-new/whats-new",
   ])("%s says the caller saves the reply, not pi-subagents", (name) => {
     const agent = agents.find((candidate) => label(candidate) === name) as PiAgent
     expect({ rule: agent.body.includes(OUTPUT_FILE_RULE) }).toEqual({ rule: true })

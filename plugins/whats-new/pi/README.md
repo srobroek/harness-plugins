@@ -54,6 +54,9 @@ agent loads this package's extension and `pi-web-access` through
 `fetch_content`, `get_search_content` and `source_check` work in its child
 sessions. Install `pi-web-access` beside this package. A copy of the agent you
 define yourself needs the same `subagentOnlyExtensions` entries.
+The agent frontmatter (`subagentOnlyExtensions`, `skills`, `inheritSkills`) is read only
+by pi-subagents in standalone pi. A Kiro Crew `spawn_run(backend="pi")` child runs no agent
+file, so it gets the extension and tools from the installed packages instead.
 
 The gate blocks `write` and `edit` calls for dependency manifests and lockfiles,
 and installer or upgrade commands sent through `bash`. Other tools and research
