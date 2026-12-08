@@ -150,7 +150,10 @@ COMMAND ROUTING (lifecycle commands)
   `scope: <value>`. Never route such a step to any other agent. Set the model on
   each launch; a `mode: review` verify runs on a model family other than the
   implementer's. Under Kiro Crew use `spawn_run` (independent steps as one
-  `tasks[]` wave, each entry with its own `model`); on OpenCode the task tool;
+  `tasks[]` wave, each entry with its own `model`); Crew loads no agent file, so
+  each task starts with the body of the agent's `agents/<id>.md` below its
+  frontmatter. Wait for the completion event, then save the reply as `<id>.md`
+  yourself. On OpenCode the task tool;
   on standalone pi the `subagent` tool.
 - review steps (speckit-verify `mode: review`) / qa.run: bond `mol-speckit-fix-findings` for code defects; converge
   for NEVER-built requirements.

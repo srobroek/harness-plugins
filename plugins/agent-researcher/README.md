@@ -72,14 +72,25 @@ Pi `researcher` has no `write` or `edit`. Its definition sets `output: research.
 ## Kiro Crew
 
 Under Kiro Crew, pi's `subagent` tool is blocked, so these pi launches do not apply.
+Crew does not load a pi agent file: a launch that names only the question runs a plain
+child, without the researcher's role or its `DELEGATE` rule. The caller runs these steps:
 
-- One researcher: `spawn_run` with the question in `task` and `model` set. Several
-  independent questions: one `tasks[]` wave, each entry with its own `model`.
-- Research in phases that may rerun: `workflow_run`.
-- Research on a remote host: `session_create` with `crew` and `work_item`, from the owner's
-  conductor only.
-- There is no `output` option: the reply is the run's result, and the caller saves it.
-- A `DELEGATE <agent>: <task>` line goes to the dispatcher, which spawns the helper the same way.
+1. Launch: `spawn_run` with `model` set and a self-contained `task`: the body of this
+   package's `agents/researcher.md` (everything below its frontmatter), then the question.
+   Several independent questions: one `tasks[]` wave, each entry built the same way with
+   its own `model`.
+2. Wait for the run's completion event. A result with `DELEGATE <agent>: <task>` lines is
+   interim, not the report: keep that run's id.
+3. Run each helper with `spawn_run` the same way: the helper agent's body, then its task.
+   Wait for each helper's completion event.
+4. Resume: `spawn_continue` on the original researcher's run id, with the helpers'
+   findings. Repeat from step 2 until a result carries no `DELEGATE` line.
+5. Save: there is no `output` option, so the caller writes only that finished report to
+   the output path.
+
+Research in phases that may rerun uses `workflow_run`; each step's prompt starts with the
+same researcher body. Research on a remote host uses `session_create` with `crew` and
+`work_item`, from the owner's conductor only, with the same self-contained brief.
 
 ## Install
 Install the Pi package from npm:

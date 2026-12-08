@@ -305,10 +305,12 @@ writer's acceptance report. pi-subagents saves the reply to `<id>.md` in the out
 directory of the run.
 
 Under Kiro Crew, where pi's `subagent` tool is blocked, spawn them with `spawn_run`:
-one `tasks[]` entry per independent step, each with its own `model`, and the agent's
-name, the step's bead id and its `mode:` or `scope:` in the task text. A review runs on a
-model family other than the implementer's. The reply comes back as the run's result, not
-as a saved `<id>.md`.
+one `tasks[]` entry per independent step, each with its own `model`. Crew does not load a
+pi agent file, so a name alone runs a plain child. Each `task` is self-contained: the body
+of the agent's `agents/<id>.md` (everything below its frontmatter), then the step's bead
+id and its `mode:` or `scope:`. A review runs on a model family other than the
+implementer's. Wait for each run's completion event. The reply comes back as the run's
+result, not as a saved `<id>.md`: the caller saves it as `<id>.md` itself.
 
 Spec mode does not launch them under Kiro Crew. A Crew child or workflow can write
 anywhere, so the mode refuses `spawn_run`, `spawn_continue`, `workflow_run` and
