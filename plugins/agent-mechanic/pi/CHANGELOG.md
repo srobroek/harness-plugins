@@ -1,3 +1,9 @@
+## agent-mechanic [0.12.2](https://github.com/srobroek/harness-plugins/compare/agent-mechanic--v0.12.1...agent-mechanic--v0.12.2) (2026-12-09)
+
+### Bug Fixes
+
+* drop remote twins from the published agents, run whats-new in place, drop debug from the orchestrator ([#462](https://github.com/srobroek/harness-plugins/issues/462)) ([3593124](https://github.com/srobroek/harness-plugins/commit/35931249786d2f9f007332dcb28b40451b1124dc))
+
 ## agent-mechanic [0.12.1](https://github.com/srobroek/harness-plugins/compare/agent-mechanic--v0.12.0...agent-mechanic--v0.12.1) (2026-12-08)
 
 ## agent-mechanic [0.12.0](https://github.com/srobroek/harness-plugins/compare/agent-mechanic--v0.11.4...agent-mechanic--v0.12.0) (2026-12-06)
