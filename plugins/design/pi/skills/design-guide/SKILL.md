@@ -40,6 +40,11 @@ tool is blocked. Keep the rows above, and add the Crew guides:
 | A heuristic critique report: four categories, NN/g 0-4 severity | `design-critique` skill; `accessibility-audit` still measures WCAG |
 | A small visual change the user points at on a live preview | `design-tweak` app |
 | Launch `design-critic`, `a11y-auditor` or `ui-implementer` | `spawn_run` with a `model` per task, or `workflow_run` of a saved `design-review` workflow |
+| A UI/UX lead that owns a multi-part UI task | one conductor work item seeded with `ui-ux-specialist.md`; it dispatches its children as work items seeded with `design-critic.md`, `a11y-auditor.md` or `ui-implementer.md` |
 
 Crew does not know the package's agents by name. Open each brief with `Act as the agent
 defined in <package>/agents/<name>.md`, where `<package>` is this package's install directory.
+Set a full model id on every task and seed, and run `design-critic` and `a11y-auditor` on
+another model family than the one that built the UI. The agent file's tool limits do not
+carry over, so state them in the brief (critics and auditors read only, and start no child
+agent). Without `spawn_run`, keep the pi `subagent` route.
