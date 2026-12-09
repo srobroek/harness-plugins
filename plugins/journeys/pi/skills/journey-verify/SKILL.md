@@ -47,6 +47,10 @@ the journeys directory, the mode and the profile. The file's tool limits do
 not carry over, so say them in the task: never edit product code, start no
 child agent. Give journeys that share an exclusive profile to one task,
 which validates them in order. Each result comes back as the task's reply.
+As a conductor you may instead dispatch each journey as a work item whose
+seed opens with the same `Act as the agent defined in` line and names a
+full model id; each result then comes back as that item's report. Keep the
+standalone pi route above when `spawn_run` is absent.
 
 - If the `journey-validator` agent is unavailable, validate inline one
   journey at a time: read the agent definition

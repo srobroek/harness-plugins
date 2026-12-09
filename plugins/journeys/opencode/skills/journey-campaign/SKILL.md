@@ -78,6 +78,19 @@ profile. Each validator follows the journey-verify procedure end to end
 reporter) and returns a structured result: per-step results, amendments,
 finding ids.
 
+Under Kiro Crew without the workflow (`spawn_run` is in your tool list;
+pi's subagent tool is blocked and Crew runs no agent file by name), launch
+the validators with one `spawn_run` call, one task per journey in
+`tasks[]`, each with its own full `model` id, and the journeys of one
+exclusive profile in one task that validates them in order. Open each task
+with `Act as the agent defined in <pkg>/agents/journey-validator.md`
+(`<pkg>` is the package root, two levels above this file), then the
+journey inputs, plus: never edit product code, start no child agent. In
+the fix loop, give a coder the same shape with `coder_md`. As a conductor
+you may instead dispatch each journey or fix as a work item whose seed
+opens with that line and names the model; each result then comes back as
+that item's report.
+
 Aggregate. **Dedupe across journeys**: one product defect surfacing in
 several journeys is one finding -- file once, reference it from every
 affected run file; do not spam the tracker. With the local tracker, id
