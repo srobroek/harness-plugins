@@ -1,3 +1,9 @@
+## whats-new [1.0.4](https://github.com/srobroek/harness-plugins/compare/whats-new--v1.0.3...whats-new--v1.0.4) (2026-12-09)
+
+### Bug Fixes
+
+* drop remote twins from the published agents, run whats-new in place, drop debug from the orchestrator ([#462](https://github.com/srobroek/harness-plugins/issues/462)) ([3593124](https://github.com/srobroek/harness-plugins/commit/35931249786d2f9f007332dcb28b40451b1124dc))
+
 ## whats-new [1.0.3](https://github.com/srobroek/harness-plugins/compare/whats-new--v1.0.2...whats-new--v1.0.3) (2026-12-08)
 
 ### Bug Fixes

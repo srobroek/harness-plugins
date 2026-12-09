@@ -2941,7 +2941,7 @@
     },
     {
       "name": "whats-new",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "description": "Research breaking changes, deprecations and new features between two versions, report-only.",
       "category": "development",
       "harnesses": {
