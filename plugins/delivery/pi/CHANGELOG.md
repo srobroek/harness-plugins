@@ -1,3 +1,5 @@
+## delivery [1.3.4](https://github.com/srobroek/harness-plugins/compare/delivery--v1.3.3...delivery--v1.3.4) (2026-12-09)
+
 ## delivery [1.3.3](https://github.com/srobroek/harness-plugins/compare/delivery--v1.3.2...delivery--v1.3.3) (2026-12-08)
 
 ### Bug Fixes
