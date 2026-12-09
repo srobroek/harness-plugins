@@ -73,4 +73,4 @@ This package works with these pi packages. Install them next to it.
 
 | Package | Required | For | Install |
 | --- | --- | --- | --- |
-| `pi-web-access` | yes | web search and fetch tools for the whats-new agent | `pi install npm:pi-web-access` |
+| `pi-web-access` | yes | web search and fetch tools for the whats-new skill | `pi install npm:pi-web-access` |
