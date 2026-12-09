@@ -1,3 +1,9 @@
+## agent-researcher [0.16.2](https://github.com/srobroek/harness-plugins/compare/agent-researcher--v0.16.1...agent-researcher--v0.16.2) (2026-12-09)
+
+### Bug Fixes
+
+* drop remote twins from the published agents, run whats-new in place, drop debug from the orchestrator ([#462](https://github.com/srobroek/harness-plugins/issues/462)) ([3593124](https://github.com/srobroek/harness-plugins/commit/35931249786d2f9f007332dcb28b40451b1124dc))
+
 ## agent-researcher [0.16.1](https://github.com/srobroek/harness-plugins/compare/agent-researcher--v0.16.0...agent-researcher--v0.16.1) (2026-12-08)
 
 ### Bug Fixes
