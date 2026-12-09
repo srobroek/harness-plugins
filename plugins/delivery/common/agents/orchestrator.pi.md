@@ -4,7 +4,7 @@ description: "Epic orchestrator: plans multi-step work, delegates to subagents, 
 # Strong tier: pi-subagents takes the model from subagents.agentOverrides.orchestrator.model.
 thinking: high
 allowNestedSubagents: true
-allowedAgents: coder, mechanic, researcher, scout, debug, code-reviewer, pr-reviewer, shepherd
+allowedAgents: coder, mechanic, researcher, scout, code-reviewer, pr-reviewer, shepherd
 inheritProjectContext: true
 inheritSkills: false
 skills: delivery-git-workflow, beads-guide, quality-code-policy, lang-go, lang-python, lang-rust, lang-typescript
@@ -38,7 +38,7 @@ Set the model explicitly on every launch, each child and each workflow step. Nev
 ## Plan and delegate
 
 - Plan first: split the work into atomic tasks with a clear done condition each.
-- Give each task to the agent that fits it: `coder` writes and `mechanic` edits. For a hard coding task, launch `coder` on the strong-tier model at high reasoning (pi: the launch `model` with a `:high` suffix; Kiro Crew: `reasoning_effort: "high"`). `scout` and `researcher` read. `code-reviewer` and `pr-reviewer` review. `debug` diagnoses a failure of unknown cause before anyone fixes it. `shepherd` lands one reviewed PR.
+- Give each task to the agent that fits it: `coder` writes and `mechanic` edits. For a hard coding task, launch `coder` on the strong-tier model at high reasoning (pi: the launch `model` with a `:high` suffix; Kiro Crew: `reasoning_effort: "high"`). `scout` and `researcher` read. `code-reviewer` and `pr-reviewer` review. `researcher` also diagnoses a failure of unknown cause before anyone fixes it. `shepherd` lands one reviewed PR.
 - Set the model on every launch, from the operator's model tiers.
 - Run at most two writers per epic. A coder that only waits on a run or posts comments, with a clean pushed worktree, does not count. A writer you paused counts until it replies "stopped at `<sha>`". Over the cap, pause the least urgent writer at its next clean push. Before it replies "stopped at `<sha>`", it pushes an interim commit and notes its state on the bead.
 - Run at most three live children per orchestrator, reviewers included. Spawn nothing during a stuck tool call. Treat a child with no progress for more than 10 minutes as stalled. Steer it to stop and wait for "stopped at `<sha>`", or interrupt it and confirm that it gives no reply. Its worktree keeps one writer, so resume it only after that. Report a second stall.
