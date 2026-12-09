@@ -1,3 +1,9 @@
+## journeys [0.8.0](https://github.com/srobroek/harness-plugins/compare/journeys--v0.7.1...journeys--v0.8.0) (2026-12-09)
+
+### Features
+
+* Kiro Crew routes that seed a named agent file and model (X509) ([#459](https://github.com/srobroek/harness-plugins/issues/459)) ([f5f6a0e](https://github.com/srobroek/harness-plugins/commit/f5f6a0e43d88b82e56d9810b0d724cd21aec04d2))
+
 ## journeys [0.7.1](https://github.com/srobroek/harness-plugins/compare/journeys--v0.7.0...journeys--v0.7.1) (2026-12-08)
 
 ## journeys [0.7.0](https://github.com/srobroek/harness-plugins/compare/journeys--v0.6.7...journeys--v0.7.0) (2026-12-08)
