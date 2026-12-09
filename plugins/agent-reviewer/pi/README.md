@@ -157,6 +157,8 @@ claude plugin install agent-reviewer@harness-plugins
 
 ```
 
+This package ships no `*-remote` agent twin: work on a remote host goes through `session_create` with `crew` and `work_item`.
+
 ## Works with
 
 This package works with these pi packages. Install them next to it.

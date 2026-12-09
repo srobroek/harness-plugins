@@ -110,6 +110,8 @@ omp plugin install /path/to/harness-plugins/plugins/agent-researcher/omp
 
 This plugin ships no skills, so it is not in the Claude Code marketplace.
 
+This package ships no `*-remote` agent twin: work on a remote host goes through `session_create` with `crew` and `work_item`.
+
 ## Works with
 
 This package works with these pi packages. Install them next to it.
