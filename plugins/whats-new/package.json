@@ -24,6 +24,7 @@
     },
     "piEntries": {
       "index": "index"
-    }
+    },
+    "piAgents": false
   }
 }

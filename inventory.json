@@ -2965,9 +2965,7 @@
           "skills": [
             "whats-new"
           ],
-          "agents": [
-            "whats-new"
-          ],
+          "agents": [],
           "commands": [],
           "rules": [],
           "hooks": [],
