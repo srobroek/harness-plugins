@@ -3555,7 +3555,7 @@ function parseOutput(parser, text, ctx) {
 
 // plugins/code-challenge/opencode/src/scan/pins.ts
 var PINS = {
-  "@biomejs/biome": "2.6.9",
+  "@biomejs/biome": "2.6.10",
   oxlint: "1.96.0",
   knip: "6.47.0",
   "dependency-cruiser": "18.9.0",
