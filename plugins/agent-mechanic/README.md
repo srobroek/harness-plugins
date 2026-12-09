@@ -67,3 +67,5 @@ reads and `external_directory` do not ask there. The generated agent file lists 
 its translation drops.
 
 This plugin ships no skills, so it is not in the Claude Code marketplace.
+
+This package ships no `*-remote` agent twin: work on a remote host goes through `session_create` with `crew` and `work_item`.

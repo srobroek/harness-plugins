@@ -15,7 +15,7 @@
     "companions": [
       {
         "package": "pi-web-access",
-        "for": "web search and fetch tools for the whats-new agent",
+        "for": "web search and fetch tools for the whats-new skill",
         "required": true
       }
     ],
@@ -24,6 +24,7 @@
     },
     "piEntries": {
       "index": "index"
-    }
+    },
+    "piAgents": false
   }
 }
