@@ -1,3 +1,9 @@
+## agent-coder [0.20.1](https://github.com/srobroek/harness-plugins/compare/agent-coder--v0.20.0...agent-coder--v0.20.1) (2026-12-09)
+
+### Bug Fixes
+
+* drop remote twins from the published agents, run whats-new in place, drop debug from the orchestrator ([#462](https://github.com/srobroek/harness-plugins/issues/462)) ([3593124](https://github.com/srobroek/harness-plugins/commit/35931249786d2f9f007332dcb28b40451b1124dc))
+
 ## agent-coder [0.20.0](https://github.com/srobroek/harness-plugins/compare/agent-coder--v0.19.2...agent-coder--v0.20.0) (2026-12-06)
 
 ### Features
