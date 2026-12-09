@@ -1,3 +1,9 @@
+## beads [2.8.0](https://github.com/srobroek/harness-plugins/compare/beads--v2.7.4...beads--v2.8.0) (2026-12-09)
+
+### Features
+
+* Kiro Crew routes that seed a named agent file and model (X509) ([#459](https://github.com/srobroek/harness-plugins/issues/459)) ([f5f6a0e](https://github.com/srobroek/harness-plugins/commit/f5f6a0e43d88b82e56d9810b0d724cd21aec04d2))
+
 ## beads [2.7.4](https://github.com/srobroek/harness-plugins/compare/beads--v2.7.3...beads--v2.7.4) (2026-12-08)
 
 ### Bug Fixes
