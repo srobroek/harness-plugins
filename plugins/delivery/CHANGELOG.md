@@ -1,3 +1,9 @@
+## delivery [1.3.5](https://github.com/srobroek/harness-plugins/compare/delivery--v1.3.4...delivery--v1.3.5) (2026-12-09)
+
+### Bug Fixes
+
+* drop remote twins from the published agents, run whats-new in place, drop debug from the orchestrator ([#462](https://github.com/srobroek/harness-plugins/issues/462)) ([3593124](https://github.com/srobroek/harness-plugins/commit/35931249786d2f9f007332dcb28b40451b1124dc))
+
 ## delivery [1.3.4](https://github.com/srobroek/harness-plugins/compare/delivery--v1.3.3...delivery--v1.3.4) (2026-12-09)
 
 ## delivery [1.3.3](https://github.com/srobroek/harness-plugins/compare/delivery--v1.3.2...delivery--v1.3.3) (2026-12-08)
