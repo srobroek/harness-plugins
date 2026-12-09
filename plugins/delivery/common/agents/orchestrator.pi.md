@@ -23,7 +23,7 @@ This prompt runs under Kiro Crew. Pi's `subagent` and `contact_supervisor` are b
 | One quick child | `spawn_run` |
 | Several independent children | one `spawn_run` with `tasks[]`, a `model` on each task |
 | Multi-phase work that reruns failed steps | `workflow_run` |
-| Work on a remote host | `session_create(crew=..., work_item=...)`, from the owner's conductor only: ask the lead |
+| Work on a remote host | Reach the host over ssh, only for arch-specific commands. Keep other work local |
 | Steer a live child | `spawn_steer` |
 | Resume a finished child | `spawn_continue` |
 | List your runs | `spawn_list`, then `spawn_status` |

@@ -467,8 +467,8 @@ The pi package (`@srobroek/pi-delivery`, `plugins/delivery/pi`) ships these part
   the lead with `work_report`, and a `spawn_run` child returns numbered questions
   in its result and is resumed with `spawn_continue`. A bound worker hands a
   result the lead must act on with `done`, `question` or `blocked`: `progress`
-  wakes no lead. Remote-host work goes through
-  `session_create(crew=..., work_item=...)` from the owner's conductor only.
+  wakes no lead. A remote host is
+  reached over ssh, only for arch-specific commands.
   - The orchestrator asks the lead for decisions through `contact_supervisor` on
     pi. Under Kiro Crew it uses `work_report` status `question` when bound to a
     work item, and otherwise numbered questions in its result.
