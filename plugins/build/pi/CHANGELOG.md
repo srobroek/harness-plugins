@@ -1,3 +1,9 @@
+## build [0.14.0](https://github.com/srobroek/harness-plugins/compare/build--v0.13.7...build--v0.14.0) (2026-12-10)
+
+### Features
+
+* **parley:** restore the parley plugin and autopilot companion ([#476](https://github.com/srobroek/harness-plugins/issues/476)) ([4edec97](https://github.com/srobroek/harness-plugins/commit/4edec97c9d8260bf8c28cfa1a532b0a323b6136a))
+
 ## build [0.13.7](https://github.com/srobroek/harness-plugins/compare/build--v0.13.6...build--v0.13.7) (2026-12-08)
 
 ## build [0.13.6](https://github.com/srobroek/harness-plugins/compare/build--v0.13.5...build--v0.13.6) (2026-12-08)
