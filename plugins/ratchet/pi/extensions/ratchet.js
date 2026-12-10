@@ -7255,7 +7255,7 @@ function createRatchet(pi, overrides = {}) {
       const out = await command(p.args, lastCtx);
       if (out.startPrompt === undefined)
         return text(out);
-      return text({ ok: true, text: `The ratchet_* tools are on. Read the ratchet skill (skill_search action read, or /skill:ratchet) and follow it for: ${p.args.trim()}` });
+      return text({ ok: true, text: `The ratchet_* tools are on. Read the ratchet skill (/skill:ratchet) and follow it for: ${p.args.trim()}` });
     }
   });
 }

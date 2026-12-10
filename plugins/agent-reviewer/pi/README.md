@@ -142,7 +142,7 @@ claude plugin install agent-reviewer@harness-plugins
 
 ```
 
-This package ships no `*-remote` agent twin: work on a remote host goes through `session_create` with `crew` and `work_item`.
+This package ships no `*-remote` agent twin.
 
 ## Works with
 
