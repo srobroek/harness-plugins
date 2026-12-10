@@ -4,7 +4,7 @@
     "aws-mcp": {
       "command": "uvx",
       "args": [
-        "mcp-proxy-for-aws-cli@2.0.0",
+        "mcp-proxy-for-aws-cli@2.0.1",
         "https://aws-mcp.us-east-1.api.aws/mcp",
         "--read-only",
         "--skip-auth"
