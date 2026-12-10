@@ -73,9 +73,3 @@
 
 sync:
     remote: "git+https://github.com/srobroek/harness-plugins.git"
-
-dolt:
-    port: 3307
-
-# Record every bd mutation in the events journal (bd events, bd serve /v0/beads/events:watch).
-events-journal: true
