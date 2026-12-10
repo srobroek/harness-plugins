@@ -6,7 +6,7 @@ export const PINS: Record<string, string> = {
   // renovate: datasource=npm depName=oxlint
   oxlint: "1.96.0",
   // renovate: datasource=npm depName=knip
-  knip: "6.47.0",
+  knip: "6.53.0",
   // renovate: datasource=npm depName=dependency-cruiser
   "dependency-cruiser": "18.9.0",
   // renovate: datasource=npm depName=jscpd
