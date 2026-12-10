@@ -9,7 +9,7 @@
 | agent-researcher | 0.17.1 | development | global | opencode, omp, pi |
 | agent-reviewer | 0.22.1 | development | global | opencode, claude, omp, pi |
 | agent-seance | 1.0.4 | development | global | opencode |
-| architecture | 0.16.0 | development | global | opencode, claude, omp, pi |
+| architecture | 0.16.1 | development | global | opencode, claude, omp, pi |
 | ast-grep | 1.4.1 | development | global | opencode, claude |
 | authoring | 1.0.3 | development | global | claude, pi |
 | autopilot | 2.2.0 | development | global | opencode, pi |
