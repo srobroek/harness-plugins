@@ -2698,7 +2698,7 @@
     },
     {
       "name": "speckit-beads",
-      "version": "3.4.0",
+      "version": "3.4.1",
       "description": "SpecKit on Beads: a tasks.md guard, setup, ledger and bugfix skills, formulas, and the speckit-sync and speckit-verify subagents.",
       "category": "development",
       "harnesses": {
