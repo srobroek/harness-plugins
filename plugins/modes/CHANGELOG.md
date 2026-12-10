@@ -1,3 +1,9 @@
+## modes [2.4.0](https://github.com/srobroek/harness-plugins/compare/modes--v2.3.1...modes--v2.4.0) (2026-12-10)
+
+### Features
+
+* **parley:** restore the parley plugin and autopilot companion ([#476](https://github.com/srobroek/harness-plugins/issues/476)) ([4edec97](https://github.com/srobroek/harness-plugins/commit/4edec97c9d8260bf8c28cfa1a532b0a323b6136a))
+
 ## modes [2.3.1](https://github.com/srobroek/harness-plugins/compare/modes--v2.3.0...modes--v2.3.1) (2026-12-08)
 
 ### Bug Fixes
