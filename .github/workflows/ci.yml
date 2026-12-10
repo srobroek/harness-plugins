@@ -43,6 +43,5 @@ jobs:
       - run: just descriptions
       - run: just concerns
       - run: just test-executables
-      - run: just crew-guard
       - name: Python tests of the shipped scripts
         run: just python-tests

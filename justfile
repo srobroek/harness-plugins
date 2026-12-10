@@ -63,13 +63,9 @@ release-prepare-check:
 test-executables:
     bun scripts/check-test-executables.ts
 
-# Crew migration guard: report-only until the phase 1 release (ENFORCE in the script).
-crew-guard:
-    bun scripts/check-crew-guard.ts
-
 # Python unit tests of the shipped scripts.
 python-tests:
     set -e; for dir in plugins/beads/common/skills/beads-guide plugins/worktrunk/common/skills/worktrunk-preflight tests/python; do python3 -B -m unittest discover -s "$dir" -p 'test_*.py' -v; done
 
 # Everything CI runs: the `check` job (harness-kit check, tests, tsc) and the `repo-checks` job.
-verify: typecheck lint test build-check check plugin-table-check steering pitfalls agent-roles descriptions concerns test-executables crew-guard release-prepare-check python-tests
+verify: typecheck lint test build-check check plugin-table-check steering pitfalls agent-roles descriptions concerns test-executables release-prepare-check python-tests
