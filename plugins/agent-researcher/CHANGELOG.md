@@ -1,3 +1,9 @@
+## agent-researcher [0.17.0](https://github.com/srobroek/harness-plugins/compare/agent-researcher--v0.16.2...agent-researcher--v0.17.0) (2026-12-10)
+
+### Features
+
+* **parley:** restore the parley plugin and autopilot companion ([#476](https://github.com/srobroek/harness-plugins/issues/476)) ([4edec97](https://github.com/srobroek/harness-plugins/commit/4edec97c9d8260bf8c28cfa1a532b0a323b6136a))
+
 ## agent-researcher [0.16.2](https://github.com/srobroek/harness-plugins/compare/agent-researcher--v0.16.1...agent-researcher--v0.16.2) (2026-12-09)
 
 ### Bug Fixes
