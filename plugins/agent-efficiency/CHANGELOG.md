@@ -1,3 +1,9 @@
+## agent-efficiency [1.1.0](https://github.com/srobroek/harness-plugins/compare/agent-efficiency--v1.0.2...agent-efficiency--v1.1.0) (2026-12-10)
+
+### Features
+
+* **parley:** restore the parley plugin and autopilot companion ([#476](https://github.com/srobroek/harness-plugins/issues/476)) ([4edec97](https://github.com/srobroek/harness-plugins/commit/4edec97c9d8260bf8c28cfa1a532b0a323b6136a))
+
 ## agent-efficiency [1.0.2](https://github.com/srobroek/harness-plugins/compare/agent-efficiency--v1.0.1...agent-efficiency--v1.0.2) (2026-12-06)
 
 ### Bug Fixes
