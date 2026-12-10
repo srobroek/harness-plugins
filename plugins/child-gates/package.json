@@ -1,6 +1,6 @@
 {
   "name": "child-gates",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Registers the safety and Beads gate packages in every native pi-subagents child, and refuses a launch whose gates are not in force.",
   "private": true,
   "type": "module",

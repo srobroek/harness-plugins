@@ -18,7 +18,7 @@
 | build | 0.14.1 | development | project | opencode, omp, pi |
 | business-rules | 1.2.0 | development | global | opencode, claude, omp, pi |
 | chezmoi | 1.0.1 | development | global | opencode, claude, pi |
-| child-gates | 1.0.4 | development | global | pi |
+| child-gates | 1.0.5 | development | global | pi |
 | claude-compat | 0.6.2 | development | project | opencode |
 | code-challenge | 2.9.0 | development | global | opencode, omp, pi |
 | debate | 1.4.0 | productivity | global | opencode, claude, omp, pi |
