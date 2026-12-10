@@ -33,7 +33,7 @@
 | lang-go | 0.14.0 | development | global | opencode, claude, omp, pi |
 | lang-python | 0.14.0 | development | global | opencode, claude, omp, pi |
 | lang-rust | 0.14.0 | development | global | opencode, claude, omp, pi |
-| lang-typescript | 0.14.0 | development | global | opencode, claude, omp, pi |
+| lang-typescript | 0.15.0 | development | global | opencode, claude, omp, pi |
 | lsp | 1.0.1 | development | project | opencode |
 | model-roles | 1.0.1 | development | global | opencode |
 | modes | 2.3.1 | development | global | opencode, omp, pi |
