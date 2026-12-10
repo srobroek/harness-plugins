@@ -39,7 +39,7 @@
 | modes | 2.4.0 | development | global | opencode, omp, pi |
 | parley | 0.6.0 | development | global | opencode, pi |
 | plugin-audit | 0.2.2 | development | project | opencode |
-| project | 2.4.1 | productivity | global | opencode, claude, omp, pi |
+| project | 2.5.0 | productivity | global | opencode, claude, omp, pi |
 | project-secrets | 1.2.2 | productivity | global | opencode, claude, omp, pi |
 | quality | 0.24.2 | development | global | opencode, claude, omp, pi |
 | ratchet | 1.5.3 | development | global | pi |
