@@ -1,3 +1,9 @@
+## agent-mechanic [0.13.0](https://github.com/srobroek/harness-plugins/compare/agent-mechanic--v0.12.2...agent-mechanic--v0.13.0) (2026-12-10)
+
+### Features
+
+* **parley:** restore the parley plugin and autopilot companion ([#476](https://github.com/srobroek/harness-plugins/issues/476)) ([4edec97](https://github.com/srobroek/harness-plugins/commit/4edec97c9d8260bf8c28cfa1a532b0a323b6136a))
+
 ## agent-mechanic [0.12.2](https://github.com/srobroek/harness-plugins/compare/agent-mechanic--v0.12.1...agent-mechanic--v0.12.2) (2026-12-09)
 
 ### Bug Fixes
