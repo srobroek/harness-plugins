@@ -3979,11 +3979,8 @@ var schema = (value) => value;
 // plugins/delivery/pi-src/delivery-cleanup.ts
 var LOCK_OWNER = "delivery (pi)";
 var UNRESOLVED_COMMON = "worktree.held: observed the git common directory could not be resolved, expected a coordination store; nothing was removed";
-function otherRepositoryReason(root) {
-  return `repo: observed ${JSON.stringify(root)}, a checkout of a repository other than this session's; the pi delivery_cleanup removes only worktrees of the session's own repository, so run it from a session in that repository; nothing was removed`;
-}
 var DESCRIPTION = `Remove a landed PR's worktree and local branch in this repository after proving its landing receipt.
-` + "Explicit calls only: no retry and no background cleanup. Recomputes the ledger classification at the canonical root, " + "proves the PR merged at the recorded head from the receipt's own remote, checks every receipt bead is closed with metadata.merge_sha equal to the merge (read-only bd show), " + "and refuses the worktree it runs from, a dirty tree or unpushed commits, a worktree a lane claims or background work holds, and a receipt or worktree of another repository. " + "Under the worktree lock every delivery remover takes, it then removes the worktree (git worktree remove, no force), runs git branch -d, verifies four absences and writes a continuation receipt. It asks nothing.";
+` + "Explicit calls only: no retry and no background cleanup. Another repository needs repo with repoPath (a clone whose remote names it) or worktree; cleanup then runs in that clone, under its own lane claims, holds and lock. " + "Recomputes the ledger classification at the canonical root, " + "proves the PR merged at the recorded head from the receipt's own remote, checks every receipt bead is closed with metadata.merge_sha equal to the merge (read-only bd show), " + "and refuses the worktree it runs from, a dirty tree or unpushed commits, a worktree a lane claims or background work holds, and a receipt or worktree of another repository named without repo. " + "Under the worktree lock every delivery remover takes, it then removes the worktree (git worktree remove, no force), runs git branch -d, verifies four absences and writes a continuation receipt. It asks nothing.";
 function removalBlock(common, worktree, now) {
   return ownershipDeferral(ownershipOf(readClaim(common, worktree))) ?? holdsState(common, worktree, now);
 }
@@ -4054,7 +4051,10 @@ function sessionCoordination(cwd, deps = {}) {
       if (deferred !== undefined)
         throw new CleanupDeferred(deferred);
     },
-    coordinate: async ({ root }) => ({ ok: false, reason: otherRepositoryReason(root) })
+    coordinate: async ({ root }) => {
+      const { coordinate: _nested, ...bound } = sessionCoordination(root, deps);
+      return bound;
+    }
   };
 }
 async function runCleanup(params, cwd, signal, deps = {}, gitlabHosts = []) {
@@ -4086,7 +4086,6 @@ export {
   UNRESOLVED_COMMON,
   cleanupTool,
   delivery as default,
-  otherRepositoryReason,
   removalBlock,
   runCleanup,
   sessionCoordination
