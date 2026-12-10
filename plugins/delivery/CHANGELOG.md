@@ -1,3 +1,9 @@
+## delivery [1.4.3](https://github.com/srobroek/harness-plugins/compare/delivery--v1.4.2...delivery--v1.4.3) (2026-12-10)
+
+### Bug Fixes
+
+* **delivery:** run pi delivery_cleanup in another repository's clone ([3b6c296](https://github.com/srobroek/harness-plugins/commit/3b6c2962803fac1fe55d5fef11b5252165a103de))
+
 ## delivery [1.4.2](https://github.com/srobroek/harness-plugins/compare/delivery--v1.4.1...delivery--v1.4.2) (2026-12-10)
 
 ### Bug Fixes
