@@ -1,6 +1,6 @@
 {
   "name": "ratchet",
-  "version": "1.5.3",
+  "version": "1.5.4",
   "description": "Runs a measurable process through repeated rounds and keeps a change only when it improves the target metrics within the guard budgets.",
   "private": true,
   "type": "module",
