@@ -1,6 +1,6 @@
 {
   "name": "trunk-dev",
-  "version": "2.1.3",
+  "version": "2.1.4",
   "description": "Trunk-based delivery for OpenCode, Claude Code, and pi: skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills.",
   "private": true,
   "type": "module",
