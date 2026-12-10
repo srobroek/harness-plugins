@@ -53,7 +53,7 @@
 | subagent-worktree | 0.9.14 | development | global | opencode |
 | toolchain | 0.15.0 | development | global | opencode, claude, omp, pi |
 | trunk-dev | 2.1.4 | development | global | opencode, claude, omp, pi |
-| whats-new | 1.1.0 | development | global | opencode, pi |
+| whats-new | 1.1.1 | development | global | opencode, pi |
 | worktrunk | 1.0.5 | development | project | opencode, claude, omp, pi |
 
 Each plugin's own `INVENTORY.md` lists what it ships per harness.
