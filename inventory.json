@@ -2134,7 +2134,7 @@
     },
     {
       "name": "parley",
-      "version": "0.5.6",
+      "version": "0.6.0",
       "description": "Ask the user rounds of typed questions in a TUI panel, with recommended answers, notes and deferrals.",
       "category": "development",
       "harnesses": {

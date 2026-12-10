@@ -1,3 +1,9 @@
+## parley [0.6.0](https://github.com/srobroek/harness-plugins/compare/parley--v0.5.6...parley--v0.6.0) (2026-12-10)
+
+### Features
+
+* **parley:** restore the parley plugin and autopilot companion ([#476](https://github.com/srobroek/harness-plugins/issues/476)) ([4edec97](https://github.com/srobroek/harness-plugins/commit/4edec97c9d8260bf8c28cfa1a532b0a323b6136a))
+
 ## parley [0.5.6](https://github.com/srobroek/harness-plugins/compare/parley--v0.5.5...parley--v0.5.6) (2026-12-06)
 
 ### Bug Fixes
