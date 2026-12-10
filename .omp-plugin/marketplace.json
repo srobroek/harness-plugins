@@ -68,7 +68,7 @@
       "name": "debate",
       "description": "Stress-test a decision from both sides or grill a plan in frontier rounds.",
       "source": "./plugins/debate/omp",
-      "version": "1.4.0",
+      "version": "1.4.1",
       "category": "productivity"
     },
     {
