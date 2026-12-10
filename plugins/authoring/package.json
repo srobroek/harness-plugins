@@ -1,6 +1,6 @@
 {
   "name": "authoring",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "The agentic-authoring skill for skills, agents, steering, plugins, tools, gates, commands and formulas, the authoring_lint tool, and auto-lint after pi writes and edits.",
   "private": true,
   "type": "module",

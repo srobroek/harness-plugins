@@ -504,7 +504,7 @@
     },
     {
       "name": "authoring",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "description": "Write and audit agentic tooling: skills, agents, steering, plugins, tools, gates, commands and formulas, with a lint tool and auto-lint.",
       "category": "development",
       "harnesses": {
