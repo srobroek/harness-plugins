@@ -1,3 +1,9 @@
+## code-challenge [2.9.0](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.8.0...code-challenge--v2.9.0) (2026-12-10)
+
+### Features
+
+* **parley:** restore the parley plugin and autopilot companion ([#476](https://github.com/srobroek/harness-plugins/issues/476)) ([4edec97](https://github.com/srobroek/harness-plugins/commit/4edec97c9d8260bf8c28cfa1a532b0a323b6136a))
+
 ## code-challenge [2.8.0](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.7.1...code-challenge--v2.8.0) (2026-12-09)
 
 ### Features

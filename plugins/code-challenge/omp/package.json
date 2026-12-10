@@ -1,6 +1,6 @@
 {
   "name": "@agent-plugins/code-challenge",
-  "version": "2.8.0",
+  "version": "2.9.0",
   "description": "Challenge code for simplification, performance, stability, hand-rolled code and structure, with evidence for every finding.",
   "private": true,
   "omp": {
