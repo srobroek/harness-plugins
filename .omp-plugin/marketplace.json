@@ -166,7 +166,7 @@
       "name": "worktrunk",
       "description": "Worktrunk (wt) skills: work in linked worktrees and run deterministic preflight checks before an agent run or merge.",
       "source": "./plugins/worktrunk/omp",
-      "version": "1.0.5",
+      "version": "1.0.6",
       "category": "development"
     }
   ]

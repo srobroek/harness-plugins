@@ -1,6 +1,6 @@
 {
   "name": "@agent-plugins/worktrunk",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "Worktrunk (wt) skills: work in linked worktrees and run deterministic preflight checks before an agent run or merge.",
   "private": true,
   "omp": {
