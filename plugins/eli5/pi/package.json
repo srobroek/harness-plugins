@@ -1,6 +1,6 @@
 {
   "name": "@srobroek/pi-eli5",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Explain a topic at five depth levels, from metaphor to frontier.",
   "keywords": [
     "pi-package"

@@ -1,3 +1,9 @@
+## eli5 [0.10.0](https://github.com/srobroek/harness-plugins/compare/eli5--v0.9.0...eli5--v0.10.0) (2026-12-10)
+
+### Features
+
+* **parley:** restore the parley plugin and autopilot companion ([#476](https://github.com/srobroek/harness-plugins/issues/476)) ([4edec97](https://github.com/srobroek/harness-plugins/commit/4edec97c9d8260bf8c28cfa1a532b0a323b6136a))
+
 ## eli5 [0.9.0](https://github.com/srobroek/harness-plugins/compare/eli5--v0.8.0...eli5--v0.9.0) (2026-12-02)
 
 ### Features
