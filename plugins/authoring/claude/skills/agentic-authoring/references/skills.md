@@ -43,7 +43,7 @@ description: Create and validate Postgres schema migrations. Use when adding or 
   blocks pi's `subagent` tool, so under Crew a skill that launches children names Crew's `spawn_run` (one child, or
   `tasks[]` for a wave), `workflow_run` (phases that may rerun) or `session_create` (a
   long-lived worker, when present), or stays neutral.
-- Pin versions exactly (`uvx pkg@1.2.3`, `npx -y pkg@1.2.3`), so Renovate's managers find and update them.
+- Pin versions exactly (`uvx pkg@1.2.3`, `npx -y pkg@5.8.1`), so Renovate's managers find and update them.
 
 ## Variants in harness-plugins
 
