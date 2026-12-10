@@ -2330,7 +2330,7 @@
     },
     {
       "name": "quality",
-      "version": "0.24.2",
+      "version": "0.25.0",
       "description": "Code design and review guidance, a code-quality policy, testing standards and a test audit, performance profiling, and throwaway logic prototypes.",
       "category": "development",
       "harnesses": {

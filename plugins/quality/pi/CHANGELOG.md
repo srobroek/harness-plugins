@@ -1,3 +1,9 @@
+## quality [0.25.0](https://github.com/srobroek/harness-plugins/compare/quality--v0.24.2...quality--v0.25.0) (2026-12-10)
+
+### Features
+
+* **parley:** restore the parley plugin and autopilot companion ([#476](https://github.com/srobroek/harness-plugins/issues/476)) ([4edec97](https://github.com/srobroek/harness-plugins/commit/4edec97c9d8260bf8c28cfa1a532b0a323b6136a))
+
 ## quality [0.24.2](https://github.com/srobroek/harness-plugins/compare/quality--v0.24.1...quality--v0.24.2) (2026-12-08)
 
 ## quality [0.24.1](https://github.com/srobroek/harness-plugins/compare/quality--v0.24.0...quality--v0.24.1) (2026-12-05)
