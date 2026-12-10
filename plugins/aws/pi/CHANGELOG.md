@@ -1,3 +1,9 @@
+## aws [0.12.0](https://github.com/srobroek/harness-plugins/compare/aws--v0.11.2...aws--v0.12.0) (2026-12-10)
+
+### Features
+
+* **aws:** register the AWS MCP servers on pi again ([#474](https://github.com/srobroek/harness-plugins/issues/474)) ([0de796e](https://github.com/srobroek/harness-plugins/commit/0de796e81cacca396d8751ea9ddaca22f06a2d85))
+
 ## aws [0.11.2](https://github.com/srobroek/harness-plugins/compare/aws--v0.11.1...aws--v0.11.2) (2026-12-08)
 
 ### Bug Fixes

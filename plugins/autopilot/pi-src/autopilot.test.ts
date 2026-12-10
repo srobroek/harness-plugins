@@ -166,7 +166,7 @@ async function armed(setup: Setup, answers: Record<string, unknown> = {}) {
   return (await tool(setup, "autopilot_status", { action: "arm", setup: { scope: "p-1", full: false, allow: [], lanes: 3, until: "", ...answers } })).details
 }
 
-const askCall = (toolName = "ask_question") => ({ type: "tool_call", toolCallId: "t-1", toolName, input: {} })
+const askCall = (toolName = "parley_ask") => ({ type: "tool_call", toolCallId: "t-1", toolName, input: {} })
 
 const latest = () => join(gitDir, "opencode-scratch", "autopilot", "latest")
 const journal = () =>
@@ -206,12 +206,12 @@ describe("registration", () => {
 })
 
 describe("setup and ticks", () => {
-  test("/autopilot sends the setup round as a user message, with pi's way to ask without a question tool", async () => {
+  test("/autopilot sends the setup round as a user message, with pi's way to ask without parley", async () => {
     const setup = await start()
     const prompt = await command(setup, "--for 2h")
     expect(prompt).toContain("is in setup")
     expect(prompt).toContain(ASK_FALLBACK)
-    expect(prompt).toContain("the question tool this harness gives you, else " + ASK_FALLBACK)
+    expect(prompt).toContain("parley_ask when mounted, else the question tool this harness gives you, else " + ASK_FALLBACK)
     expect(state().phase).toBe("setup")
   })
 

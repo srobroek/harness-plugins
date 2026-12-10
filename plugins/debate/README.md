@@ -16,6 +16,13 @@ directory carries the license text and a NOTICE listing the changes.
 The skills ask their question rounds through your preferred question tool, or as a
 numbered markdown round in chat when no question tool is available.
 
+[parley](../parley/README.md) is one such tool for OpenCode: it shows the whole round in one
+TUI panel. Install it beside this plugin to get the panel:
+
+```sh
+opencode plugin add 'github:srobroek/harness-plugins::path:plugins/parley/opencode'
+```
+
 ## Install
 
 ```sh

@@ -34,7 +34,7 @@ you to.
    plugin starts the 4-minute tick itself; there is nothing to create.
 
 From here until the run stops, never ask the user anything. While the run is
-armed, the plugin blocks `question` and
+armed, the plugin blocks `question`, the `parley_*` tools and
 `ask_question` (or `mcp__<server>__ask_question`) for this session
 and for every subagent that loads the plugin.
 

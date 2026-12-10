@@ -1,6 +1,6 @@
 {
   "name": "autopilot",
-  "version": "2.1.10",
+  "version": "2.2.0",
   "description": "Unattended runs: /autopilot arms a no-questions session with a journal, a 4-minute tick and stop conditions.",
   "private": true,
   "type": "module",
@@ -23,6 +23,10 @@
         "package": "pi-subagents",
         "for": "the subagent tool that runs the run's write lanes and reviewers",
         "required": true
+      },
+      {
+        "package": "@srobroek/pi-parley-rounds",
+        "for": "parley_ask, which asks the setup round's questions in one panel"
       },
       {
         "package": "@srobroek/pi-beads-enforcer",

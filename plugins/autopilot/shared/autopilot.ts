@@ -95,7 +95,7 @@ export type HostStorage = {
  */
 export type HostProfile = {
   ticks: "automation" | "timer"
-  /** What the setup prompt says to use when the harness has no question tool. */
+  /** What the setup prompt says to use when neither `parley_ask` nor another question tool is mounted. */
   askFallback: string
 }
 
@@ -340,8 +340,8 @@ export function fixedSetupChanges(options: RunOptions, setup: NonNullable<Status
   return changed.filter(([, differs]) => differs).map(([field]) => field)
 }
 
-/** The question tool the setup and review rounds use. */
-export const ASK_ROUND = "the question tool this harness gives you"
+/** The question tools the setup and review rounds use, in order of preference. */
+export const ASK_ROUND = "parley_ask when mounted, else the question tool this harness gives you"
 
 /** The prompt `/autopilot` sends to start the setup round; `askFallback` names the host's way to ask without a question tool. */
 export function setupPrompt(runId: string, invocation: Extract<Invocation, { kind: "start" }>, askFallback: string): string {

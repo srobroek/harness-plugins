@@ -239,7 +239,7 @@ gives it, or in plain text if none.
 | Steps | 100 |
 | Edits | Any file. Its prompt keeps it to spec artifacts, and commits go through `speckit_commit`, which stages only `specs/` and `.specify/` |
 | Shell | `bd` (including the beads write-lock runner), `specify`, `.specify/` scripts, and `git` status, diff, log, show, branch, rev-parse, ls-files, merge-base, switch. Branch deletion, renames and forced moves, and discarding or forced switches are denied. |
-| Tools | read, grep, glob, LSP, `question`, `execute` (for `speckit_setup`, `speckit_start`), `speckit_*` (commits go through `speckit_commit`) |
+| Tools | read, grep, glob, LSP, `question`, `execute` (for `parley_ask`, `speckit_setup`, `speckit_start`), `speckit_*` (commits go through `speckit_commit`) |
 | Skills | `speckit-*` (this plugin's and spec-kit's), `quality-*` |
 | Subagents | `explore`, `researcher`, `architect`, `speckit-verify`, `speckit-sync` |
 

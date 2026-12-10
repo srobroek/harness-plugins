@@ -2,7 +2,7 @@
   "plugins": [
     {
       "name": "agent-coder",
-      "version": "0.20.1",
+      "version": "0.21.0",
       "description": "coder subagent for any code development task (implement, fix, debug, test, build, profile, upgrade deps) with only coding tools and skills.",
       "category": "development",
       "harnesses": {
@@ -69,7 +69,7 @@
     },
     {
       "name": "agent-efficiency",
-      "version": "1.0.2",
+      "version": "1.1.0",
       "description": "Cut agent tokens: run bash calls as the built-in shell tool, narrow explore to search and web tools, and trim read-only subagent prompts.",
       "category": "development",
       "harnesses": {
@@ -90,7 +90,7 @@
     },
     {
       "name": "agent-mechanic",
-      "version": "0.12.2",
+      "version": "0.13.0",
       "description": "mechanic subagent: cheap, exact mechanical edits (renames, bulk edits, formatting, moving code) that run the given check.",
       "category": "development",
       "harnesses": {
@@ -149,7 +149,7 @@
     },
     {
       "name": "agent-researcher",
-      "version": "0.16.2",
+      "version": "0.17.0",
       "description": "The researcher subagent: answers one scoped question from code, docs and the web with cited observations and inferences, and records it on a bead when given one.",
       "category": "development",
       "harnesses": {
@@ -218,7 +218,7 @@
     },
     {
       "name": "agent-reviewer",
-      "version": "0.21.3",
+      "version": "0.22.0",
       "description": "A security review skill: trace untrusted input to sinks, tag CWE ids and check cross-boundary dispatch.",
       "category": "development",
       "harnesses": {
@@ -357,7 +357,7 @@
     },
     {
       "name": "architecture",
-      "version": "0.15.3",
+      "version": "0.16.0",
       "description": "Architecture skills: capability-first top-level layout, ownership boundaries, and durable docs/ project knowledge.",
       "category": "development",
       "harnesses": {
@@ -539,7 +539,7 @@
     },
     {
       "name": "autopilot",
-      "version": "2.1.10",
+      "version": "2.2.0",
       "description": "Unattended runs: /autopilot arms a no-questions session with a journal, a 4-minute tick and stop conditions.",
       "category": "development",
       "harnesses": {
@@ -580,6 +580,11 @@
           "required": true
         },
         {
+          "package": "@srobroek/pi-parley-rounds",
+          "for": "parley_ask, which asks the setup round's questions in one panel",
+          "required": false
+        },
+        {
           "package": "@srobroek/pi-beads-enforcer",
           "for": "the bd gates and per-session actors the lanes' bead claims rely on",
           "required": false
@@ -588,7 +593,7 @@
     },
     {
       "name": "aws",
-      "version": "0.11.2",
+      "version": "0.12.0",
       "description": "AWS working guidance: route AWS tasks through the AWS MCP Server's guided skills, verify against AWS documentation, and price with the AWS Pricing MCP server.",
       "category": "development",
       "harnesses": {
@@ -729,7 +734,7 @@
     },
     {
       "name": "build",
-      "version": "0.13.7",
+      "version": "0.14.0",
       "description": "External-repository worker subagent: clone, follow the target's conventions, edit, verify, and publish only when delegated.",
       "category": "development",
       "harnesses": {
@@ -799,7 +804,7 @@
     },
     {
       "name": "business-rules",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Business rules for any project: where the logic lives, host-code guards and adapters, the CEL adoption standard, rule tests, the rules CI gate, and CEL authoring skills adapted from cel-expr/skills.",
       "category": "development",
       "harnesses": {
@@ -2165,6 +2170,41 @@
       ]
     },
     {
+      "name": "parley",
+      "version": "0.5.6",
+      "description": "Ask the user rounds of typed questions in a TUI panel, with recommended answers, notes and deferrals.",
+      "category": "development",
+      "harnesses": {
+        "opencode": {
+          "skills": [],
+          "agents": [],
+          "commands": [],
+          "rules": [],
+          "hooks": [],
+          "tools": [],
+          "extensions": [
+            "index",
+            "tui"
+          ],
+          "mcp": []
+        },
+        "pi": {
+          "skills": [],
+          "agents": [],
+          "commands": [],
+          "rules": [],
+          "hooks": [],
+          "tools": [],
+          "extensions": [
+            "parley"
+          ],
+          "mcp": []
+        }
+      },
+      "scope": "global",
+      "piName": "pi-parley-rounds"
+    },
+    {
       "name": "plugin-audit",
       "version": "0.2.2",
       "description": "Audit this repository's OpenCode plugins for stale versions, docs drift, convention breaks, pending bumps and inconsistency.",
@@ -2985,7 +3025,7 @@
     },
     {
       "name": "whats-new",
-      "version": "1.0.4",
+      "version": "1.1.0",
       "description": "Research breaking changes, deprecations and new features between two versions, report-only.",
       "category": "development",
       "harnesses": {
@@ -3009,7 +3049,9 @@
           "skills": [
             "whats-new"
           ],
-          "agents": [],
+          "agents": [
+            "whats-new"
+          ],
           "commands": [],
           "rules": [],
           "hooks": [],
@@ -3024,7 +3066,7 @@
       "companions": [
         {
           "package": "pi-web-access",
-          "for": "web search and fetch tools for the whats-new skill",
+          "for": "web search and fetch tools for the whats-new agent",
           "required": true
         }
       ]

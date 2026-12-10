@@ -1,3 +1,9 @@
+## architecture [0.16.0](https://github.com/srobroek/harness-plugins/compare/architecture--v0.15.3...architecture--v0.16.0) (2026-12-10)
+
+### Features
+
+* **parley:** restore the parley plugin and autopilot companion ([#476](https://github.com/srobroek/harness-plugins/issues/476)) ([4edec97](https://github.com/srobroek/harness-plugins/commit/4edec97c9d8260bf8c28cfa1a532b0a323b6136a))
+
 ## architecture [0.15.3](https://github.com/srobroek/harness-plugins/compare/architecture--v0.15.2...architecture--v0.15.3) (2026-12-07)
 
 ## architecture [0.15.2](https://github.com/srobroek/harness-plugins/compare/architecture--v0.15.1...architecture--v0.15.2) (2026-12-05)

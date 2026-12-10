@@ -1,3 +1,9 @@
+## whats-new [1.1.0](https://github.com/srobroek/harness-plugins/compare/whats-new--v1.0.4...whats-new--v1.1.0) (2026-12-10)
+
+### Features
+
+* **whats-new:** ship the pi and omp agent again ([05c7738](https://github.com/srobroek/harness-plugins/commit/05c7738f2024d5de701ee8a123bafa9ebb1e8a2a)), closes [#424](https://github.com/srobroek/harness-plugins/issues/424)
+
 ## whats-new [1.0.4](https://github.com/srobroek/harness-plugins/compare/whats-new--v1.0.3...whats-new--v1.0.4) (2026-12-09)
 
 ### Bug Fixes

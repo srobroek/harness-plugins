@@ -8,6 +8,11 @@
       "required": true
     },
     {
+      "package": "@srobroek/pi-parley-rounds",
+      "for": "parley_ask, which asks the setup round's questions in one panel",
+      "required": false
+    },
+    {
       "package": "@srobroek/pi-beads-enforcer",
       "for": "the bd gates and per-session actors the lanes' bead claims rely on",
       "required": false

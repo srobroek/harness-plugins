@@ -165,6 +165,9 @@ permissions:
   - action: execute
     resource: "*"
     effect: allow
+  - action: parley
+    resource: "*"
+    effect: allow
   - action: "wire-dsl_*"
     resource: "*"
     effect: allow
@@ -209,7 +212,7 @@ You may edit only those paths. Prototypes are disposable and never land in produ
 
 ## Talking to the user
 
-Each round ends with a `question`. Announce the current phase at the start of every round. Never infer approval.
+Each round ends with a `question`. With the parley plugin attached, use `tools.parley_ask` through `execute` for several related questions. Announce the current phase at the start of every round. Never infer approval.
 
 ## Phases
 
