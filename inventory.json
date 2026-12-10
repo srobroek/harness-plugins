@@ -2965,7 +2965,9 @@
           "skills": [
             "whats-new"
           ],
-          "agents": [],
+          "agents": [
+            "whats-new"
+          ],
           "commands": [],
           "rules": [],
           "hooks": [],
@@ -2980,7 +2982,7 @@
       "companions": [
         {
           "package": "pi-web-access",
-          "for": "web search and fetch tools for the whats-new skill",
+          "for": "web search and fetch tools for the whats-new agent",
           "required": true
         }
       ]

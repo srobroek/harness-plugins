@@ -6,7 +6,7 @@ Research breaking changes, deprecations and new features between two versions, r
 | Kind | opencode | pi |
 | --- | --- | --- |
 | skills | whats-new | whats-new |
-| agents | whats-new | - |
+| agents | whats-new | whats-new |
 | commands | - | - |
 | rules | - | - |
 | hooks | - | - |
