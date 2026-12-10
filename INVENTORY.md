@@ -31,7 +31,7 @@
 | herdr-core | 1.1.2 | development | global | pi |
 | journeys | 0.8.0 | development | project | opencode, claude, pi |
 | lang-go | 0.14.0 | development | global | opencode, claude, omp, pi |
-| lang-python | 0.13.0 | development | global | opencode, claude, omp, pi |
+| lang-python | 0.14.0 | development | global | opencode, claude, omp, pi |
 | lang-rust | 0.13.1 | development | global | opencode, claude, omp, pi |
 | lang-typescript | 0.14.0 | development | global | opencode, claude, omp, pi |
 | lsp | 1.0.1 | development | project | opencode |
