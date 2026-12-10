@@ -342,7 +342,7 @@
     },
     {
       "name": "architecture",
-      "version": "0.15.3",
+      "version": "0.16.0",
       "description": "Architecture skills: capability-first top-level layout, ownership boundaries, and durable docs/ project knowledge.",
       "category": "development",
       "harnesses": {
