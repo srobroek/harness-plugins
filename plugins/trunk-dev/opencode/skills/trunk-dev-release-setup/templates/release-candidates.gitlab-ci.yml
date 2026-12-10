@@ -5,7 +5,7 @@
 # promotion of main (vX.Y.Z). Protect both branches so the protected
 # GITLAB_TOKEN reaches the job.
 release:
-  image: node:22
+  image: node:26
   stage: release
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "stable"'
