@@ -4215,7 +4215,7 @@ function approveTool(deps = {}) {
 }
 
 // plugins/delivery/pi-src/delivery-land.ts
-var DESCRIPTION2 = landDescription("On pi a merge or setupAutoDelete asks the user first (unless the delivery setting confirm is false) and is refused in a session without a UI; proving an already MERGED request asks nothing. " + "No cleanup runs after the land: call delivery_cleanup once next lists it; a landing of another repository is cleaned up from a session in that clone.");
+var DESCRIPTION2 = landDescription("On pi a merge or setupAutoDelete asks the user first (unless the delivery setting confirm is false) and is refused in a session without a UI; proving an already MERGED request asks nothing. " + "No cleanup runs after the land: call delivery_cleanup once next lists it; for a landing of another repository pass the repo and repoPath it names, and cleanup runs in that clone.");
 
 class LandUnconfirmed extends Error {
   reason;

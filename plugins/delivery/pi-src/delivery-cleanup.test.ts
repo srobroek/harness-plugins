@@ -13,7 +13,7 @@ import { CLEANUP_INPUT, CLEANUP_OUTPUT } from "../opencode/src/cleanup-tool.ts"
 import { type CliResult, type CliRunner, runCli, SAFE_GIT_ARGS } from "../opencode/src/forge-adapter.ts"
 import { buildReceipt, type LandingReceipt, receiptDirectory, repoKey, repositoryContext, writeReceipt } from "../opencode/src/landing-receipt.ts"
 import pkg from "../package.json" with { type: "json" }
-import delivery, { type CleanupTool, cleanupTool, DESCRIPTION, type PiCleanupDeps } from "./delivery-cleanup.ts"
+import delivery, { type CleanupTool, cleanupTool, commonDriftReason, DESCRIPTION, type PiCleanupDeps, sessionCoordination } from "./delivery-cleanup.ts"
 import { deliverySettings } from "./host.ts"
 
 // Each test builds real Git repositories (a bare remote, a checkout, a linked worktree, a merge)
@@ -443,6 +443,38 @@ describe("another repository, named by repoPath or worktree", () => {
     const result = await call(cleanupTool(deps(f, { [a]: "session/repo" })), { repo: "else/repo", repoPath: f.main, pr: 17 }, context(a, false))
     expect(result.output.ok).toBe(false)
     expect(result.output.reason).toStartWith('repoPath: observed')
+    expect(existsSync(f.linked)).toBe(true)
+  })
+
+  test("a session directory inside B's landed worktree: refused before any removal, nothing changed", async () => {
+    const f = await landed("other-inside")
+    // Session repository A is a nested checkout inside the worktree the cleanup would remove.
+    const { main: nested } = checkout(f.linked, "nested")
+    const result = await call(cleanupTool(deps(f, { [nested]: "session/repo" })), { repo: "owner/repo", repoPath: f.main, pr: 17 }, context(nested, false))
+    expect(result.output.ok).toBe(false)
+    expect(result.output.reason).toStartWith(`worktree.invocationCwd: observed ${JSON.stringify(nested)}`)
+    expect(existsSync(f.linked)).toBe(true)
+    expect(branchExists(f)).toBe(true)
+    expect(existsSync(join(nested, "base.txt"))).toBe(true)
+  })
+
+  test("a coordination bound to a verified common directory fails closed when the clone now resolves to another one", async () => {
+    const f = await landed("other-drift")
+    const a = session(f)
+    const verified = join(f.root, "elsewhere.git")
+    const coordination = await sessionCoordination(a).coordinate({ common: verified, root: f.main })
+    if ("ok" in coordination) throw new Error(`expected hooks, got ${coordination.reason}`)
+    const observed = (await repositoryContext(f.main))?.commonDir as string
+    const reason = commonDriftReason(f.main, verified, observed)
+    let ran = 0
+    const proof = await coordination.proofSection?.(f.linked, async () => ++ran)
+    const removal = await coordination.removalSection?.(f.linked, async () => {
+      ran++
+      return { ok: false, reason: "must not run" }
+    })
+    expect(proof).toEqual({ ok: false, reason })
+    expect(removal).toEqual({ ok: false, reason })
+    expect(ran).toBe(0)
     expect(existsSync(f.linked)).toBe(true)
   })
 

@@ -41,6 +41,11 @@ import { callGitlabHosts, schema, toToolResult } from "./host.ts"
 /** The lease owner written into the lock record. Diagnostic only: the lock is the same one every remover takes. */
 const LOCK_OWNER = "delivery (pi)"
 
+/** Why a retargeted cleanup stops when the clone's git common directory is no longer the one verified. */
+export function commonDriftReason(root: string, verified: string, observed: string | null): string {
+  return `worktree.held: observed the git common directory of ${JSON.stringify(root)} as ${JSON.stringify(observed)}, expected ${JSON.stringify(verified)}, the one verified when the cleanup was retargeted there; nothing was removed`
+}
+
 export const UNRESOLVED_COMMON =
   "worktree.held: observed the git common directory could not be resolved, expected a coordination store; nothing was removed"
 
@@ -83,11 +88,20 @@ type SessionCoordination = Required<Pick<CleanupDeps, "proofSection" | "removalS
  * nobody: it defers a worktree a lane owns to that owner. Another repository's clone (`coordinate`)
  * gets the same coordination, bound to that clone's root.
  */
-export function sessionCoordination(cwd: string, deps: Pick<PiCleanupDeps, "lock" | "observe" | "now" | "cleanup"> = {}): SessionCoordination {
+export function sessionCoordination(
+  cwd: string,
+  deps: Pick<PiCleanupDeps, "lock" | "observe" | "now" | "cleanup"> = {},
+  verified?: string,
+): SessionCoordination {
   const now = deps.now ?? Date.now
   const lock: LockOptions = { sessionID: LOCK_OWNER, now, ...deps.lock }
   // Observed on every use, like the OpenCode plugin's: a checkout can move between calls.
-  const common = async (): Promise<string | null> => (await repositoryContext(cwd, deps.observe))?.commonDir ?? null
+  // A retargeted cleanup passes the common directory it verified; an observation that differs fails closed.
+  const common = async (): Promise<{ dir: string } | { reason: string }> => {
+    const observed = (await repositoryContext(cwd, deps.observe))?.commonDir ?? null
+    if (verified !== undefined && observed !== verified) return { reason: commonDriftReason(cwd, verified, observed) }
+    return observed === null ? { reason: UNRESOLVED_COMMON } : { dir: observed }
+  }
   // The other verified spellings of the worktree (the receipt's own), handed over by the final check.
   let spellings: readonly string[] = []
   const receiptsRoot = () => receiptDirectory(deps.cleanup?.env ?? process.env)
@@ -122,15 +136,17 @@ export function sessionCoordination(cwd: string, deps: Pick<PiCleanupDeps, "lock
       return blocked
     },
     proofSection: async (worktree, read) => {
-      const dir = await common()
-      if (dir === null) return { ok: false, reason: UNRESOLVED_COMMON }
+      const resolved = await common()
+      if ("reason" in resolved) return { ok: false, reason: resolved.reason }
+      const { dir } = resolved
       const outcome = await lockedWorktreeRead(dir, worktree, lock, read)
       if (outcome.locked) return outcome.value
       return { ok: false, reason: `worktree.held: observed ${outcome.reason}, expected no competing remover; nothing was removed` }
     },
     removalSection: async (worktree, run) => {
-      const dir = await common()
-      if (dir === null) return { ok: false, reason: UNRESOLVED_COMMON }
+      const resolved = await common()
+      if ("reason" in resolved) return { ok: false, reason: resolved.reason }
+      const { dir } = resolved
       const outcome = await lockedWorktreeRemoval(dir, worktree, lock, {
         recheck: async () => removalBlock(dir, worktree, now()),
         // The store's lease is taken by the final check, after the proofs, and let go here when the removal ends
@@ -149,13 +165,13 @@ export function sessionCoordination(cwd: string, deps: Pick<PiCleanupDeps, "lock
       return { ok: false, reason: `worktree.held: observed ${outcome.reason}, expected no owner, hold or competing remover; nothing was removed` }
     },
     authorize: async ({ worktree }) => {
-      // An unresolved common directory is refused by the removal section that follows.
-      const dir = await common()
-      const deferred = dir === null ? undefined : explicitDeferral(ownershipOf(readClaim(dir, worktree)))
+      // An unresolved or drifted common directory is refused by the removal section that follows.
+      const resolved = await common()
+      const deferred = "reason" in resolved ? undefined : explicitDeferral(ownershipOf(readClaim(resolved.dir, worktree)))
       if (deferred !== undefined) throw new CleanupDeferred(deferred)
     },
-    coordinate: async ({ root }) => {
-      const { coordinate: _nested, ...bound } = sessionCoordination(root, deps)
+    coordinate: async ({ common: verified, root }) => {
+      const { coordinate: _nested, ...bound } = sessionCoordination(root, deps, verified)
       return bound
     },
   }

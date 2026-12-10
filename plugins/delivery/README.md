@@ -477,10 +477,9 @@ The pi package (`@srobroek/pi-delivery`, `plugins/delivery/pi`) ships these part
   - The shepherd hands back the exact `delivery_land` inputs and the target clone,
     and the orchestrator passes them to the interactive session as a progress report.
   - The interactive lead then runs `delivery_land` itself and confirms the merge.
-  - Pi's `delivery_cleanup` refuses another repository from the current session.
-    So the lead then opens an interactive session rooted in the target clone and runs
-    the receipt's bead close-out there. After that it calls `delivery_cleanup` with
-    the exact receipt.
+  - The lead then runs the receipt's bead close-out in the target clone and calls
+    `delivery_cleanup` with the exact receipt plus `repo` and `repoPath` (the target
+    clone), as `next` lists them; the cleanup runs in that clone.
   - Both agents are told never to merge or clean up from the shell: no
     `gh pr merge`, `glab mr merge`, `git worktree remove` or branch deletion. This is
     a workflow guard, not a sandbox. Both agents keep `bash`, so nothing stops such a

@@ -4115,9 +4115,9 @@ function canonicalReceiptPath(raw, cwd, directory) {
   }
   return target;
 }
-var FOREIGN_HINT = "a worktree of a repository other than this session's is never read from here: run delivery_cleanup from a session in that repository";
+var FOREIGN_HINT = "a worktree of a repository other than this session's is never read from here: call delivery_cleanup repo=<owner>/<name> repoPath=<its clone> (or worktree=<its worktree>), or run delivery_cleanup from a session in that repository";
 function foreignRepository() {
-  return refuse2("worktree.owner", "a receipt or worktree of a repository other than this session's", "delivery_cleanup run from a session in that repository; a checkout of another repository is untrusted, so nothing was read or removed");
+  return refuse2("worktree.owner", "a receipt or worktree of a repository other than this session's", "delivery_cleanup repo=<owner>/<name> repoPath=<its clone> (or worktree=<its worktree>), or delivery_cleanup run from a session in that repository; a checkout of another repository is untrusted, so nothing was read or removed");
 }
 async function resolveReceipt(params, cwd, env, refReadMs, git, head) {
   const key = await repoKey(cwd, git, refReadMs);
@@ -4634,12 +4634,12 @@ async function cleanupDelivery(params, sessionCwd, deps = {}) {
     afterRemoval: coordination.afterRemoval,
     host: coordination.host,
     authorize: coordination.authorize ?? deps.authorize
-  });
+  }, sessionCwd);
 }
 function uncoordinatedReason(repo, root) {
   return `repo: observed ${JSON.stringify(repo.trim())}, a repository other than this session's, with no coordination given for its lane claims, holds and denials; run delivery_cleanup from a session in ${root}, or through the delivery tool, which coordinates there; nothing was removed`;
 }
-async function cleanupInRepository(params, cwd, deps) {
+async function cleanupInRepository(params, cwd, deps, invocationCwd = cwd) {
   const { signal } = deps;
   const bounds = { ...CLEANUP_BOUNDS, ...deps.bounds };
   const commit = deps.run ?? runCli;
@@ -4719,8 +4719,9 @@ async function cleanupInRepository(params, cwd, deps) {
   if (typeof receipt.pr.mergeCommitOid !== "string" || receipt.pr.mergeCommitOid.trim() === "") {
     return refuse2("pr.mergeCommitOid", receipt.pr.mergeCommitOid, "a non-empty merge commit oid before cleanup");
   }
-  if (invocationInsideTarget(cwd, receipt.worktree.path)) {
-    return refuse2("worktree.invocationCwd", cwd, `a directory outside the worktree this call would remove (${receipt.worktree.path}, resolved to ${physicalPath(receipt.worktree.path)})`);
+  const inside = [invocationCwd, cwd].find((dir) => invocationInsideTarget(dir, receipt.worktree.path));
+  if (inside !== undefined) {
+    return refuse2("worktree.invocationCwd", inside, `a directory outside the worktree this call would remove (${receipt.worktree.path}, resolved to ${physicalPath(receipt.worktree.path)})`);
   }
   const path = receipt.worktree.path;
   const settle = async (failure) => {
