@@ -48,7 +48,7 @@
 | secret-store | 2.0.4 | development | global | opencode, pi |
 | session | 1.0.4 | development | global | opencode |
 | shell-audit | 1.0.0 | development | global | pi |
-| speckit-beads | 3.3.3 | development | project | opencode, claude, pi |
+| speckit-beads | 3.4.0 | development | project | opencode, claude, pi |
 | statusline | 0.4.1 | development | global | opencode |
 | subagent-worktree | 0.9.14 | development | global | opencode |
 | toolchain | 0.14.0 | development | global | opencode, claude, omp, pi |
