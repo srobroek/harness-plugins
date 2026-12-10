@@ -243,10 +243,10 @@ describe("/autopilot", () => {
 
   test("the setup round may ask; an armed run may not, in the lead or any descendant", async () => {
     await command("")
-    expect(await denied("ask_question", "ses_lead")).toBeUndefined()
+    expect(await denied("parley_ask", "ses_lead")).toBeUndefined()
     await status({ action: "arm", setup: { scope: "p-1", lanes: 3 } })
     expect(await denied("question", "ses_lead")).toBe(DENY_QUESTION)
-    expect(await denied("ask_question", "ses_grand")).toBe(DENY_QUESTION)
+    expect(await denied("parley_wait", "ses_grand")).toBe(DENY_QUESTION)
     expect(await denied("question", "ses_other")).toBeUndefined()
     expect(await denied("read", "ses_lead")).toBeUndefined()
   })
@@ -956,6 +956,7 @@ describe("stop", () => {
     await status({ action: "stop", reason: "done" })
     const prompt = await command("review", "ses_other")
     expect(prompt).toContain("# Autopilot run")
+    expect(prompt).toContain("parley_ask")
     expect(prompt).toContain("Kiro Crew's ask_question")
   })
 })

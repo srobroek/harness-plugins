@@ -24,10 +24,14 @@
     "provenance": true
   },
   "peerDependencies": {
-    "@srobroek/pi-beads-enforcer": "*"
+    "@srobroek/pi-beads-enforcer": "*",
+    "@srobroek/pi-parley-rounds": "*"
   },
   "peerDependenciesMeta": {
     "@srobroek/pi-beads-enforcer": {
+      "optional": true
+    },
+    "@srobroek/pi-parley-rounds": {
       "optional": true
     }
   },

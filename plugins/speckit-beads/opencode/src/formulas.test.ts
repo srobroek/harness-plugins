@@ -105,7 +105,7 @@ test("the spec agent may edit any file and runs only the SpecKit commands", () =
   // Destructive and product-build commands stay denied; edits go through the edit tool.
   for (const command of ["git push", "git reset --hard", "git add src", "rm -rf specs", "bun test", "npm install", "mkdir -p specs/001-a"])
     expect({ command, effect: permissionEffect(rules, "shell", command) }).toEqual({ command, effect: "deny" })
-  for (const action of ["speckit_setup", "speckit_start", "speckit_commit", "question", "execute"])
+  for (const action of ["speckit_setup", "speckit_start", "speckit_commit", "parley", "question", "execute"])
     expect({ action, effect: permissionEffect(rules, action) }).toEqual({ action, effect: "allow" })
   for (const skill of ["speckit-specify", "speckit-critique-run", "quality-code-design", "speckit-ledger"])
     expect({ skill, effect: permissionEffect(rules, "skill", skill) }).toEqual({ skill, effect: "allow" })
