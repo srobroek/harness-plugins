@@ -27,6 +27,7 @@
     "@srobroek/pi-dep-update": "*",
     "@srobroek/pi-whats-new": "*",
     "pi-lens": "*",
+    "pi-subagents": "*",
     "pi-web-access": "*"
   },
   "peerDependenciesMeta": {
@@ -40,6 +41,9 @@
       "optional": true
     },
     "pi-lens": {
+      "optional": true
+    },
+    "pi-subagents": {
       "optional": true
     },
     "pi-web-access": {

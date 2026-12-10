@@ -1,0 +1,11 @@
+{
+  "plugin": "debate",
+  "prerequisites": [],
+  "companions": [
+    {
+      "package": "pi-subagents",
+      "for": "council advisors and the council protocol",
+      "required": true
+    }
+  ]
+}

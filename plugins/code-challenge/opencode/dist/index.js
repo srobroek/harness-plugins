@@ -4519,19 +4519,6 @@ var KEYWORDS = new Set([
   "pattern",
   "$ref"
 ]);
-function bundle(schema, load) {
-  const walk = (node) => {
-    if (Array.isArray(node))
-      return node.map(walk);
-    if (node === null || typeof node !== "object")
-      return node;
-    const record = node;
-    if (typeof record.$ref === "string" && !record.$ref.includes("#"))
-      return walk(load(record.$ref));
-    return Object.fromEntries(Object.entries(record).map(([key, value]) => [key, walk(value)]));
-  };
-  return walk(schema);
-}
 function validate(schema, value, root = schema, at = "$") {
   for (const key of Object.keys(schema))
     if (!KEYWORDS.has(key) && !ANNOTATIONS.has(key))
@@ -4595,7 +4582,7 @@ var VALIDATE_INPUT = {
   additionalProperties: false
 };
 var SCHEMAS = join13(dirname3(fileURLToPath4(import.meta.url)), "..", "skills", "code-challenge", "references");
-var load = (name) => bundle(JSON.parse(readBoundedText(join13(SCHEMAS, name))), load);
+var load = (name) => JSON.parse(readBoundedText(join13(SCHEMAS, name)));
 function failure(read) {
   if (read.kind === "absent")
     return "ENOENT: no such file or directory";

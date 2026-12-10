@@ -34,7 +34,7 @@ import { fileStorage, storageDir } from "./storage.ts"
 /** The custom message type of the plugin's notices (re-prompt, compaction). */
 export const MESSAGE_TYPE = "autopilot"
 
-/** What the setup prompt says to do without parley or Kiro Crew's `ask_question`: pi has no question tool of its own. */
+/** What the setup prompt says to do without parley or another question tool: pi has none of its own. */
 export const ASK_FALLBACK = "ask them all in one message and end the turn until the user answers"
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))

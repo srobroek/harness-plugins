@@ -25,7 +25,13 @@
     "provenance": true
   },
   "peerDependencies": {
+    "pi-subagents": "*",
     "typebox": "*"
+  },
+  "peerDependenciesMeta": {
+    "pi-subagents": {
+      "optional": true
+    }
   },
   "pi": {
     "extensions": [

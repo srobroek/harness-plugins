@@ -1,8 +1,0 @@
-{
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/srobroek/harness-plugins/plugins/code-challenge/finding-id.schema.json",
-  "title": "code-challenge finding id",
-  "description": "The one grammar for a finding id, for every id the run's findings table can hold: a root F<n> from MERGE, or a split part F<n>.<k> (k from 1, one level deep) from REFUTE. report.schema.json and decisions.schema.json reference it, and the workflow's is_table_id is tested against it.",
-  "type": "string",
-  "pattern": "^F[0-9]+(\\.[1-9][0-9]*)?$"
-}

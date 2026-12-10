@@ -457,27 +457,12 @@ The pi package (`@srobroek/pi-delivery`, `plugins/delivery/pi`) ships these part
 - The `delivery-git-workflow` skill.
 - The `orchestrator` and `shepherd` agents for pi-subagents, in `agents/`. Their
   source is the hand-written `common/agents/<id>.pi.md`, not a translation of the
-  OpenCode form. Both need `pi-subagents` to launch on standalone pi, and the
-  orchestrator's web tools need `pi-web-access`. Under Kiro Crew, where
-  pi-subagents' `subagent` tool is blocked, their prompts name Kiro Crew's tools
-  instead: `spawn_run` for one child or several independent ones (a `model` per
-  task), `workflow_run` for multi-phase work that reruns failed steps,
-  `spawn_steer`, `spawn_continue` and `spawn_list` to steer, resume and list runs.
-  They call `work_brief` first: a worker bound to a work item asks and updates
-  the lead with `work_report`, and a `spawn_run` child returns numbered questions
-  in its result and is resumed with `spawn_continue`. A bound worker hands a
-  result the lead must act on with `done`, `question` or `blocked`: `progress`
-  wakes no lead. A remote host is
-  reached over ssh, only for arch-specific commands.
-  - The orchestrator asks the lead for decisions through `contact_supervisor` on
-    pi. Under Kiro Crew it uses `work_report` status `question` when bound to a
-    work item, and otherwise numbered questions in its result.
-  - Every change the orchestrator directs, a narrow delta included, needs the
-    different-family reviewer's approval of the new head before `READY`.
+  OpenCode form. Both need `pi-subagents`, and the orchestrator's web tools need
+  `pi-web-access`.
+  - The orchestrator asks the lead for decisions through `contact_supervisor`.
   - The orchestrator may launch these agents: `coder`, `mechanic`, `researcher`,
     `scout`, `debug`, `code-reviewer`, `pr-reviewer` and `shepherd`.
-  - The shepherd launches no children: it has no `subagent` tool on pi and calls
-    no spawn tool under Kiro Crew.
+  - The shepherd has no `subagent` tool.
   - Neither agent has `delivery_land` or `delivery_cleanup`. A subagent has no UI,
     and with `"delivery": {"confirm": false}` `delivery_land` would merge there
     unasked.
@@ -489,10 +474,7 @@ The pi package (`@srobroek/pi-delivery`, `plugins/delivery/pi`) ships these part
     - a mergeable state
     - a merge method the repository allows
   - The shepherd hands back the exact `delivery_land` inputs and the target clone,
-    and the orchestrator passes them to the interactive session on a channel
-    that wakes it: on pi a `contact_supervisor` progress report; under Kiro Crew,
-    when bound to a work item, `work_report` status `done` (or `question` while
-    other tasks remain), never `progress`, and otherwise its result.
+    and the orchestrator passes them to the interactive session as a progress report.
   - The interactive lead then runs `delivery_land` itself and confirms the merge.
   - Pi's `delivery_cleanup` refuses another repository from the current session.
     So the lead then opens an interactive session rooted in the target clone and runs
@@ -514,7 +496,7 @@ The pi tools differ from the OpenCode tools in these ways:
 - Before `delivery_land` writes to the forge, it asks the user to confirm. A write is
   a merge or `setupAutoDelete`. The dialog names the request, the head and the method.
   Only pi's terminal UI can answer it. In a session without a UI (`pi -p`), the call is
-  refused and nothing is written. An RPC session, which is how pi runs a
+  refused and nothing is written. An RPC session, which is how pi-subagents runs a
   subagent, is refused too, because a program may answer an RPC dialog. Proof of an
   already MERGED request writes only the local receipt and asks nothing.
 - `delivery_approve` approves one later merge ahead of time, for a run with no person

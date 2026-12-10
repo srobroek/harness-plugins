@@ -1,15 +1,9 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import agentReviewer from "./index.ts"
-import {
-  COMMAND_REASON,
-  prReviewerBlockReason,
-  READ_REASON,
-  skillDirectories,
-  TOOL_REASON,
-} from "./pr-reviewer-gate.ts"
+import { COMMAND_REASON, prReviewerBlockReason, READ_REASON, skillDirectories, TOOL_REASON } from "./pr-reviewer-gate.ts"
 
 const SKILLS = "/pkgs/quality/skills"
 const prompt = [
@@ -163,57 +157,5 @@ describe("agent-reviewer pi extension", () => {
     expect(register("code-reviewer")(call, ctx('<active_agent name="code-reviewer"/>', "/p.jsonl"))).toBeUndefined()
     // OMP may name a child session after its agent; only the pi-subagents tag engages the gate.
     expect(register("pr-reviewer")(call, ctx("plain prompt", "/p.jsonl"))).toBeUndefined()
-  })
-
-  describe("a Kiro Crew session", () => {
-    // Kiro Crew 0.14.2.6 gives a pi `spawn_run` child no agent identity: no agent env var, a random
-    // `subagent:<id>` key, and a task that can quote any brief. So the gate cannot tell the
-    // pr-reviewer child from an orchestrator forwarding its brief, and leaves every Crew session
-    // alone (README: known gap). Only a pi-subagents child, named by its system prompt, is gated.
-    const BRIEF = '<active_agent name="pr-reviewer"/>\nReview PR 7 in o/r.'
-    const crewCtx = (systemPrompt: string, firstMessage: string) => ({
-      cwd: "/repo",
-      getSystemPrompt: () => systemPrompt,
-      sessionManager: {
-        getHeader: () => ({ type: "session", id: "c" }),
-        getEntries: () => [{ type: "message", id: "m0", message: { role: "user", content: firstMessage } }],
-      },
-    })
-    const CREW_PROMPT = "[AGENT SYSTEM PROMPT]\n# Kiro Crew Worker"
-    const ENV = ["KIROCREW_PI_GATE_SESSION", "KIROCREW_SESSION_KEY"] as const
-    const saved = ENV.map((key) => process.env[key])
-    afterEach(() => {
-      ENV.forEach((key, i) => {
-        if (saved[i] === undefined) delete process.env[key]
-        else process.env[key] = saved[i]
-      })
-    })
-
-    const rows: [string, { key?: string; prompt: string; message: string; gated: boolean }][] = [
-      ["a dashboard parent forwarding the tagged brief", { key: "dashboard:chat-1", prompt: CREW_PROMPT, message: `Launch this:\n${BRIEF}`, gated: false }],
-      ["a spawned orchestrator forwarding the tagged brief", { key: "subagent:orch", prompt: CREW_PROMPT, message: `Deliver PR 7. Brief:\n${BRIEF}`, gated: false }],
-      ["the real pr-reviewer Crew child (known gap: ungated)", { key: "subagent:rev", prompt: CREW_PROMPT, message: BRIEF, gated: false }],
-      ["a normal Crew session", { key: "dashboard:chat-2", prompt: CREW_PROMPT, message: "Fix the build.", gated: false }],
-      ["a standalone pi pi-subagents pr-reviewer child", { prompt, message: "Review PR 7 in o/r.", gated: true }],
-    ]
-    test.each(rows)("%s", (_name, row) => {
-      if (row.key === undefined) for (const key of ENV) delete process.env[key]
-      else {
-        process.env.KIROCREW_PI_GATE_SESSION = "nonce"
-        process.env.KIROCREW_SESSION_KEY = row.key
-      }
-      const hook = register(undefined)
-      const context = crewCtx(row.prompt, row.message)
-      const command = hook({ toolName: "bash", input: { command: "cat .env" } }, context)
-      const spawn = hook({ toolName: "mcp__kirocrew_core__spawn_run", input: {} }, context)
-      if (row.gated) {
-        expect(command).toEqual({ block: true, reason: COMMAND_REASON })
-        expect(spawn).toEqual({ block: true, reason: TOOL_REASON })
-        expect(hook({ toolName: "bash", input: { command: "gh pr diff 7 --repo o/r" } }, context)).toBeUndefined()
-      } else {
-        expect(command).toBeUndefined()
-        expect(spawn).toBeUndefined()
-      }
-    })
   })
 })

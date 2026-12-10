@@ -211,7 +211,7 @@ describe("setup and ticks", () => {
     const prompt = await command(setup, "--for 2h")
     expect(prompt).toContain("is in setup")
     expect(prompt).toContain(ASK_FALLBACK)
-    expect(prompt).toContain("parley_ask when mounted, else Kiro Crew's ask_question card, else " + ASK_FALLBACK)
+    expect(prompt).toContain("parley_ask when mounted, else the question tool this harness gives you, else " + ASK_FALLBACK)
     expect(state().phase).toBe("setup")
   })
 

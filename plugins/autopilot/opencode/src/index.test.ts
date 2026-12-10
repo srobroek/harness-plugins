@@ -956,8 +956,7 @@ describe("stop", () => {
     await status({ action: "stop", reason: "done" })
     const prompt = await command("review", "ses_other")
     expect(prompt).toContain("# Autopilot run")
-    expect(prompt).toContain("parley_ask")
-    expect(prompt).toContain("Kiro Crew's ask_question")
+    expect(prompt).toContain("parley_ask when mounted, else the question tool this harness gives you")
   })
 })
 

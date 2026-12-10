@@ -145,16 +145,9 @@ COMMAND ROUTING (lifecycle commands)
 - taskstoissues / github.taskstoissues: blocked; task state already lives in beads.
   Link an existing GitHub issue with `bd update <id> --external-ref gh-<number>`.
 - a step with `execution_agent_type` metadata: spawn that agent (`speckit-verify`,
-  `speckit-sync`) as a subagent, name the step's bead id in the prompt, and
+  `speckit-sync`) with the subagent tool, name the step's bead id in the prompt, and
   pass `execution_agent_mode` as `mode: <value>` or `execution_agent_scope` as
-  `scope: <value>`. Never route such a step to any other agent. Set the model on
-  each launch; a `mode: review` verify runs on a model family other than the
-  implementer's. Under Kiro Crew use `spawn_run` (independent steps as one
-  `tasks[]` wave, each entry with its own `model`); Crew loads no agent file, so
-  each task starts with the body of the agent's `agents/<id>.md` below its
-  frontmatter. Wait for the completion event, then save the reply as `<id>.md`
-  yourself. On OpenCode the task tool;
-  on standalone pi the `subagent` tool.
+  `scope: <value>`. Never route such a step to any other agent.
 - review steps (speckit-verify `mode: review`) / qa.run: bond `mol-speckit-fix-findings` for code defects; converge
   for NEVER-built requirements.
 - retro.run: read beads (`bd list --spec --status all --json`), close reasons,

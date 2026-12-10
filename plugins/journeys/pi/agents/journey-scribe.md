@@ -1,6 +1,7 @@
 ---
 name: journey-scribe
 description: "Authors and amends user journeys with evidence-gated changes and stable IDs. Never drives the product or edits product code."
+subagentOnlyExtensions: ../extensions/journeys.js
 skills: journey-init, journey-write, journey-verify, journey-consolidate, journeys-guide
 inheritProjectContext: true
 inheritSkills: true

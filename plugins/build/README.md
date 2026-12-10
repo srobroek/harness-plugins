@@ -28,19 +28,9 @@ agent pins no model. It declares the `standard` model tier through the
 tier picks its model. Without it the agent inherits the caller's model; set
 `agent.external-repo-worker.model` to pin one.
 
-## Kiro Crew
-
-Kiro Crew does not run this agent file, and it blocks pi's `subagent` tool. For the same job
-there, start one `spawn_run` child with an explicit `model` and put the agent's rules in the
-task: the repo URL or path, a fresh `mktemp -d` checkout outside the caller's tree, the target's
-own conventions and checks, and whether it may commit, push or open a PR. The agent's
-frontmatter (`subagentOnlyExtensions`, `skills`, `inheritProjectContext`, `inheritSkills`)
-applies only to standalone pi with pi-subagents. A `spawn_run` child is a normal pi session
-with the session's own extensions, skills and MCP servers.
-
 ## Pi tools
 
-Pi `external-repo-worker` carries no `tools` list, so its tool selection is unset: the child gets Pi's configured defaults plus the extensions it loads explicitly. Tools only an ambient parent extension provides are absent in a foreground child. Verified 2026-12 (pi-subagents 0.90.0, harness-plugins-pous.6): a foreground local child with omitted `tools` gets the `mcp__context7__*` tools from `~/.pi/agent/mcp.json`. Only servers registered by an ambient parent extension (`pi.registerMcpServer()`) are absent in a foreground child. An explicit `tools` list must name `mcp:context7` for the whole server, or `mcp:context7/<tool>` for one tool. It expects `symbol_search`, `module_report`, `project_report`, `read_symbol`, `read_enclosing`, `ast_grep_search`, `ast_grep_outline`, `lens_diagnostics`, and `pi_lens_activate_tools` from required companion `pi-lens`, `web_search`, `fetch_content`, `get_search_content`, and `source_check` from required companion `pi-web-access`, and `repomix_pack` from required companion `@srobroek/pi-repomix`. On standalone pi, `pi-subagents` is required for the subagent runtime; Kiro Crew uses `spawn_run` instead. The agent no longer selects `mcp:context7`; with `tools` omitted the child still gets it from `mcp.json` (harness-plugins-pous.6). Under Kiro Crew, `~/.pi/agent/mcp.json` is empty on work hosts: Crew passes its `context7` server to the pi session instead, under the same `mcp__context7__*` names, so use those tools if connected and do not assume a pi-subagents child gets them.
+Pi `external-repo-worker` carries no `tools` list, so its tool selection is unset: the child gets Pi's configured defaults plus the extensions it loads explicitly. Tools only an ambient parent extension provides are absent in a foreground child. Verified 2026-12 (pi-subagents 0.90.0, harness-plugins-pous.6): a foreground local child with omitted `tools` gets the `mcp__context7__*` tools from `~/.pi/agent/mcp.json`. Only servers registered by an ambient parent extension (`pi.registerMcpServer()`) are absent in a foreground child. An explicit `tools` list must name `mcp:context7` for the whole server, or `mcp:context7/<tool>` for one tool. It expects `symbol_search`, `module_report`, `project_report`, `read_symbol`, `read_enclosing`, `ast_grep_search`, `ast_grep_outline`, `lens_diagnostics`, and `pi_lens_activate_tools` from required companion `pi-lens`, `web_search`, `fetch_content`, `get_search_content`, and `source_check` from required companion `pi-web-access`, and `repomix_pack` from required companion `@srobroek/pi-repomix`. `pi-subagents` is required for the subagent runtime. The agent no longer selects `mcp:context7`; with `tools` omitted the child still gets it from `mcp.json` (harness-plugins-pous.6).
 
 pi-lens keeps `ast_grep_*` tools inactive until `pi_lens_activate_tools` runs; they are available starting the next turn. This agent's prompt does not use `lsp_navigation` or `ast_grep_replace`.
 

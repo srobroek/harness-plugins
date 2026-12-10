@@ -32,7 +32,7 @@ Load `plugins/dep-update/pi/extensions/index.js` as a pi extension. It registers
 
 `dep_apply` applies the exact bump without asking, as on OpenCode. Set `"dep-update": {"confirm": true}` in `~/.pi/agent/settings.json` to approve each bump with `ctx.ui.confirm`; in print or JSON mode, where no UI is available, it then refuses without changing files.
 
-On standalone pi, to load this extension in foreground pi-subagents children, add its path to `subagents.defaultSubagentOnlyExtensions` or an agent's `subagentOnlyExtensions` setting. Under Kiro Crew, Pi's `subagent` tool is blocked and a `spawn_run` child is a normal pi session that loads the installed extensions, so it needs no setting.
+To load this extension in foreground pi-subagents, add its path to `subagents.defaultSubagentOnlyExtensions` or an agent's `subagentOnlyExtensions` setting.
 
 
 ## Permissions for a bump

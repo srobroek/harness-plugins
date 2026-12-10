@@ -1,76 +1,13 @@
 ---
 name: autopilot
-description: Unattended-run rules for /autopilot, or for an autopilot run the user asks for in a Kiro Crew chat; otherwise never load it yourself.
+description: User-only unattended-run rules for /autopilot; never load it yourself, the /autopilot command loads it.
 ---
 
 # Autopilot
 
 The user started `/autopilot` and left. This skill holds the rules for the run.
 Load it only when an `/autopilot` command, a tick or the compaction notice tells
-you to, or when the user asks for an autopilot run in a Kiro Crew chat.
-
-## Under Kiro Crew
-
-Kiro Crew opens every turn itself, so the plugin's in-process tick cannot run
-there, and its `subagent` tool is blocked (#412). When `spawn_run` is in your
-tool list you run under Kiro Crew:
-run the autopilot as a goal-conductor run instead, and never arm the plugin.
-Do not use these pi-only tools under Crew: `autopilot_status`, `autopilot_log`,
-`autopilot_export_review` (its manifest hash exists only in an armed run) and
-`autopilot_merge`. Load the `goal-conductor` skill, then:
-
-1. Setup: ask the setup values below in ONE `ask_question` card (up to four
-   questions; put two values in one question where needed), with your
-   recommendation as the first option. After that card, ask nothing else.
-2. Goal: `work_ledger_record` with `action: "goal"`, naming the scope, the
-   budget, the stop condition and the grants. One item per bead or lane
-   (`action: "create"`), created before its lane starts, because step 3
-   binds the lane to its item before seeding it. For a lane that will open a
-   new PR, create the item with a `human_approval` bar; once the lane reports
-   its PR, check that PR and set the `pr_checks` or `pr_merged` bar with
-   `action: "accept"`. Use a PR bar at create time only for a PR that already
-   exists.
-3. Lanes: bind each item to a worker session before you seed it
-   (`session_create`, then `action: "bind"`). Only a bound worker can report
-   `done` on its item, and ledger `accept_eval` judges only items reported
-   `done`, so a write lane needs a bound session. Never create a work-ledger
-   lane for a `spawn_run` child: it has no binding, its item can never be
-   reported `done`, and the patrol would wait on it until the run stops.
-   Without `session_create`, do not start the run: say that the Crew autopilot
-   needs `session_create` to bind its lanes, and offer to run the beads one at a
-   time in this chat instead. Set `model` on every launch.
-   Write lanes are capped at the lane count from setup.
-4. Patrol: the patrol on the work ledger replaces the tick. Read the
-   `patrol=` value in every `session_create` and `bind` reply. `armed` or
-   `existing`: a patrol runs; keep it, and change it only with
-   `monitor_update` (add `watch: "work-ledger"` first when it lacks it).
-   `refused` or `unsupported`: start one with `monitor_start` and
-   `watch: "work-ledger"`, unless a person stopped this chat's patrol; then
-   stop the run and say so. `monitor_start` is create-only, so never call it
-   while a patrol runs.
-   Each patrol turn applies the decision policy, the permissions and the stop
-   rules below. Six patrol turns without progress stop the run.
-5. Journal: log each decision, blocker and progress unit with
-   `session_ledger_record` (`event`, `event_kind`). Park an item by closing it
-   `abandoned` with the reason in `decision`.
-6. Review: read the PR head with `gh pr view <pr> --json headRefOid` and run
-   the reviewer with `spawn_run` on a model of another family. Give it the PR
-   number and that full 40-character head SHA, and have it post
-   `VERDICT: APPROVE <sha>` or `VERDICT: REQUEST_CHANGES <sha>` as the first
-   line of a PR comment. A verdict counts only for the head SHA it names; after
-   a new push, read the head again and re-run the review.
-7. Merge: only with the `merge` grant from setup, through `delivery_land` with
-   `expectHeadSha` set to the approved head, `requireApproval` and
-   `requireGreenChecks`. When it asks for a confirmation nobody can give, or
-   refuses, park the item.
-8. Stop: post one final report (what landed, what is parked, links), close
-   the open items, then call `monitor_stop` in a later step.
-
-A tool approval that waits in the dashboard is a blocker: nobody is there to
-press it. Park the item and move on. The rest of this skill applies as written,
-except the parts about arming, the tick, the plugin's
-journal, the review export and the plugin's merge and stop calls: steps 1 to 8
-above replace them.
+you to.
 
 ## Setup (the only time you ask)
 
@@ -97,8 +34,8 @@ above replace them.
    plugin starts the 4-minute tick itself; there is nothing to create.
 
 From here until the run stops, never ask the user anything. While the run is
-armed, the plugin blocks `question`, the `parley_*` tools and Kiro Crew's
-`ask_question` (`mcp__kirocrew_core__ask_question` on pi) for this session
+armed, the plugin blocks `question`, the `parley_*` tools and
+`ask_question` (or `mcp__<server>__ask_question`) for this session
 and for every subagent that loads the plugin.
 
 ## Decision policy
@@ -138,7 +75,7 @@ refuses the call. The plugin logs each dialog that opens as a blocker. Before a
 call that you expect to need an approval, log a blocker, park the item and move
 on. Do not retry a refused call in another form to get around the check.
 
-In an armed pi run, before you spawn a reviewer for a round, call
+Before you spawn a reviewer for a round, call
 `autopilot_export_review({ pr, base, head })` with the PR number and the
 revisions under review, and call it again after each new head. The tool runs
 git itself and writes, under the run's `review/<head>/<manifestHash>/`:
@@ -182,14 +119,13 @@ SHA. The approval is one of these:
 
 When the PR author's account is the only account, do these steps:
 
-1. Review the head with a code reviewer on another model family through
-   `spawn_run`.
+1. Review the head with a `code-reviewer` subagent.
 2. Fix what it finds.
 3. Review the new head again.
 4. Post the verdict for the head that it approved:
    `gh pr comment <pr> --body "VERDICT: APPROVE <sha>"`.
 
-In an armed pi run, merge only through `autopilot_merge({ pr, sha, method })` with the SHA the
+Merge only through `autopilot_merge({ pr, sha, method })` with the SHA the
 reviewer approved. Never run `gh pr merge` in a shell. Without `--allow merge`
 the plugin refuses the merge and logs a blocker.
 
@@ -218,7 +154,7 @@ tool re-reads the PR to confirm the merge. A deployment (stack create, update or
 
 ## Lanes
 
-- Lanes are work-ledger items bound to worker sessions (see "Under Kiro Crew"). The
+- Lanes are pi-subagents children: start each with the `subagent` tool. The
   number of write lanes is the count chosen at setup, with no upper limit.
   Read-only agents take no lane. These agents are read-only:
   - `explore` and `researcher`

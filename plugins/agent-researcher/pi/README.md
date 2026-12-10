@@ -69,29 +69,6 @@ pi-lens keeps `ast_grep_*` tools inactive until `pi_lens_activate_tools` runs; t
 
 Pi `researcher` has no `write` or `edit`. Its definition sets `output: research.md`, so pi-subagents saves its final reply as `research.md` under the run's artifact directory. To save the report in the project, pass an absolute path as the `output` option of the `subagent` call.
 
-## Kiro Crew
-
-Under Kiro Crew, pi's `subagent` tool is blocked, so these pi launches do not apply.
-Crew does not load a pi agent file: a launch that names only the question runs a plain
-child, without the researcher's role or its `DELEGATE` rule. The caller runs these steps:
-
-1. Launch: `spawn_run` with `model` set and a self-contained `task`: the body of this
-   package's `agents/researcher.md` (everything below its frontmatter), then the question.
-   Several independent questions: one `tasks[]` wave, each entry built the same way with
-   its own `model`.
-2. Wait for the run's completion event. A result with `DELEGATE <agent>: <task>` lines is
-   interim, not the report: keep that run's id.
-3. Run each helper with `spawn_run` the same way: the helper agent's body, then its task.
-   Wait for each helper's completion event.
-4. Resume: `spawn_continue` on the original researcher's run id, with the helpers'
-   findings. Repeat from step 2 until a result carries no `DELEGATE` line.
-5. Save: there is no `output` option, so the caller writes only that finished report to
-   the output path.
-
-Research in phases that may rerun uses `workflow_run`; each step's prompt starts with the
-same researcher body. Research on a remote host uses `session_create` with `crew` and
-`work_item`, from the owner's conductor only, with the same self-contained brief.
-
 ## Install
 Install the Pi package from npm:
 
@@ -110,7 +87,7 @@ omp plugin install /path/to/harness-plugins/plugins/agent-researcher/omp
 
 This plugin ships no skills, so it is not in the Claude Code marketplace.
 
-This package ships no `*-remote` agent twin: work on a remote host goes through `session_create` with `crew` and `work_item`.
+This package ships no `*-remote` agent twin.
 
 ## Works with
 
@@ -118,6 +95,7 @@ This package works with these pi packages. Install them next to it.
 
 | Package | Required | For | Install |
 | --- | --- | --- | --- |
+| `pi-subagents` | yes | the subagent tool | `pi install npm:pi-subagents` |
 | `pi-lens` | yes | code-intelligence tools for the subagent | `pi install npm:pi-lens` |
 | `@srobroek/pi-repomix` | yes | the repomix_pack tool | `pi install npm:@srobroek/pi-repomix` |
 | `pi-web-access` | yes | web research tools | `pi install npm:pi-web-access` |

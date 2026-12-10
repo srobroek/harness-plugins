@@ -37,59 +37,25 @@ function installBackgroundCheck(input: Record<string, unknown>, a: Assignment, s
 }
 
 export function bindHandoff(input: Record<string, unknown>, context: () => { cwd: string; store?: string; parent?: string; actor: string; now: number }, script: string): Assignment | string | undefined {
-  const bead = assignedBead(input)
-  if (bead === undefined || bead.startsWith("Use ")) return bead
+  if (typeof input.task !== "string") return undefined
+  const first = input.task.split("\n", 1)[0]?.trim() ?? ""
+  if (!first.startsWith("Bead:")) return undefined
+  const bead = /^Bead: ([a-zA-Z0-9][\w.-]{0,199})$/.exec(first)?.[1]
+  if (!bead) return "Use Bead: FULL_ID on the first line of the worker task."
   if (typeof input.async !== "boolean" || typeof input.agent !== "string" || input.workflow !== undefined || input.action !== undefined) {
     return "A Bead: assignment requires one subagent and an explicit async setting."
   }
-  const assignment = newAssignment(bead, context)
-  if (typeof assignment === "string") return assignment
+  const { cwd, store, parent, actor, now } = context()
+  if (!store || !parent) return "A tracked handoff needs an active coordinator ledger and a persisted parent session."
+  const event = randomUUID()
+  const assignment: Assignment = { bead, event, cwd, store, parent, actor, since: new Date(Math.floor(now / 1000) * 1000).toISOString() }
   if (input.async) {
     const refusal = installBackgroundCheck(input, assignment, script)
     if (refusal) return refusal
     assignment.background = true
   }
-  input.task += checkpointBrief(assignment)
+  input.task += `\n\nBefore returning, post a progress checkpoint on ${bead} using this child's Beads actor and event ${event}. Start the comment with beads-work/v1 followed by a space and a JSON object. Set kind to "progress" and event to "${event}". Supply three nonblank strings: result (what happened), evidence (a checkable reference), and next (the next action or owner). Do not close the bead.`
   return assignment
-}
-
-/**
- * The same `Bead:` handoff for a Kiro Crew child (`spawn_run`). spawn_run returns before the child
- * runs, so the result can only say the handoff is pending; the coordinator checks the checkpoint
- * when the completion event arrives.
- */
-export function bindCrewHandoff(input: Record<string, unknown>, context: () => { cwd: string; store?: string; parent?: string; actor: string; now: number }): Assignment | string | undefined {
-  const bead = assignedBead(input)
-  if (bead === undefined || bead.startsWith("Use ")) return bead
-  if (input.tasks !== undefined) return "A Bead: assignment over spawn_run needs one task, not tasks[]."
-  const assignment = newAssignment(bead, context)
-  if (typeof assignment === "string") return assignment
-  assignment.background = true
-  input.task += checkpointBrief(assignment)
-  return assignment
-}
-
-/** The text a Crew coordinator gets back: the native receipt plus what to check before completion. */
-export function crewPendingNote(a: Assignment): string {
-  return `Beads handoff pending for ${a.bead} (event ${a.event}). spawn_run returned before the child finished. When its completion event arrives, confirm a beads-work/v1 progress comment with event ${a.event} on ${a.bead} before marking the work complete.`
-}
-
-/** The bead named on the task's first line; a "Use ..." string when the line is malformed; undefined when there is none. */
-function assignedBead(input: Record<string, unknown>): string | undefined {
-  if (typeof input.task !== "string") return undefined
-  const first = input.task.split("\n", 1)[0]?.trim() ?? ""
-  if (!first.startsWith("Bead:")) return undefined
-  return /^Bead: ([a-zA-Z0-9][\w.-]{0,199})$/.exec(first)?.[1] ?? "Use Bead: FULL_ID on the first line of the worker task."
-}
-
-function newAssignment(bead: string, context: () => { cwd: string; store?: string; parent?: string; actor: string; now: number }): Assignment | string {
-  const { cwd, store, parent, actor, now } = context()
-  if (!store || !parent) return "A tracked handoff needs an active coordinator ledger and a persisted parent session."
-  return { bead, event: randomUUID(), cwd, store, parent, actor, since: new Date(Math.floor(now / 1000) * 1000).toISOString() }
-}
-
-function checkpointBrief(a: Assignment): string {
-  return `\n\nBefore returning, post a progress checkpoint on ${a.bead} using this child's Beads actor and event ${a.event}. Start the comment with beads-work/v1 followed by a space and a JSON object. Set kind to "progress" and event to "${a.event}". Supply three nonblank strings: result (what happened), evidence (a checkable reference), and next (the next action or owner). Do not close the bead.`
 }
 
 export async function handoffVerified(a: Assignment, details: unknown, readHeader: (path: string) => SessionHeaderView | undefined, verify: VerifyProgress, env: NodeJS.ProcessEnv): Promise<boolean> {

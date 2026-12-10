@@ -4,7 +4,6 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import type { AdmitPlacement } from "./child-gates/admission.ts"
 import { AttestationCache, type GatePlan, type MachineTransport, selectorResolver } from "./child-gates/attestation.ts"
-import { CREW_GATE_ENV, CREW_REFUSAL, underCrew } from "./child-gates/crew.ts"
 import { type Discovery, discoverRegistries, FANOUT_CHILD_SOURCE, MIXED_SOURCES_REASON, type ToolInfo } from "./child-gates/discovery.ts"
 import { buildLocalPlan } from "./child-gates/local-plan.ts"
 import {
@@ -1448,50 +1447,5 @@ describe("admitPlacement, once pi-subagents offers it (dormant on 0.90.0)", () =
       await gates.start()
       expect(await gates.admit(request(dir, { machine: undefined }))).toEqual({ admitted: true })
     })
-  })
-})
-
-describe("under Kiro Crew", () => {
-  /** child-gates with an injected environment, its registration recorded but never consulted by the Crew block. */
-  function gatesWith(env: Record<string, string | undefined>) {
-    const pi = fakePi()
-    const calls: unknown[] = []
-    createChildGatesExtension({
-      agentDir: "/agent",
-      readPackage: readerFor({}),
-      readExtras: () => [],
-      discover: fakeRegistration((input) => { calls.push(input) }),
-      ownExtension: CHILD_GATES_EXTENSION,
-      env,
-      log: () => {},
-    })(pi.api as never)
-    const call = (toolName: string, input: Record<string, unknown>) =>
-      pi.handler("tool_call")({ toolName, toolCallId: "call-1", input }, session()) as Promise<{ block: true; reason: string } | undefined>
-    return { call, start: () => pi.handler("session_start")({ reason: "startup" }, session()) }
-  }
-
-  for (const [label, toolName, input] of LAUNCHES) {
-    test(`refuses ${label} and names Crew's children`, async () => {
-      const { call } = gatesWith({ [CREW_GATE_ENV]: "3f0b927d" })
-      const verdict = await call(toolName, input)
-      expect(verdict).toEqual({ block: true, reason: CREW_REFUSAL })
-      expect(verdict?.reason).toContain("spawn_run")
-      expect(verdict?.reason).toContain("Do not work around this refusal")
-    })
-  }
-
-  test("leaves other tools alone", async () => {
-    const { call } = gatesWith({ [CREW_GATE_ENV]: "3f0b927d" })
-    expect(await call("bash", { command: "ls" })).toBeUndefined()
-  })
-
-  test("standalone pi keeps pi-subagents: a blank variable is not Crew", async () => {
-    for (const env of [{}, { [CREW_GATE_ENV]: "" }, { [CREW_GATE_ENV]: "  " }]) {
-      expect(underCrew(env)).toBe(false)
-      const { call, start } = gatesWith(env)
-      await start()
-      const verdict = await call("subagent", { agent: "coder", task: "t" })
-      expect(verdict?.reason ?? "").not.toContain("Kiro Crew")
-    }
   })
 })

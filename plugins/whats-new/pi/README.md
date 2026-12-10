@@ -48,14 +48,12 @@ runs report-only in place in any Pi session, a Kiro Crew-run one included, and a
 prompt marker or, with a `parentSession` header, its session name. Sessions that never
 load the skill keep their writes.
 
-The shipped `whats-new` agent names no extensions. Install `pi-web-access` beside this
-package: the gate, `version_gap_scan`, `web_search`, `fetch_content`,
-`get_search_content` and `source_check` then come from the installed packages. A
-foreground pi-subagents child in standalone pi loads no ambient parent extension, so add
-both packages to `subagents.defaultSubagentOnlyExtensions` to use them there.
-The agent frontmatter (`skills`, `inheritSkills`) is read only
-by pi-subagents in standalone pi. A Kiro Crew `spawn_run(backend="pi")` child runs no agent
-file, so it gets the extension and tools from the installed packages instead.
+Pi foreground children do not load ambient parent extensions. The shipped `whats-new`
+agent loads this package's extension and `pi-web-access` through
+`subagentOnlyExtensions`, so the gate, `version_gap_scan`, `web_search`,
+`fetch_content`, `get_search_content` and `source_check` work in its child
+sessions. Install `pi-web-access` beside this package. A copy of the agent you
+define yourself needs the same `subagentOnlyExtensions` entries.
 
 The gate blocks `write` and `edit` calls for dependency manifests and lockfiles,
 and installer or upgrade commands sent through `bash`. Other tools and research

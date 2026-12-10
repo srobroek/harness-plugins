@@ -19,8 +19,7 @@
     "agents",
     "extensions",
     "formulas",
-    "skills",
-    "workflows"
+    "skills"
   ],
   "publishConfig": {
     "access": "public",

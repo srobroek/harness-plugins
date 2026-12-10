@@ -80,7 +80,7 @@
       "required": ["id", "lens", "title", "location", "claim", "evidence", "impact", "blast_radius", "test_protection", "status"],
       "additionalProperties": false,
       "properties": {
-        "id": { "$ref": "finding-id.schema.json" },
+        "id": { "type": "string", "pattern": "^F[0-9]+$" },
         "lens": { "$ref": "#/$defs/lens" },
         "title": { "type": "string", "minLength": 1 },
         "location": { "$ref": "#/$defs/location" },

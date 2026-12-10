@@ -99,22 +99,7 @@ Install the required Pi packages: `pi-lens`, `pi-web-access`, `@srobroek/pi-code
 
 Pi-lens keeps `ast_grep_search` and `ast_grep_outline` inactive until `pi_lens_activate_tools` runs; activation takes effect on the next turn. Agents carry no `tools` allowlist, so a child's tool selection is unset (Pi's configured defaults plus the extensions it loads explicitly); `mcp.json` servers such as `context7` reach a child with omitted `tools`, while servers an ambient parent extension registers reach only runner-launched (background) children. `mcp:context7` is no longer selected. An explicit `tools` override must name `mcp:context7` for the whole server, or `mcp:context7/<tool>` for one tool (verified in harness-plugins-pous.6).
 
-These agents are read-only by prompt instruction, not by tool restriction. To get a review or challenge as a file under Pi, pass the `output` option of the pi-subagents launch: pi-subagents saves the agent's final reply to that path. Give an absolute path for a file in the project; pi-subagents puts a relative `output` path under the run's artifact directory. On a harness without that option, the parent writes the child's final reply to the file.
-
-## Launching a review
-
-Set the model on every launch, and run a review on a different model family from the one that wrote the change. Pick the launcher by the shape of the work:
-
-| Work | Pi (pi-subagents) | Kiro Crew |
-|---|---|---|
-| One review | one child | `spawn_run` with `task` and `model` |
-| Independent reviews in parallel (code, security, challenge) | parallel children | `spawn_run` with `tasks[]`, a `model` per task |
-| Phases with reruns (review, fix, re-review) | a workflow | `workflow_run` |
-| Review on a remote host | none: the remote twin is gone | `session_create` with `crew` and `work_item`, from the owner's conductor only |
-
-Kiro Crew does not load these Pi agent files. Put the agent's brief and its read-only rule in the task text.
-
-Known gap: under Kiro Crew, a `pr-reviewer` `spawn_run` child is not gated. Crew gives a Pi child no agent identity: no agent name, and a random `subagent:<id>` session key. Its task can also quote any brief. So the Pi extension cannot tell the reviewer from an orchestrator that forwards the reviewer brief, and it leaves every Crew session alone. Under Crew the read-only rule is prompt guidance only. The gate still holds a standalone Pi `pr-reviewer` child that pi-subagents starts.
+These agents are read-only by prompt instruction, not by tool restriction. To get a review or challenge as a file, pass the `output` option of the `subagent` call: pi-subagents saves the agent's final reply to that path. Give an absolute path for a file in the project; pi-subagents puts a relative `output` path under the run's artifact directory.
 
 ## Pi `git_read` tool
 
@@ -157,7 +142,7 @@ claude plugin install agent-reviewer@harness-plugins
 
 ```
 
-This package ships no `*-remote` agent twin: work on a remote host goes through `session_create` with `crew` and `work_item`.
+This package ships no `*-remote` agent twin.
 
 ## Works with
 

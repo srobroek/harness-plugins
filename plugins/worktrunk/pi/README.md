@@ -99,11 +99,9 @@ One extension, `pi/extensions/worktrunk.js` (source `pi-src/worktrunk.ts`). The
 The worktree strategy has no pi counterpart: pi has no worktree-strategy hook. pi-subagents allocates
 its child worktrees itself, running `wt -C <root> switch --create <branch> --base <commit> --no-cd
 --no-hooks --format json` with `spawnSync` from its extension process, not through the bash tool.
-pi fires `tool_call` only for tool calls, so the timeout hook does not see that allocation. Under
-Kiro Crew, `spawn_run` with `isolate: "worktree"` creates the child's worktree in the gateway,
-also outside the bash tool, so the hook does not see that one either.
+pi fires `tool_call` only for tool calls, so the timeout hook does not see that allocation.
 
-On standalone pi, pi-subagents' foreground children do not load the parent's extensions ([required host extensions](https://github.com/nicobailon/pi-subagents/blob/main/docs/agents.md#required-host-extensions)). List this extension for every child in `~/.pi/agent/settings.json`, with the path where pi installed this repository:
+pi-subagents' foreground children do not load the parent's extensions ([required host extensions](https://github.com/nicobailon/pi-subagents/blob/main/docs/agents.md#required-host-extensions)). List this extension for every child in `~/.pi/agent/settings.json`, with the path where pi installed this repository:
 
 ```json
 {
@@ -114,7 +112,6 @@ On standalone pi, pi-subagents' foreground children do not load the parent's ext
 ```
 
 An agent that sets its own `subagentOnlyExtensions` replaces this default, so it must list the path too.
-Under Kiro Crew, Pi's `subagent` tool is blocked and a `spawn_run` child is a normal pi session that loads the installed extensions, so it needs no setting.
 The Python script stays for OpenCode and Claude Code; the two implementations must change together.
 
 ## Smoke test

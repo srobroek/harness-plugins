@@ -48,7 +48,7 @@ it:
   - `parley_ask`
   - `parley_wait`
   - `parley_end`
-  - `ask_question`, Kiro Crew's question card (`mcp__kirocrew_core__ask_question` on pi)
+  - `ask_question` (also as an MCP tool, `mcp__<server>__ask_question`)
 - When a turn ends with a question to the user, the plugin re-prompts the
   session to decide, log the decision and continue. After two re-prompts in a
   row, the plugin logs an issue and waits for the next tick.
@@ -443,7 +443,7 @@ on comes from a reviewer session that the host keeps. The plugin creates that
 session with fixed permissions and re-reads its record on every status call:
 parent, agent, metadata, a single prompt with a known hash, and the outcome.
 It also interrupts a reviewer that runs past its deadline. pi has no host
-session API for any of that. A pi subagent reviewer's answer would live only
+session API for any of that. A pi-subagents reviewer's answer would live only
 in the extension's memory and in files that the model can write. On pi,
 `/autopilot --allow self-review` and an arm with `self-review` are refused.
 
@@ -453,33 +453,12 @@ account, or the PR author's `VERDICT: APPROVE <sha>` comment.
 The pi tree ships `SKILL.pi.md` as its skill. It describes the timer tick, the
 missing child view and the merge rules above.
 
-## Kiro Crew
-
-A pi session that Kiro Crew hosts loads the pi skill, but the pi run does not
-work there: Crew opens every turn itself, so the in-process tick cannot start
-one, and pi's `subagent` launch tool is blocked (#412). Under Crew the skill runs
-the autopilot as a `goal-conductor` run on Crew's own tools instead, and never
-arms the plugin:
-
-| pi run | Kiro Crew |
-| --- | --- |
-| setup round (`question`, `parley_ask`) | one `ask_question` card |
-| 4-minute tick | the work-ledger patrol: read `patrol=` in each `bind` reply; reuse a running patrol through `monitor_update`, and call `monitor_start` with `watch: "work-ledger"` only when none runs |
-| `subagent` write lanes | work-ledger items bound to worker sessions (`session_create`); without `session_create` the run does not start, because an unbound `spawn_run` child cannot report its item `done` |
-| `code-reviewer` subagent | `spawn_run` on a model of another family |
-| `autopilot_export_review` manifest hash | the reviewer's `VERDICT: APPROVE <sha>` PR comment naming the exact head SHA (`gh pr view --json headRefOid`) |
-| journal (`autopilot_log`) | `session_ledger_record` |
-| `autopilot_merge` | `delivery_land` with `requireApproval` and `requireGreenChecks` |
-| `autopilot_status` stop | final report, close the items, `monitor_stop` |
-
-Crew's own `skill_search` does not list this skill; only a pi-backed session
-sees it.
-
 ## Works with
 
 This package works with these pi packages. Install them next to it.
 
 | Package | Required | For | Install |
 | --- | --- | --- | --- |
+| `pi-subagents` | yes | the subagent tool that runs the run's write lanes and reviewers | `pi install npm:pi-subagents` |
 | `@srobroek/pi-parley-rounds` | no | parley_ask, which asks the setup round's questions in one panel | `pi install npm:@srobroek/pi-parley-rounds` |
 | `@srobroek/pi-beads-enforcer` | no | the bd gates and per-session actors the lanes' bead claims rely on | `pi install npm:@srobroek/pi-beads-enforcer` |

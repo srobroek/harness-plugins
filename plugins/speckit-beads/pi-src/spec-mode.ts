@@ -61,19 +61,7 @@ const NEVER: readonly string[] = ["git push*", "git -C * push*", "git -c * push*
 /** The helpers the spec agent may launch on pi. */
 export const SPEC_HELPERS: readonly string[] = ["scout", "researcher", "architect", "speckit-verify", "speckit-sync"]
 
-/**
- * The pi tools the spec mode may call: the spec agent's file, shell and helper tools and the speckit tools of the spec phases.
- * Invariant: nothing the mode allows can cause a write outside the spec, directly or through work it starts. Under Kiro Crew
- * no helper can be held to that: `spawn_run` takes any agent name, the default agent and `kirocrew-research` both write and
- * run shell, and a workflow can start a writer (design-review's fix phase sends a UI writer into the checkout). The modes
- * guard checks only the tool name, so the tools that start or resume work (`spawn_run`, `spawn_continue`, `workflow_run`,
- * `workflow_rerun_subtree`) are left out and refused; under Crew the spec agent hands helper steps to its supervisor. The
- * tools that only read a run stay allowed (pi names Crew's MCP tools `mcp__kirocrew_core__<tool>`).
- */
-const CREW_READ_TOOLS: readonly string[] = ["spawn_status", "workflow_status", "workflow_result"].map(
-  (name) => `mcp__kirocrew_core__${name}`,
-)
-
+/** The pi tools the spec mode may call: the spec agent's file, shell and helper tools and the speckit tools of the spec phases. */
 export const SPEC_TOOLS: readonly string[] = [
   "read",
   "ls",
@@ -83,7 +71,6 @@ export const SPEC_TOOLS: readonly string[] = [
   "edit",
   "write",
   "subagent",
-  ...CREW_READ_TOOLS,
   "speckit_setup",
   "speckit_start",
   "speckit_commit",
@@ -103,8 +90,6 @@ export const SPEC_RULES: readonly AgentPermission[] = [
   ...SPEC_SHELL_ALLOW.map((pattern) => rule("shell", pattern, "allow")),
   ...SPEC_SHELL_DENY.map((pattern) => rule("shell", pattern, "deny")),
   ...NEVER.map((pattern) => rule("shell", pattern, "deny")),
-  // Standalone pi only: these rules gate `subagent` by helper name, and each helper is read-only there. Kiro Crew's
-  // launchers are not in SPEC_TOOLS, so the guard refuses them by tool name.
   rule("subagent", "*", "deny"),
   ...SPEC_HELPERS.map((name) => rule("subagent", name, "allow")),
 ]

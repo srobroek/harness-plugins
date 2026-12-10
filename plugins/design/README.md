@@ -97,7 +97,7 @@ description and the launchers' download guard. Changes to the skill's behavior g
 | `design-critic` (steps 60) | Read-only critique for hierarchy, rhythm and generated-UI tells | no edit, shell or subagents |
 | `a11y-auditor` (steps 60) | Read-only WCAG 2.2 AA audit with measured values | no edit or subagents; shell only for preflight probes and the axe CLI fallback, by prompt |
 
-All four are OpenCode agents with mode `subagent`, converted with `scripts/convert-agent.ts`.
+All four are `subagent` agents converted with `scripts/convert-agent.ts`.
 `design-critic` and `a11y-auditor` are composed by `bun run build` from
 `agents.src/<id>.md` and the shared review core (`plugins/lib/src/review-core.md`,
 see [agent-reviewer](../agent-reviewer/README.md)); `ui-implementer` is composed the
@@ -192,7 +192,7 @@ bd mol bond mol-design-iterate <step-id> --var surface=<route> --var node=<step-
 
 Every var of a `mol-` formula is required: `bd mol bond` does not apply var defaults.
 The critique and audit steps carry `execution_agent_type` `design-critic` or
-`a11y-auditor` with `execution_mode = "subagent"`, so the beads plugin's routing gate
+`a11y-auditor` with `execution_mode` `subagent`, so the beads plugin's routing gate
 admits a spawn of that agent and blocks a spawn of any other.
 
 ## MCP servers
@@ -380,35 +380,23 @@ The four agents keep their contracts and list their pi tools explicitly:
 
 | Agent | Tools |
 | --- | --- |
-| `ui-ux-specialist` | read, edit, write, bash, the pi-subagents launch tool, `contact_supervisor`, `design_impeccable_scan`, web tools, Playwright |
+| `ui-ux-specialist` | read, edit, write, bash, `subagent`, `contact_supervisor`, `design_impeccable_scan`, web tools, Playwright |
 | `ui-implementer` | read, edit, write, bash, `design_impeccable_scan`, Playwright |
 | `design-critic` | read, `design_impeccable_scan`, web tools, Playwright |
 | `a11y-auditor` | read, bash for probes and the axe CLI, `design_impeccable_scan`, web tools, Playwright |
 
-No agent names its extensions: the package extension and pi-web-access come from the
-installed packages (a foreground child in standalone pi needs them in
-`subagents.defaultSubagentOnlyExtensions`). `ui-ux-specialist` may start only `design-critic`,
-`a11y-auditor`, `scout` and `worker`. On standalone pi it asks its intent questions
-through `contact_supervisor` and continues with the answers. The agents pin no model. Set one with
+Each agent loads the package extension, and pi-web-access when it has web tools, through
+`subagentOnlyExtensions`. `ui-ux-specialist` may start only `design-critic`,
+`a11y-auditor`, `scout` and `worker`. It asks its intent questions through
+`contact_supervisor` and continues with the answers. The agents pin no model. Set one with
 `subagents.agentOverrides.<name>.model` in pi's settings.
-
-Under Kiro Crew, where pi's `subagent` launch tool is blocked, `ui-ux-specialist` and the
-prompts launch children with `spawn_run` (a model per task) or `workflow_run`, brief each
-child to act as the agent file of the package that ships it (`/council-product` reads
-`council-advocate` and `council-skeptic` from `@srobroek/pi-debate`), give `scout` and
-`worker`, which no package here ships, a self-contained brief, and ask the lead,
-intent questions included, by ending the turn with the questions (the caller answers with
-`spawn_continue`). Where Playwright is not mounted, each agent's Browser section maps its
-steps to the Crew `browser` tool. Critique adds the Crew
-`design-critique` skill's NN/g severity, live-preview edits can use the Crew `design-tweak`
-app, and the phase order follows the Crew `frontend-design-workflow` skill.
 
 ### Prompts
 
 - `/design-review <url> [paths]` runs the scan once, then `design-critic` and
   `a11y-auditor` in parallel in the background. It merges their findings and keeps the
   two verdicts apart.
-- `/council-product <question>` runs a council protocol (Crew's `llm-council`) for a product or
+- `/council-product <question>` runs the pi-subagents council protocol for a product or
   UI decision, with three passes at most.
 
 The `/council-product` roster has four advisors:

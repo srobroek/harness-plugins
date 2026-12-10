@@ -3,6 +3,7 @@
 
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
+import { contextModeTools } from "../plugins/modes/pi-src/context-mode-tools.ts"
 import { isPiAgentFile } from "./agent-files.ts"
 
 export type PiAgent = {
@@ -12,8 +13,8 @@ export type PiAgent = {
   tools: string[]
   /** Whether the frontmatter has a `tools` key at all; shipped agents must not. */
   hasToolsKey: boolean
-  /** Whether the frontmatter has a `subagentOnlyExtensions` key; shipped agents must not, since a Kiro Crew pi child loads every installed package itself. */
-  hasSubagentOnlyExtensionsKey: boolean
+  /** `subagentOnlyExtensions`: `npm:<package>` or a path relative to the shipped `pi/agents/` file. */
+  extensions: string[]
   /** `skills`: the skills pi-subagents gives the child, whatever `inheritSkills` says. */
   skills: string[]
   /** `inheritSkills: true` also gives the child Pi's whole discovered skill catalog. */
@@ -26,6 +27,27 @@ export type PiAgent = {
   /** `allowedAgents`: the helpers the agent may launch; undefined when omitted, which lets it launch any agent. */
   allowedAgents: string[] | undefined
 }
+
+/** pi-web-access 0.48's tools; on Pi they stand in for OpenCode's webfetch and websearch. */
+export const PI_WEB_TOOLS: readonly string[] = ["web_search", "fetch_content", "get_search_content", "source_check"]
+
+/** pi-lens 4.5's code-intelligence tools that agents name. */
+export const PI_LENS_TOOLS: readonly string[] = [
+  "symbol_search",
+  "module_report",
+  "project_report",
+  "read_symbol",
+  "read_enclosing",
+  "ast_grep_search",
+  "ast_grep_outline",
+  "ast_grep_replace",
+  "lens_diagnostics",
+  "pi_lens_activate_tools",
+  "lsp_navigation",
+]
+
+/** context-mode's tools, read from its installed package or its recorded fixture. */
+export const CONTEXT_MODE_TOOLS: readonly string[] = contextModeTools().tools
 
 /** A frontmatter list: pi-subagents takes a comma-separated string or a YAML list. */
 function list(value: unknown): string[] {
@@ -51,7 +73,7 @@ export function piAgents(plugins: string): PiAgent[] {
         id: path.basename(file, ".pi.md"),
         tools: list(data.tools),
         hasToolsKey: "tools" in data,
-        hasSubagentOnlyExtensionsKey: "subagentOnlyExtensions" in data,
+        extensions: list(data.subagentOnlyExtensions),
         skills: list(data.skills),
         inheritSkills: data.inheritSkills === true,
         body: text.slice(match?.[0].length ?? 0),

@@ -58,7 +58,7 @@ set `agent.architect.model` in your config to pin one.
 `architect` also has `bash` for read-only inspection such as `git log`. It has `write` and `edit` for its design and research documents:
 
 - Name an absolute path in the task, and it writes the document there.
-- Kiro Crew blocks pi's `subagent` tool and has no `output` option: launch the work through `spawn_run` with an explicit `model` and name the absolute path in the task.
+- Pass the `output` option instead, and pi-subagents tells it to write its full reply to that path. Give an absolute path. pi-subagents puts a relative `output` path under the run's artifact directory.
 - A document has no word cap. The reply keeps the cap.
 
 Required Pi packages: `pi-lens`, `pi-web-access`, `@srobroek/pi-repomix`, `@srobroek/pi-dep-update`, and `@srobroek/pi-whats-new`. Configure the `context7` Pi MCP server in `~/.pi/agent/mcp.json` for `mcp:context7`.

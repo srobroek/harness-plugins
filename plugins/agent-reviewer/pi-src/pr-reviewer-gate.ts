@@ -4,10 +4,6 @@
 // carries no `tools` allowlist, so the child's tool selection is unset (Pi defaults plus explicitly loaded extensions); this gate
 // is therefore the evidence boundary and refuses every tool except `bash`, `read` (both gated) and
 // `contact_supervisor`. The gate acts only in a pr-reviewer child session.
-// shortcut: a Kiro Crew `spawn_run` pr-reviewer child is not gated. Crew 0.14.2.6 gives a pi child no
-// agent identity (no agent env var, a random `subagent:<id>` key), and its task can quote any brief, so
-// the reviewer cannot be told from an orchestrator forwarding its brief. Gate it once Crew passes a pi
-// child its agent name.
 
 import { realpathSync } from "node:fs"
 import { homedir } from "node:os"

@@ -6472,59 +6472,33 @@ function installBackgroundCheck(input, a, script) {
   input.options = { ...opts, sessionDir: root, context: "fresh", acceptance: { ...opts.acceptance, verify: [...opts.acceptance.verify, check] } };
 }
 function bindHandoff(input, context, script) {
-  const bead = assignedBead(input);
-  if (bead === undefined || bead.startsWith("Use "))
-    return bead;
-  if (typeof input.async !== "boolean" || typeof input.agent !== "string" || input.workflow !== undefined || input.action !== undefined) {
-    return "A Bead: assignment requires one subagent and an explicit async setting.";
-  }
-  const assignment = newAssignment(bead, context);
-  if (typeof assignment === "string")
-    return assignment;
-  if (input.async) {
-    const refusal = installBackgroundCheck(input, assignment, script);
-    if (refusal)
-      return refusal;
-    assignment.background = true;
-  }
-  input.task += checkpointBrief(assignment);
-  return assignment;
-}
-function bindCrewHandoff(input, context) {
-  const bead = assignedBead(input);
-  if (bead === undefined || bead.startsWith("Use "))
-    return bead;
-  if (input.tasks !== undefined)
-    return "A Bead: assignment over spawn_run needs one task, not tasks[].";
-  const assignment = newAssignment(bead, context);
-  if (typeof assignment === "string")
-    return assignment;
-  assignment.background = true;
-  input.task += checkpointBrief(assignment);
-  return assignment;
-}
-function crewPendingNote(a) {
-  return `Beads handoff pending for ${a.bead} (event ${a.event}). spawn_run returned before the child finished. When its completion event arrives, confirm a beads-work/v1 progress comment with event ${a.event} on ${a.bead} before marking the work complete.`;
-}
-function assignedBead(input) {
   if (typeof input.task !== "string")
     return;
   const first = input.task.split(`
 `, 1)[0]?.trim() ?? "";
   if (!first.startsWith("Bead:"))
     return;
-  return /^Bead: ([a-zA-Z0-9][\w.-]{0,199})$/.exec(first)?.[1] ?? "Use Bead: FULL_ID on the first line of the worker task.";
-}
-function newAssignment(bead, context) {
+  const bead = /^Bead: ([a-zA-Z0-9][\w.-]{0,199})$/.exec(first)?.[1];
+  if (!bead)
+    return "Use Bead: FULL_ID on the first line of the worker task.";
+  if (typeof input.async !== "boolean" || typeof input.agent !== "string" || input.workflow !== undefined || input.action !== undefined) {
+    return "A Bead: assignment requires one subagent and an explicit async setting.";
+  }
   const { cwd, store, parent, actor, now } = context();
   if (!store || !parent)
     return "A tracked handoff needs an active coordinator ledger and a persisted parent session.";
-  return { bead, event: randomUUID2(), cwd, store, parent, actor, since: new Date(Math.floor(now / 1000) * 1000).toISOString() };
-}
-function checkpointBrief(a) {
-  return `
+  const event = randomUUID2();
+  const assignment = { bead, event, cwd, store, parent, actor, since: new Date(Math.floor(now / 1000) * 1000).toISOString() };
+  if (input.async) {
+    const refusal = installBackgroundCheck(input, assignment, script);
+    if (refusal)
+      return refusal;
+    assignment.background = true;
+  }
+  input.task += `
 
-Before returning, post a progress checkpoint on ${a.bead} using this child's Beads actor and event ${a.event}. Start the comment with beads-work/v1 followed by a space and a JSON object. Set kind to "progress" and event to "${a.event}". Supply three nonblank strings: result (what happened), evidence (a checkable reference), and next (the next action or owner). Do not close the bead.`;
+Before returning, post a progress checkpoint on ${bead} using this child's Beads actor and event ${event}. Start the comment with beads-work/v1 followed by a space and a JSON object. Set kind to "progress" and event to "${event}". Supply three nonblank strings: result (what happened), evidence (a checkable reference), and next (the next action or owner). Do not close the bead.`;
+  return assignment;
 }
 async function handoffVerified(a, details, readHeader, verify, env) {
   try {
@@ -6547,15 +6521,6 @@ async function handoffVerified(a, details, readHeader, verify, env) {
 var PIN_CACHE_MS = 5000;
 var EXTENSION_DIR = dirname8(fileURLToPath3(import.meta.url));
 var MAX_CLAIMED_CALLS = 1000;
-var isCrewSpawn = (toolName) => /^mcp__kirocrew[\w-]*__spawn_run$/.test(toolName);
-function withReceipt(native, content, note, receipt) {
-  const base = native !== null && typeof native === "object" && !Array.isArray(native) ? native : undefined;
-  const own = Array.isArray(base?.content) ? base.content : content;
-  const merged = { ...base, ...receipt };
-  if (own !== undefined)
-    merged.content = note === undefined ? own : [...own, note];
-  return merged;
-}
 function claimedCalls() {
   const key = Symbol.for("com.srobroek.beads.pi.gated-calls.v1");
   const existing = Reflect.get(globalThis, key);
@@ -6698,19 +6663,17 @@ function setupBeadsPi(pi, deps = {}) {
     return;
   };
   pi.on("tool_call", async (event, ctx) => {
-    if (event.toolName === "subagent" || isCrewSpawn(event.toolName)) {
+    if (event.toolName === "subagent") {
       const key = `${ctx.sessionManager.getSessionId()}\x00${event.toolCallId}`;
       if (!claimCall(calls, key))
         return;
-      const context = () => ({
+      const binding = bindHandoff(event.input, () => ({
         cwd: ctx.cwd,
         store: bdStoreDir(ctx.cwd, pinnedEnvironment(ctx.cwd, baseEnv(), cachedPinFor)),
         parent: ctx.sessionManager.getSessionFile(),
         actor: identityOf(ctx).actor,
         now: now()
-      });
-      const input = event.input;
-      const binding = event.toolName === "subagent" ? bindHandoff(input, context, helper) : bindCrewHandoff(input, context);
+      }), helper);
       if (typeof binding === "string") {
         ctx.ui?.notify?.(`Beads handoff not tracked: ${binding}`, "warning");
         return;
@@ -6727,20 +6690,10 @@ function setupBeadsPi(pi, deps = {}) {
     return keptAlive(() => gateBash(input, event.toolCallId, ctx));
   });
   pi.on("tool_execution_end", (event, ctx) => {
-    if (event.toolName === "subagent" || isCrewSpawn(event.toolName))
+    if (event.toolName === "subagent")
       handoffs.delete(`${ctx.sessionManager.getSessionId()}\x00${event.toolCallId}`);
   });
   pi.on("tool_result", async (event, ctx) => {
-    if (isCrewSpawn(event.toolName)) {
-      const key = `${ctx.sessionManager.getSessionId()}\x00${event.toolCallId}`;
-      const binding = handoffs.get(key);
-      handoffs.delete(key);
-      if (event.isError || !binding)
-        return;
-      const note = { type: "text", text: crewPendingNote(binding) };
-      const receipt = { handoff: "pending", bead: binding.bead, event: binding.event };
-      return { content: [...event.content, note], structuredContent: withReceipt(event.structuredContent, event.content, note, receipt) };
-    }
     if (event.toolName === "subagent") {
       const key = `${ctx.sessionManager.getSessionId()}\x00${event.toolCallId}`;
       const binding = handoffs.get(key);
@@ -6751,11 +6704,7 @@ function setupBeadsPi(pi, deps = {}) {
       if (binding?.background) {
         const receipt = event.details;
         if (receipt?.mode === "single" && receipt.asyncId && receipt.asyncId === receipt.runId && Array.isArray(receipt.results) && receipt.results.length === 0) {
-          return {
-            content: event.content,
-            details: receipt,
-            structuredContent: withReceipt(event.structuredContent, undefined, undefined, { handoff: "pending", runId: receipt.asyncId, bead: binding.bead })
-          };
+          return { content: event.content, details: receipt, structuredContent: { handoff: "pending", runId: receipt.asyncId, bead: binding.bead } };
         }
       } else if (binding && await handoffVerified(binding, event.details, readHeader, verify, baseEnv()))
         return;

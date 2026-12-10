@@ -3822,7 +3822,7 @@ function fixedSetupChanges(options, setup) {
   ];
   return changed.filter(([, differs]) => differs).map(([field]) => field);
 }
-var ASK_ROUND = "parley_ask when mounted, else Kiro Crew's ask_question card";
+var ASK_ROUND = "parley_ask when mounted, else the question tool this harness gives you";
 function setupPrompt(runId, invocation, askFallback) {
   const given = JSON.stringify(invocation.options);
   const missing = invocation.missing.length ? invocation.missing.join(", ") : "none";

@@ -119,49 +119,10 @@ describe("validateRun", () => {
     expect(validateRun(dir)).toEqual([`report.json: larger than ${MAX_RUN_FILE_BYTES} bytes`])
   })
 
-  test("a mixed KEEP/DROP run over split part ids validates, one row and one decision per part", () => {
-    // REFUTE split F1 into F1.1, F1.2 and F1.3 and answered KEEP, DROP, KEEP: one report row per part.
-    const row = (id: string, status: string) => ({ ...report.findings[0], id, status })
-    const split = {
-      ...report,
-      summary: { found: 3, accepted: 0, deferred: 2, rejected: 0, dropped: 1 },
-      findings: [row("F1.1", "deferred"), row("F1.2", "dropped"), row("F1.3", "deferred")],
-    }
-    const decided = { ...line, phase: "DECIDE", kind: "decision", finding_id: "F1.1" }
-    const dir = runDir("split-ids", { "report.json": JSON.stringify(split), "decisions.jsonl": `${JSON.stringify(decided)}\n` })
-    expect(validateRun(dir)).toEqual([])
-  })
-
-  test.each(["F1.0", "F1.01", "F1.1.1", "F1.", "f1", "F", "F1.x"])("a finding id outside the grammar (%s) is rejected in both files", (id) => {
-    const dir = runDir(`bad-id-${id}`, {
-      "report.json": JSON.stringify({ ...report, findings: [{ ...report.findings[0], id }] }),
-      "decisions.jsonl": `${JSON.stringify({ ...line, finding_id: id })}\n`,
-    })
-    const errors = validateRun(dir)
-    expect(errors).toHaveLength(2)
-    expect(errors[0]).toStartWith("report.json $.findings[0].id:")
-    expect(errors[1]).toStartWith("decisions.jsonl:1 $.finding_id:")
-  })
-
   test("a FIFO is refused and never blocks the read", () => {
     const dir = runDir("fifo", { "decisions.jsonl": good["decisions.jsonl"] })
     execFileSync("mkfifo", [join(dir, "report.json")])
     expect(validateRun(dir)).toEqual(["report.json: not a regular file"])
-  })
-})
-
-describe("split -> DELIVER -> challenge_validate, end to end", () => {
-  test("a mixed KEEP/DROP split run writes part ids that challenge_validate accepts", async () => {
-    // tests/python/code_challenge_deliver_run.py runs the shipped workflow on a three-way split
-    // (KEEP, DROP, KEEP), then writes report.json and decisions.jsonl as DELIVER does.
-    const dir = runDir("split-e2e", {})
-    const script = join(import.meta.dir, "..", "..", "..", "..", "tests", "python", "code_challenge_deliver_run.py")
-    const ids = JSON.parse(execFileSync("python3", ["-B", script, dir], { encoding: "utf8" }))
-    expect(ids.report).toEqual(expect.arrayContaining(["F1.1", "F1.2", "F1.3", "F2", "F3"]))
-    expect(ids.decisions).toEqual(expect.arrayContaining(["F1.1", "F1.2", "F1.3"]))
-    expect(validateRun(dir)).toEqual([])
-    const result = await (await tool())({ run_dir: dir }, call)
-    expect(result.metadata.ok).toBe(true)
   })
 })
 

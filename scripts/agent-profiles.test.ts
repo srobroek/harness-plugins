@@ -182,10 +182,12 @@ test("execute, web access and hidden match each agent's profile", () => {
   }
 })
 
-test("the pi delivery tree ships exactly the agents that withhold delivery_land and delivery_cleanup", () => {
-  // No agent picks its extensions (pi-agents.test.ts checks that), so none loads a land or cleanup bundle on its own.
+test("the pi orchestrator and shepherd load none of the bundles that provide delivery_land or delivery_cleanup", () => {
   const delivery = piAgents(PLUGINS).filter((agent) => agent.plugin === "delivery")
   expect(delivery.map((agent) => agent.id).sort()).toEqual(Object.keys(PI_WITHHELD).sort())
+  for (const agent of delivery) {
+    expect({ id: agent.id, bundles: agent.extensions.filter((source) => /delivery-(land|cleanup)/.test(source)) }).toEqual({ id: agent.id, bundles: [] })
+  }
 })
 
 test("a Pi agent lists only shipped skills its OpenCode form allows, and inherits the catalog only when that form allows a skill", () => {

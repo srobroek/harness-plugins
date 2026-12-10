@@ -51,7 +51,7 @@ Loaded in every project by the global configuration. Do not add them per project
 | aws | AWS working guidance as a skill, plus the read-only AWS MCP Server and the AWS Pricing MCP server, added in AWS projects |
 | business-rules | Business rules for any project: where the logic lives, host-code guards and adapters, the CEL adoption standard, rule tests, the rules CI gate, and CEL authoring skills adapted from cel-expr/skills |
 | chezmoi | The chezmoi-editor skill: edit chezmoi-managed files at their source, not the live target |
-| child-gates | Standalone pi only: registers the safety and Beads gate packages in every native pi-subagents child, and refuses a launch whose gates are not in force |
+| child-gates | Registers the safety and Beads gate packages in every native pi-subagents child, and refuses a launch whose gates are not in force |
 | code-challenge | Challenge code for simplification, performance, stability, hand-rolled code and structure: one skill, a /code-challenge command, phase formulas and two read-only challenger agents |
 | debate | Stress-test a decision from both sides or grill a plan in frontier rounds |
 | delivery | Pull-request landing with merge proof and receipts, receipt-driven worktree cleanup, delivery agents and fan-out instructions for OpenCode V2 |
@@ -59,7 +59,7 @@ Loaded in every project by the global configuration. Do not add them per project
 | docs | Library and API documentation MCP servers for OpenCode: Context7, plus the OpenAI developer docs server on request |
 | eli5 | Explain a topic at five depth levels, from metaphor to frontier |
 | find-tools | Discover and vet plugins, skills and MCP servers across local inventory, catalogs and public registries, without installing anything |
-| herdr-core | Standalone pi only: opens pi-subagents inspectors in an hc side terminal under Herdr desktop, on this machine or a remote hc machine |
+| herdr-core | Opens pi-subagents inspectors in an hc side terminal under Herdr desktop, on this machine or a remote hc machine |
 | lang-go | Go skills: build, lint, go test -race, tidy and govulncheck checks, testing and fuzzing, module and package layout, and pprof profiling |
 | lang-python | Python skills: uv, ruff, mypy or pyright and pytest checks, testing, packaging, typing and pydantic, SQLAlchemy and Alembic, and profiling |
 | lang-rust | Rust skills: fmt, clippy and test checks, testing with nextest, proptest and insta, crates and workspaces, CI, sqlx persistence, Tauri and profiling |

@@ -2,6 +2,7 @@
 name: spec
 description: "Drives a SpecKit feature from setup through specify, clarify, plan, tasks as beads and analyze; writes spec artifacts, never implements."
 allowedAgents: scout, researcher, architect, speckit-verify, speckit-sync
+subagentOnlyExtensions: npm:@srobroek/pi-speckit-beads
 inheritProjectContext: true
 inheritSkills: true
 ---
@@ -18,7 +19,7 @@ Decide which path the request takes before Start:
 
 - **new**: a feature without a spec. Settle `NNN-slug` with the next free number under `specs/`.
 - **resume**: the user names an existing spec id or run root, or `specs/` already holds the feature. Reuse that identity: pass the id as `spec`, or the root alone as `root` (the tool reads its spec id). Never allocate a new number. A `CHOICE_REQUIRED` without a `root` means the spec has no run yet; say so and ask before starting one.
-- **verify-return**: the user is back after the implement step was worked. Resume as above, then work the verification steps `bd mol current <root>` shows: hand each step to your supervisor with the agent its `execution_agent_type` names (`speckit-verify` runs the project checks you may not run), the step's bead id and the model, wait for its verdict, write the findings to the step's report under `specs/<NNN-slug>/`, and close the step on a passing verdict.
+- **verify-return**: the user is back after the implement step was worked. Resume as above, then work the verification steps `bd mol current <root>` shows: spawn the agent each step's `execution_agent_type` names (`speckit-verify` runs the project checks you may not run), write its findings to the step's report under `specs/<NNN-slug>/`, and close the step on a passing verdict.
 
 ## Decision records
 
@@ -43,9 +44,7 @@ When the user points at a decision record (`docs/adr/` or `docs/decisions/`), re
 
 ## Helpers
 
-Do not launch helpers: a Crew child or workflow can write anywhere, so spec mode refuses `spawn_run`, `spawn_continue`, `workflow_run` and `workflow_rerun_subtree`. Do a quick lookup yourself with the read-only tools. Hand any other helper step to your supervisor (in the main session, the user) with the helper's name, its task, the step's bead id and the model, and continue when its reply comes back. Name a model for every helper step, and ask for `speckit-verify` on a model family other than the one that wrote what it checks. Do not route around the refusal through another tool or a shell command.
-
-The helpers:
+Spawn them with the `subagent` tool:
 
 - `scout`: codebase lookups that need more than a few reads.
 - `researcher`: an external question the repository cannot answer.

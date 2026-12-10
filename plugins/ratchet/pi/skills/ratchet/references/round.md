@@ -26,8 +26,7 @@ Repeat these steps. When the gate message names a fired stop rule, stop.
 ## Spend under a cap
 
 With `stop.max_usd`, the plugin cannot measure a child's cost, so it blocks every `subagent` call except the read-only
-actions `status`, `list`, `guide` and `doctor`, and every Kiro Crew child launch such as `spawn_run`. The analyzer
-runs in the parent turn; the parent session's spend is charged
+actions `status`, `list`, `guide` and `doctor`. The analyzer runs in the parent turn; the parent session's spend is charged
 at each assistant message and is the cap's measure of the whole run. A foreground workflow does return an aggregate cost,
 but ratchet does not trust it. To use subagents, remove `max_usd`. Without a cap, the plugin charges what a subagent
 reports and the final report carries a WARNING for any unknown spend. A run that already holds unknown spend still refuses

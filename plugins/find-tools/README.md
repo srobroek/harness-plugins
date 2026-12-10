@@ -21,7 +21,7 @@ The OpenCode plugin and Pi package are available separately. For local Pi develo
 { "packages": ["/absolute/path/to/harness-plugins/plugins/find-tools"] }
 ```
 
-Pi loads the extension from `pi/extensions/find-tools.js`. On standalone pi, for foreground pi-subagents children, add `find-tools` to `subagents.defaultSubagentOnlyExtensions`; agents can set `subagentOnlyExtensions` instead. Under Kiro Crew, Pi's `subagent` tool is blocked and a `spawn_run` child is a normal pi session that loads the installed extensions, so it needs no setting.
+Pi loads the extension from `pi/extensions/find-tools.js`. For foreground pi-subagents children, add `find-tools` to `subagents.defaultSubagentOnlyExtensions`; agents can set `subagentOnlyExtensions` instead.
 
 The OpenCode plugin is available separately:
 

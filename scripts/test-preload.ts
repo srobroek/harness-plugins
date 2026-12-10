@@ -47,10 +47,6 @@ process.env.BEADS_NODE_ID = "testhost"
 // so every test resolves stores with the same stand-in; a test that needs another sets its own.
 setDefaultStoreResolverForTests(nearestBeadsStore)
 
-// child-gates: under Kiro Crew every subagent launch is refused (plugins/child-gates/pi-src/child-gates/crew.ts). A test
-// run from a Crew-gated pi inherits the variable; a test that wants Crew passes its own `env`.
-delete process.env.KIROCREW_PI_GATE_SESSION
-
 /**
  * The files `@opentui/solid`'s Bun plugin handles: JSX sources, and the `solid-js`
  * server builds it swaps for the client builds. A file this matches that the upstream

@@ -34,7 +34,7 @@ Where the extension loads:
 Three ways to name it for children:
 
 1. **A required child extension** (recommended). A host extension calls pi-subagents' `registerRequiredChildExtensions`, and the extension then loads in every native child: foreground, background, nested and resumed. Neither an agent's own lists nor `extensions: []` can drop it. It does not reach external CLI runners.
-2. **`subagents.defaultSubagentOnlyExtensions`** in pi's settings. It reaches only agents that declare no `subagentOnlyExtensions`. No agent in this repository declares one.
+2. **`subagents.defaultSubagentOnlyExtensions`** in pi's settings. It reaches only agents that declare no `subagentOnlyExtensions`. Most agents in this repository declare one.
 3. **`subagents.agentOverrides.<name>.subagentOnlyExtensions`**. An override replaces the agent's whole list, so it must repeat every entry the agent needs. It cannot safely restate an entry given as a path relative to the agent file, such as the modes guard.
 
 Load context-mode once per child: pick one way for each agent.

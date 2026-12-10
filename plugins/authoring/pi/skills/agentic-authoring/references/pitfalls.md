@@ -15,7 +15,7 @@
 ## Auto-lint reports model-tier errors on an agent from another format
 
 **Symptom:** `error agent-model-tier: no request.headers.x-opencode-model-role` after a write to an `agents/*.md` file that is not a harness-plugins agent source.
-**Cause:** The lint applies the harness-plugins agent contract to every `agents/*.md` file, and a Claude Code agent, or a pi agent in the pi-subagents format for standalone pi, has no model-roles header or `steps`.
+**Cause:** The lint applies the harness-plugins agent contract to every `agents/*.md` file, and a Claude Code or pi-subagents agent has no model-roles header or `steps`.
 **Fix:** Leave such an agent as it is; the errors do not apply to its format. Set `"authoring": {"autoLint": false}` in `~/.pi/agent/settings.json` when they get in the way.
 
 ## A throwing tool_call handler takes the shell away

@@ -40,6 +40,11 @@
     ],
     "companions": [
       {
+        "package": "pi-subagents",
+        "for": "the design agents, /design-review and /council-product",
+        "required": true
+      },
+      {
         "package": "pi-web-access",
         "for": "web search and fetch in ui-ux-specialist, design-critic and a11y-auditor",
         "required": true

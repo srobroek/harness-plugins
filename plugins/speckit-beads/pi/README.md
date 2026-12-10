@@ -254,10 +254,9 @@ Each location runs its own plugin instance, so with `specAgent: "auto"` the agen
 listed (and in the primary-agent cycle) only in SpecKit repositories. A `speckit_setup`
 that creates `.specify/` at the location registers it without a restart.
 
-On pi it is a pi-subagents agent, from `common/agents/spec.pi.md`. It names no
-extensions: its session gets the `speckit_*` tools, the guard and the workflow section
-from this package when it is installed. A foreground child in standalone pi needs the
-package in `subagents.defaultSubagentOnlyExtensions`.
+On pi it is a pi-subagents agent, from `common/agents/spec.pi.md`. Its own session loads
+this package's extension (`subagentOnlyExtensions`). It has the `speckit_*` tools, the
+guard and the workflow section even where the parent session does not load the package.
 
 - Tools: every pi file tool, edit and write included, plus bash, `subagent`, `contact_supervisor` and the three `speckit_*` tools.
 - Subagents: `scout`, `researcher` and `architect`, plus `speckit-verify` and `speckit-sync`.
@@ -304,19 +303,6 @@ On pi each has the file-reading tools and bash, from `common/agents/<id>.pi.md`,
 write tool. Both declare `acceptanceRole: read-only`, so pi-subagents asks them for no
 writer's acceptance report. pi-subagents saves the reply to `<id>.md` in the output
 directory of the run.
-
-Under Kiro Crew, where pi's `subagent` tool is blocked, spawn them with `spawn_run`:
-one `tasks[]` entry per independent step, each with its own `model`. Crew does not load a
-pi agent file, so a name alone runs a plain child. Each `task` is self-contained: the body
-of the agent's `agents/<id>.md` (everything below its frontmatter), then the step's bead
-id and its `mode:` or `scope:`. A review runs on a model family other than the
-implementer's. Wait for each run's completion event. The reply comes back as the run's
-result, not as a saved `<id>.md`: the caller saves it as `<id>.md` itself.
-
-Spec mode does not launch them under Kiro Crew. A Crew child or workflow can write
-anywhere, so the mode refuses `spawn_run`, `spawn_continue`, `workflow_run` and
-`workflow_rerun_subtree`, and the spec agent hands helper steps to the user. It may
-still read a run with `spawn_status`, `workflow_status` and `workflow_result`.
 
 `speckit-verify` is composed by `bun run build` from `agents.src/speckit-verify.md` and
 the evidence and report parts of the shared review core (`lib/src/review-core.md`);

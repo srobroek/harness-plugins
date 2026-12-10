@@ -350,18 +350,6 @@ function errorText(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
-// plugins/child-gates/pi-src/child-gates/crew.ts
-var CREW_GATE_ENV = "KIROCREW_PI_GATE_SESSION";
-var CREW_REFUSAL = [
-  "child-gates refused this subagent launch: this pi session runs under Kiro Crew, and a pi-subagents child would run outside Crew's approval gate.",
-  "Use Crew's own children instead: spawn_run (or spawn_sub_agents) for a subagent, session_create for a separate session, workflow_run for a multi-step workflow.",
-  "Do not work around this refusal with another tool, a shell command that starts pi, or a wrapper. If none of Crew's tools fits, ask the user."
-].join(`
-`);
-function underCrew(env) {
-  return (env[CREW_GATE_ENV] ?? "").trim() !== "";
-}
-
 // plugins/child-gates/pi-src/child-gates/discovery.ts
 import { readFile, realpath, stat } from "fs/promises";
 import path from "path";
@@ -1846,7 +1834,6 @@ function createChildGatesExtension({
   builtinAgentDirs,
   home,
   ownExtension,
-  env = process.env,
   log = (message) => console.warn(message)
 } = {}) {
   let current;
@@ -1990,8 +1977,6 @@ function createChildGatesExtension({
     pi.on("tool_call", async (event, ctx) => {
       if (!LAUNCH_TOOLS.includes(event.toolName))
         return;
-      if (underCrew(env))
-        return { block: true, reason: CREW_REFUSAL };
       const registration = await registrationFor(ctx.sessionManager.getSessionId());
       if (registration.problems.length > 0)
         return { block: true, reason: notInForce(registration.problems) };

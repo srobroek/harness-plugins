@@ -12,8 +12,6 @@
  *   would start with no gates at all, before pi-subagents does any work: an external runner, a `local` pane, and any
  *   placement it cannot work out. While the registration failed it refuses every launch; the other routes are then
  *   unprotected.
- * - Under Kiro Crew (`crew.ts`) the `tool_call` gate refuses every `subagent` and `subagent_launch` call and names
- *   Crew's own children, because a pi-subagents child would run outside Crew's approval gate.
  * - When an installed pi-subagents offers `admitPlacement` (`admission.ts`), child-gates hands it a callback that
  *   attests each machine child at launch (`attestation.ts`). pi-subagents 0.90.0 does not, so attestation is dormant.
  */
@@ -32,7 +30,6 @@ import {
 	type MachineTransport,
 	PROBE_TIMEOUT_MS,
 } from "./child-gates/attestation.ts"
-import { CREW_REFUSAL, underCrew } from "./child-gates/crew.ts"
 import { type Discovery, discoverRegistries, type GateProblem, LAUNCH_TOOLS, type ToolInfo } from "./child-gates/discovery.ts"
 import { buildLocalPlan, gitIsAncestor } from "./child-gates/local-plan.ts"
 import { DELEGATION_TOOLS, type Placement, parseLaunch, RESUME_FOREIGN, resolvePlacement, withSnapshot } from "./child-gates/placement.ts"
@@ -162,7 +159,6 @@ export function createChildGatesExtension({
 	builtinAgentDirs,
 	home,
 	ownExtension,
-	env = process.env,
 	log = (message: string) => console.warn(message),
 }: {
 	agentDir?: string
@@ -180,8 +176,6 @@ export function createChildGatesExtension({
 	/** The home directory whose `~/.agents` holds user agents; defaults to the real one. */
 	home?: string
 	ownExtension?: string
-	/** The environment that says whether pi runs under Kiro Crew (`crew.ts`); defaults to this process's. */
-	env?: Readonly<Record<string, string | undefined>>
 	log?: (message: string) => void
 } = {}) {
 	let current: Registration | undefined
@@ -337,8 +331,6 @@ export function createChildGatesExtension({
 		// The gate lives on the launch itself, so it holds even when no session_start ran or the registration failed.
 		pi.on("tool_call", async (event, ctx) => {
 			if (!LAUNCH_TOOLS.includes(event.toolName)) return undefined
-			// Under Kiro Crew a child would skip Crew's gate, so every launch is refused before anything else.
-			if (underCrew(env)) return { block: true, reason: CREW_REFUSAL }
 			const registration = await registrationFor(ctx.sessionManager.getSessionId())
 			if (registration.problems.length > 0) return { block: true, reason: notInForce(registration.problems) }
 			// A pi-subagents child registers nothing: pi-subagents forwards the inherited snapshot to its launches.
