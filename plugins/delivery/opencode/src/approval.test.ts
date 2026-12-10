@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { githubApproval, githubChecks, gitlabApproval, gitlabChecks } from "./approval.ts"
+import { githubApproval, githubChecks, gitlabApproval, gitlabChecks, readApproval } from "./approval.ts"
+import type { CliResult } from "./forge-adapter.ts"
 
 const HEAD = "0123456789abcdef0123456789abcdef01234567"
 const OLD = "1111111111111111111111111111111111111111"
@@ -39,6 +40,95 @@ describe("githubApproval", () => {
   test("a payload without the arrays refuses", () => {
     expect(githubApproval({}, HEAD).ok).toBe(false)
     expect(githubApproval(null, HEAD).ok).toBe(false)
+  })
+
+  test("on a bot's PR the bot never approves itself, even when passed as a writer", () => {
+    const payload = { author: { login: "app/renovate", is_bot: true }, reviews: [], comments: [{ author: { login: "renovate[bot]" }, body: `VERDICT: APPROVE ${HEAD}` }] }
+    expect(githubApproval(payload, HEAD, new Set(["renovate[bot]"])).ok).toBe(false)
+  })
+})
+
+describe("readApproval on a bot-authored PR", () => {
+  const bound = {
+    forge: "github" as const,
+    cliRepo: "github.com/o/r",
+    nameWithOwner: "o/r",
+    forgeHost: "github.com",
+    number: "13",
+    head: HEAD,
+    env: {},
+    timeoutMs: 1000,
+  }
+  const ok = (value: unknown): CliResult => ({ ok: true, exitCode: 0, stdout: JSON.stringify(value), stderr: "" })
+  const botPr = (...comments: { login: string; body: string }[]) => ({
+    author: { login: "app/renovate", is_bot: true },
+    reviews: [],
+    comments: comments.map(({ login, body }) => ({ author: { login }, body })),
+  })
+  /** Answers the PR view with `pr`, and each permission read from `permissions` (login to permission or a failed read). */
+  function runner(pr: unknown, permissions: Record<string, string | CliResult>) {
+    const asked: string[] = []
+    const run = (argv: string[]): CliResult => {
+      if (argv[1] === "pr" && argv[2] === "view") return ok(pr)
+      const who = /^repos\/o\/r\/collaborators\/(.+)\/permission$/.exec(argv[2] ?? "")?.[1]
+      if (argv[1] === "api" && who !== undefined) {
+        asked.push(decodeURIComponent(who))
+        const answer = permissions[decodeURIComponent(who)] ?? "none"
+        return typeof answer === "string" ? ok({ permission: answer }) : answer
+      }
+      throw new Error(`unexpected ${argv.join(" ")}`)
+    }
+    return { run, asked }
+  }
+
+  test("a writer's VERDICT comment naming the head approves", async () => {
+    const { run, asked } = runner(botPr({ login: "srobroek", body: `VERDICT: APPROVE\nReviewed ${HEAD}.` }), { srobroek: "admin" })
+    expect(await readApproval(run, bound)).toEqual({
+      ok: true,
+      evidence: { kind: "verdict-comment", reviewer: "srobroek", commit: HEAD, botAuthor: "app/renovate" },
+    })
+    expect(asked).toEqual(["srobroek"])
+  })
+
+  test("the bot's own VERDICT comment does not count, and its permission is never read", async () => {
+    for (const login of ["app/renovate", "renovate[bot]", "Renovate"]) {
+      const { run, asked } = runner(botPr({ login, body: `VERDICT: APPROVE ${HEAD}` }), { [login]: "admin" })
+      const result = await readApproval(run, bound)
+      expect(result).toEqual({
+        ok: false,
+        reason: `approval: observed 0 APPROVED review(s), none for head ${HEAD}, and no "VERDICT: APPROVE" comment naming it by an account with write access (the PR author app/renovate is a bot, so its own comments do not count); expected an approval artifact on the PR for the exact head`,
+      })
+      expect(asked).toEqual([])
+    }
+  })
+
+  test("a writer's VERDICT comment naming another head does not count", async () => {
+    const { run, asked } = runner(botPr({ login: "srobroek", body: `VERDICT: APPROVE\nReviewed ${OLD}.` }), { srobroek: "admin" })
+    expect((await readApproval(run, bound)).ok).toBe(false)
+    expect(asked).toEqual([])
+  })
+
+  test("a VERDICT comment from an account without write access does not count", async () => {
+    for (const permission of ["read", "none"]) {
+      const { run, asked } = runner(botPr({ login: "visitor", body: `VERDICT: APPROVE ${HEAD}` }), { visitor: permission })
+      expect((await readApproval(run, bound)).ok).toBe(false)
+      expect(asked).toEqual(["visitor"])
+    }
+  })
+
+  test("a failed permission read refuses and says so", async () => {
+    const failed: CliResult = { ok: true, exitCode: 1, stdout: "", stderr: "HTTP 502" }
+    const { run } = runner(botPr({ login: "srobroek", body: `VERDICT: APPROVE ${HEAD}` }), { srobroek: failed })
+    const result = await readApproval(run, bound)
+    expect(result.ok).toBe(false)
+    expect(result.ok ? "" : result.reason).toContain("collaborators/srobroek/permission --hostname github.com: observed exit 1, expected exit 0; stderr: HTTP 502")
+  })
+
+  test("on a human's PR the author's comment still counts and no permission is read", async () => {
+    const pr = { author: { login: "srobroek", is_bot: false }, reviews: [], comments: [{ author: { login: "srobroek" }, body: `VERDICT: APPROVE ${HEAD}` }] }
+    const { run, asked } = runner(pr, {})
+    expect(await readApproval(run, bound)).toEqual({ ok: true, evidence: { kind: "verdict-comment", reviewer: "srobroek", commit: HEAD } })
+    expect(asked).toEqual([])
   })
 })
 

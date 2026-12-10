@@ -26,11 +26,13 @@ export function login(holder: unknown): string | null {
 
 /**
  * Approval for exactly `head` from a `gh pr view --json author,reviews,comments` payload: an
- * `APPROVED` review whose `commit.oid` is the head. With `commentVerdict`, also a comment by the PR
- * author whose first line is `VERDICT: APPROVE` and whose body names the head (for a reviewer that
- * shares the author's account, which GitHub refuses to let approve).
+ * `APPROVED` review whose `commit.oid` is the head. With `commentVerdict`, also a comment whose first
+ * line is `VERDICT: APPROVE` and whose body names the head, for a reviewer GitHub will not let
+ * approve. On a human's PR that comment must come from the PR author (the reviewer shares the
+ * author's account). On a bot's PR (Renovate, github-actions) it must come from an account in
+ * `writers`, the commenters the caller found to have write or admin access, and never from the bot.
  */
-export function githubApproval(payload: unknown, head: string, options: { commentVerdict: boolean }): Precondition {
+export function githubApproval(payload: unknown, head: string, options: { commentVerdict: boolean; writers?: ReadonlySet<string> }): Precondition {
   const author = login(payload)
   const reviews = own(payload, "reviews")
   const comments = own(payload, "comments")
@@ -45,21 +47,65 @@ export function githubApproval(payload: unknown, head: string, options: { commen
     const oid = str(own(review, "commit"), "oid")?.trim().toLowerCase()
     if (oid === head) return { ok: true, evidence: { kind: "review", reviewer: login(review), commit: oid } }
   }
+  const bot = isBotAuthor(payload)
   if (options.commentVerdict && author !== null) {
     for (const comment of comments) {
-      if (login(comment) !== author) continue
-      const body = str(comment, "body") ?? ""
-      const first = body.split(/\r?\n/, 1)[0]?.trim() ?? ""
-      if (/^VERDICT:\s*APPROVE\b/.test(first) && body.toLowerCase().includes(head)) {
-        return { ok: true, evidence: { kind: "verdict-comment", reviewer: author, commit: head } }
-      }
+      const who = login(comment)
+      if (who === null || !approvesHead(str(comment, "body") ?? "", head)) continue
+      if (!bot && who === author) return { ok: true, evidence: { kind: "verdict-comment", reviewer: author, commit: head } }
+      if (bot && !isBotLogin(who) && account(who) !== account(author) && options.writers?.has(who.toLowerCase()))
+        return { ok: true, evidence: { kind: "verdict-comment", reviewer: who, commit: head, botAuthor: author } }
     }
   }
   const stale = reviews.filter((review) => str(review, "state") === "APPROVED").length
+  const comment = !options.commentVerdict
+    ? ""
+    : bot
+      ? `, and no "VERDICT: APPROVE" comment naming it by an account with write access (the PR author ${author} is a bot, so its own comments do not count)`
+      : ', and no author "VERDICT: APPROVE" comment naming it'
   return {
     ok: false,
-    reason: `approval: observed ${stale} APPROVED review(s), none for head ${head}${options.commentVerdict ? ', and no author "VERDICT: APPROVE" comment naming it' : ""}; expected an approval artifact on the PR for the exact head`,
+    reason: `approval: observed ${stale} APPROVED review(s), none for head ${head}${comment}; expected an approval artifact on the PR for the exact head`,
   }
+}
+
+/** Whether the PR in a `gh pr view --json author` payload was opened by a bot or GitHub App. */
+export function isBotAuthor(payload: unknown): boolean {
+  const author = own(payload, "author")
+  return own(author, "is_bot") === true || isBotLogin(str(author, "login") ?? "")
+}
+
+/**
+ * The commenters, other than the PR author and other bots, whose `VERDICT: APPROVE` comment names
+ * `head`: the accounts whose write access a caller reads before passing them to {@link githubApproval}
+ * as `writers` on a bot's PR. Lower-cased and deduplicated.
+ */
+export function verdictCommenters(payload: unknown, head: string): string[] {
+  const author = login(payload)
+  const comments = own(payload, "comments")
+  if (author === null || !Array.isArray(comments)) return []
+  const out = new Set<string>()
+  for (const comment of comments) {
+    const who = login(comment)
+    if (who === null || isBotLogin(who) || account(who) === account(author)) continue
+    if (approvesHead(str(comment, "body") ?? "", head)) out.add(who.toLowerCase())
+  }
+  return [...out]
+}
+
+/** `gh` shows a GitHub App author as `app/<slug>`; REST shows its account as `<slug>[bot]`. */
+function isBotLogin(name: string): boolean {
+  return name.startsWith("app/") || name.endsWith("[bot]")
+}
+
+/** One spelling for an account across `gh` and REST, so `app/renovate` and `renovate[bot]` compare equal. */
+function account(name: string): string {
+  return name.toLowerCase().replace(/^app\//, "").replace(/\[bot\]$/, "")
+}
+
+function approvesHead(body: string, head: string): boolean {
+  const first = body.split(/\r?\n/, 1)[0]?.trim() ?? ""
+  return /^VERDICT:\s*APPROVE\b/.test(first) && body.toLowerCase().includes(head)
 }
 
 /** GitHub checks for the PR head: every check passed or was skipped, and at least one ran. Pure: takes `gh pr checks --json name,state,bucket`. */

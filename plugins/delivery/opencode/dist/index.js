@@ -5120,22 +5120,53 @@ function githubApproval(payload, head, options) {
     if (oid === head)
       return { ok: true, evidence: { kind: "review", reviewer: login(review), commit: oid } };
   }
+  const bot = isBotAuthor(payload);
   if (options.commentVerdict && author !== null) {
     for (const comment of comments) {
-      if (login(comment) !== author)
+      const who = login(comment);
+      if (who === null || !approvesHead(str(comment, "body") ?? "", head))
         continue;
-      const body = str(comment, "body") ?? "";
-      const first = body.split(/\r?\n/, 1)[0]?.trim() ?? "";
-      if (/^VERDICT:\s*APPROVE\b/.test(first) && body.toLowerCase().includes(head)) {
+      if (!bot && who === author)
         return { ok: true, evidence: { kind: "verdict-comment", reviewer: author, commit: head } };
-      }
+      if (bot && !isBotLogin(who) && account(who) !== account(author) && options.writers?.has(who.toLowerCase()))
+        return { ok: true, evidence: { kind: "verdict-comment", reviewer: who, commit: head, botAuthor: author } };
     }
   }
   const stale = reviews.filter((review) => str(review, "state") === "APPROVED").length;
+  const comment = !options.commentVerdict ? "" : bot ? `, and no "VERDICT: APPROVE" comment naming it by an account with write access (the PR author ${author} is a bot, so its own comments do not count)` : ', and no author "VERDICT: APPROVE" comment naming it';
   return {
     ok: false,
-    reason: `approval: observed ${stale} APPROVED review(s), none for head ${head}${options.commentVerdict ? ', and no author "VERDICT: APPROVE" comment naming it' : ""}; expected an approval artifact on the PR for the exact head`
+    reason: `approval: observed ${stale} APPROVED review(s), none for head ${head}${comment}; expected an approval artifact on the PR for the exact head`
   };
+}
+function isBotAuthor(payload) {
+  const author = own2(payload, "author");
+  return own2(author, "is_bot") === true || isBotLogin(str(author, "login") ?? "");
+}
+function verdictCommenters(payload, head) {
+  const author = login(payload);
+  const comments = own2(payload, "comments");
+  if (author === null || !Array.isArray(comments))
+    return [];
+  const out = new Set;
+  for (const comment of comments) {
+    const who = login(comment);
+    if (who === null || isBotLogin(who) || account(who) === account(author))
+      continue;
+    if (approvesHead(str(comment, "body") ?? "", head))
+      out.add(who.toLowerCase());
+  }
+  return [...out];
+}
+function isBotLogin(name) {
+  return name.startsWith("app/") || name.endsWith("[bot]");
+}
+function account(name) {
+  return name.toLowerCase().replace(/^app\//, "").replace(/\[bot\]$/, "");
+}
+function approvesHead(body, head) {
+  const first = body.split(/\r?\n/, 1)[0]?.trim() ?? "";
+  return /^VERDICT:\s*APPROVE\b/.test(first) && body.toLowerCase().includes(head);
 }
 function pages(payload, pick) {
   if (!Array.isArray(payload))
@@ -5210,7 +5241,22 @@ function parse(argv, result, allowExit = false) {
     return { ok: false, reason: `${label}: observed unparseable output (exit ${result.exitCode}), expected JSON` };
   }
 }
-var githubApproval2 = (payload, head) => githubApproval(payload, head, { commentVerdict: true });
+var githubApproval2 = (payload, head, writers) => githubApproval(payload, head, { commentVerdict: true, writers });
+var WRITE_PERMISSIONS = new Set(["admin", "write"]);
+async function readWriters(run, bound, logins) {
+  const writers = new Set;
+  let failure;
+  const reads = logins.map(async (who) => {
+    const argv = ["gh", "api", `repos/${bound.nameWithOwner}/collaborators/${encodeURIComponent(who)}/permission`, "--hostname", bound.forgeHost];
+    const read = parse(argv, await run(argv, { timeoutMs: bound.timeoutMs, env: bound.env }));
+    if (!read.ok)
+      failure ??= read.reason;
+    else if (WRITE_PERMISSIONS.has(str(read.value, "permission") ?? ""))
+      writers.add(who);
+  });
+  await Promise.all(reads);
+  return { writers, failure };
+}
 function gitlabApproval(approvals, head) {
   const sha = str(approvals, "sha")?.trim().toLowerCase();
   if (own2(approvals, "approved") !== true)
@@ -5235,7 +5281,13 @@ async function readApproval(run, bound) {
   if (bound.forge === "github") {
     const argv = ["gh", "pr", "view", bound.number, "--repo", bound.cliRepo, "--json", "author,reviews,comments"];
     const payload = parse(argv, await run(argv, { timeoutMs: bound.timeoutMs, env: bound.env }));
-    return payload.ok ? githubApproval2(payload.value, bound.head) : payload;
+    if (!payload.ok)
+      return payload;
+    if (!isBotAuthor(payload.value))
+      return githubApproval2(payload.value, bound.head);
+    const { writers, failure } = await readWriters(run, bound, verdictCommenters(payload.value, bound.head));
+    const result = githubApproval2(payload.value, bound.head, writers);
+    return result.ok || failure === undefined ? result : { ok: false, reason: `${result.reason}; ${failure}` };
   }
   const project = encodeURIComponent(bound.nameWithOwner);
   const argv = [
@@ -6946,7 +6998,7 @@ var LAND_INPUT = {
     },
     requireApproval: {
       type: "boolean",
-      description: "Require an APPROVED review or a 'VERDICT: APPROVE' author comment for the exact head"
+      description: "Require an APPROVED review or a 'VERDICT: APPROVE' comment (the author's; a writer's on a bot PR) for the exact head"
     },
     requireGreenChecks: { type: "boolean", description: "Require every check on the head to pass" },
     queueWaitSeconds: { type: "integer", description: "Merge queue: seconds to wait for the merge, 0-3600; default 600" },

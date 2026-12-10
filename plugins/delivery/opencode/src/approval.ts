@@ -8,7 +8,16 @@
  * read, refuses: an unknown approval is not an approval.
  */
 
-import { commitChecks, githubChecks, own, type Precondition, githubApproval as sharedApproval, str } from "@srobroek/opencode-lib/pr-approval"
+import {
+  commitChecks,
+  githubChecks,
+  isBotAuthor,
+  own,
+  type Precondition,
+  githubApproval as sharedApproval,
+  str,
+  verdictCommenters,
+} from "@srobroek/opencode-lib/pr-approval"
 import type { CliResult, CliRunner } from "./forge-adapter.ts"
 
 export { githubChecks, type Precondition }
@@ -48,8 +57,34 @@ function parse(argv: readonly string[], result: CliResult, allowExit = false): P
   }
 }
 
-/** GitHub approval for exactly `head`: an `APPROVED` review of it, or the author's `VERDICT: APPROVE` comment naming it (GitHub refuses a self-approval). */
-export const githubApproval = (payload: unknown, head: string): Precondition => sharedApproval(payload, head, { commentVerdict: true })
+/**
+ * GitHub approval for exactly `head`: an `APPROVED` review of it, or a `VERDICT: APPROVE` comment naming it.
+ * The comment counts from the PR author (GitHub refuses a self-approval), or, on a bot's PR, from one of
+ * `writers`: the commenters `readApproval` found to have write or admin access.
+ */
+export const githubApproval = (payload: unknown, head: string, writers?: ReadonlySet<string>): Precondition =>
+  sharedApproval(payload, head, { commentVerdict: true, writers })
+
+/** Repository permissions that may approve a bot's PR by comment. */
+const WRITE_PERMISSIONS = new Set(["admin", "write"])
+
+/**
+ * The bot-PR verdict commenters with write or admin access, read from
+ * `collaborators/<login>/permission`. A failed read leaves that commenter out and is reported, so an
+ * unknown permission never approves.
+ */
+async function readWriters(run: CliRunner, bound: Bound, logins: readonly string[]): Promise<{ writers: Set<string>; failure?: string }> {
+  const writers = new Set<string>()
+  let failure: string | undefined
+  const reads = logins.map(async (who) => {
+    const argv = ["gh", "api", `repos/${bound.nameWithOwner}/collaborators/${encodeURIComponent(who)}/permission`, "--hostname", bound.forgeHost]
+    const read = parse(argv, await run(argv, { timeoutMs: bound.timeoutMs, env: bound.env }))
+    if (!read.ok) failure ??= read.reason
+    else if (WRITE_PERMISSIONS.has(str(read.value, "permission") ?? "")) writers.add(who)
+  })
+  await Promise.all(reads)
+  return { writers, failure }
+}
 
 /**
  * GitLab approval: the approvals endpoint reports `approved: true` and the merge
@@ -85,7 +120,13 @@ export async function readApproval(run: CliRunner, bound: Bound): Promise<Precon
   if (bound.forge === "github") {
     const argv = ["gh", "pr", "view", bound.number, "--repo", bound.cliRepo, "--json", "author,reviews,comments"]
     const payload = parse(argv, await run(argv, { timeoutMs: bound.timeoutMs, env: bound.env }))
-    return payload.ok ? githubApproval(payload.value, bound.head) : payload
+    if (!payload.ok) return payload
+    if (!isBotAuthor(payload.value)) return githubApproval(payload.value, bound.head)
+    // shortcut: write access is read when landing, not when the comment was posted; a reviewer who lost
+    // access since still counts. Guards an honest mistake, not a hostile writer.
+    const { writers, failure } = await readWriters(run, bound, verdictCommenters(payload.value, bound.head))
+    const result = githubApproval(payload.value, bound.head, writers)
+    return result.ok || failure === undefined ? result : { ok: false, reason: `${result.reason}; ${failure}` }
   }
   const project = encodeURIComponent(bound.nameWithOwner)
   const argv = [

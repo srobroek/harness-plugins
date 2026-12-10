@@ -31,6 +31,8 @@ Do not edit, write or commit; you are read-only by instruction. When the task na
      gh api repos/<owner>/<name>/issues/<n>/comments --paginate --slurp | jq --arg author <author login> --arg head <head> '[add // [] | .[] | select(.user.login == $author and ((.body | split("\n")[0]) | test("^\\s*VERDICT:\\s*APPROVE\\b")) and (.body | ascii_downcase | contains($head)))] | length'
      ```
 
+     On a bot's PR (`gh pr view <n> --json author` shows `is_bot: true`), select comments by any login other than the bot instead of `$author`, and count one only when `gh api repos/<owner>/<name>/collaborators/<login>/permission` reports `permission` `admin` or `write`. The bot's own comments never count.
+
      A count of at least 1 is the approval. Neither read is an approval when `reviewDecision` is `CHANGES_REQUESTED`.
    - Checks at the exact head: `gh api repos/<owner>/<name>/commits/<head>/check-runs --paginate` and `gh api repos/<owner>/<name>/commits/<head>/status`. At least one check exists, every check run is `completed` with conclusion `success`, `neutral` or `skipped`, and the combined status is `success` (or has no statuses).
    - The method is allowed: `gh api repos/<owner>/<name>` has `allow_squash_merge`, `allow_merge_commit` or `allow_rebase_merge` true for the method you chose.
