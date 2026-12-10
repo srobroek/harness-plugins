@@ -1,3 +1,9 @@
+## autopilot [2.2.0](https://github.com/srobroek/harness-plugins/compare/autopilot--v2.1.10...autopilot--v2.2.0) (2026-12-10)
+
+### Features
+
+* **parley:** restore the parley plugin and autopilot companion ([#476](https://github.com/srobroek/harness-plugins/issues/476)) ([4edec97](https://github.com/srobroek/harness-plugins/commit/4edec97c9d8260bf8c28cfa1a532b0a323b6136a))
+
 ## autopilot [2.1.10](https://github.com/srobroek/harness-plugins/compare/autopilot--v2.1.9...autopilot--v2.1.10) (2026-12-08)
 
 ### Bug Fixes
