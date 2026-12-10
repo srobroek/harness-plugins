@@ -16,6 +16,7 @@
     "LICENSE",
     "README.md",
     "_kit",
+    "agents",
     "extensions",
     "skills"
   ],
@@ -39,6 +40,11 @@
     ],
     "skills": [
       "./skills"
-    ]
+    ],
+    "subagents": {
+      "agents": [
+        "./agents"
+      ]
+    }
   }
 }
