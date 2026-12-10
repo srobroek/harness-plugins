@@ -1,3 +1,9 @@
+## debate [1.4.0](https://github.com/srobroek/harness-plugins/compare/debate--v1.3.3...debate--v1.4.0) (2026-12-10)
+
+### Features
+
+* **parley:** restore the parley plugin and autopilot companion ([#476](https://github.com/srobroek/harness-plugins/issues/476)) ([4edec97](https://github.com/srobroek/harness-plugins/commit/4edec97c9d8260bf8c28cfa1a532b0a323b6136a))
+
 ## debate [1.3.3](https://github.com/srobroek/harness-plugins/compare/debate--v1.3.2...debate--v1.3.3) (2026-12-08)
 
 ### Bug Fixes
