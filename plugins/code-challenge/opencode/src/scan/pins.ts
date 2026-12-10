@@ -24,7 +24,7 @@ export const PINS: Record<string, string> = {
   // renovate: datasource=pypi depName=lizard
   lizard: "1.26.1",
   // renovate: datasource=go depName=golang.org/x/tools
-  "golang.org/x/tools": "v0.53.0",
+  "golang.org/x/tools": "v0.54.0",
 }
 
 /** The pinned version of a package; a recipe naming an unpinned package is a programming error. */
