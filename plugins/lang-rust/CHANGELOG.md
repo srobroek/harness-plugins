@@ -1,3 +1,9 @@
+## lang-rust [0.14.0](https://github.com/srobroek/harness-plugins/compare/lang-rust--v0.13.1...lang-rust--v0.14.0) (2026-12-10)
+
+### Features
+
+* **parley:** restore the parley plugin and autopilot companion ([#476](https://github.com/srobroek/harness-plugins/issues/476)) ([4edec97](https://github.com/srobroek/harness-plugins/commit/4edec97c9d8260bf8c28cfa1a532b0a323b6136a))
+
 ## lang-rust [0.13.1](https://github.com/srobroek/harness-plugins/compare/lang-rust--v0.13.0...lang-rust--v0.13.1) (2026-12-05)
 
 ### Bug Fixes

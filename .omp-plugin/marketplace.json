@@ -110,7 +110,7 @@
       "name": "lang-rust",
       "description": "Rust skills: fmt, clippy and test checks, testing with nextest, proptest and insta, crates and workspaces, CI, sqlx persistence, Tauri and profiling.",
       "source": "./plugins/lang-rust/omp",
-      "version": "0.13.1",
+      "version": "0.14.0",
       "category": "development"
     },
     {
