@@ -2961,9 +2961,9 @@ function canonicalReceiptPath(raw, cwd, directory) {
   }
   return target;
 }
-var FOREIGN_HINT = "a worktree of a repository other than this session's is never read from here: run delivery_cleanup from a session in that repository";
+var FOREIGN_HINT = "a worktree of a repository other than this session's is never read from here: call delivery_cleanup repo=<owner>/<name> repoPath=<its clone> (or worktree=<its worktree>), or run delivery_cleanup from a session in that repository";
 function foreignRepository() {
-  return refuse2("worktree.owner", "a receipt or worktree of a repository other than this session's", "delivery_cleanup run from a session in that repository; a checkout of another repository is untrusted, so nothing was read or removed");
+  return refuse2("worktree.owner", "a receipt or worktree of a repository other than this session's", "delivery_cleanup repo=<owner>/<name> repoPath=<its clone> (or worktree=<its worktree>), or delivery_cleanup run from a session in that repository; a checkout of another repository is untrusted, so nothing was read or removed");
 }
 async function resolveReceipt(params, cwd, env, refReadMs, git, head) {
   const key = await repoKey(cwd, git, refReadMs);
@@ -3469,12 +3469,12 @@ async function cleanupDelivery(params, sessionCwd, deps = {}) {
     afterRemoval: coordination.afterRemoval,
     host: coordination.host,
     authorize: coordination.authorize ?? deps.authorize
-  });
+  }, sessionCwd);
 }
 function uncoordinatedReason(repo, root) {
   return `repo: observed ${JSON.stringify(repo.trim())}, a repository other than this session's, with no coordination given for its lane claims, holds and denials; run delivery_cleanup from a session in ${root}, or through the delivery tool, which coordinates there; nothing was removed`;
 }
-async function cleanupInRepository(params, cwd, deps) {
+async function cleanupInRepository(params, cwd, deps, invocationCwd = cwd) {
   const { signal } = deps;
   const bounds = { ...CLEANUP_BOUNDS, ...deps.bounds };
   const commit = deps.run ?? runCli;
@@ -3554,8 +3554,9 @@ async function cleanupInRepository(params, cwd, deps) {
   if (typeof receipt.pr.mergeCommitOid !== "string" || receipt.pr.mergeCommitOid.trim() === "") {
     return refuse2("pr.mergeCommitOid", receipt.pr.mergeCommitOid, "a non-empty merge commit oid before cleanup");
   }
-  if (invocationInsideTarget(cwd, receipt.worktree.path)) {
-    return refuse2("worktree.invocationCwd", cwd, `a directory outside the worktree this call would remove (${receipt.worktree.path}, resolved to ${physicalPath(receipt.worktree.path)})`);
+  const inside = [invocationCwd, cwd].find((dir) => invocationInsideTarget(dir, receipt.worktree.path));
+  if (inside !== undefined) {
+    return refuse2("worktree.invocationCwd", inside, `a directory outside the worktree this call would remove (${receipt.worktree.path}, resolved to ${physicalPath(receipt.worktree.path)})`);
   }
   const path = receipt.worktree.path;
   const settle = async (failure) => {
@@ -3978,19 +3979,24 @@ var schema = (value) => value;
 
 // plugins/delivery/pi-src/delivery-cleanup.ts
 var LOCK_OWNER = "delivery (pi)";
-var UNRESOLVED_COMMON = "worktree.held: observed the git common directory could not be resolved, expected a coordination store; nothing was removed";
-function otherRepositoryReason(root) {
-  return `repo: observed ${JSON.stringify(root)}, a checkout of a repository other than this session's; the pi delivery_cleanup removes only worktrees of the session's own repository, so run it from a session in that repository; nothing was removed`;
+function commonDriftReason(root, verified, observed) {
+  return `worktree.held: observed the git common directory of ${JSON.stringify(root)} as ${JSON.stringify(observed)}, expected ${JSON.stringify(verified)}, the one verified when the cleanup was retargeted there; nothing was removed`;
 }
+var UNRESOLVED_COMMON = "worktree.held: observed the git common directory could not be resolved, expected a coordination store; nothing was removed";
 var DESCRIPTION = `Remove a landed PR's worktree and local branch in this repository after proving its landing receipt.
-` + "Explicit calls only: no retry and no background cleanup. Recomputes the ledger classification at the canonical root, " + "proves the PR merged at the recorded head from the receipt's own remote, checks every receipt bead is closed with metadata.merge_sha equal to the merge (read-only bd show), " + "and refuses the worktree it runs from, a dirty tree or unpushed commits, a worktree a lane claims or background work holds, and a receipt or worktree of another repository. " + "Under the worktree lock every delivery remover takes, it then removes the worktree (git worktree remove, no force), runs git branch -d, verifies four absences and writes a continuation receipt. It asks nothing.";
+` + "Explicit calls only: no retry and no background cleanup. Another repository needs repo with repoPath (a clone whose remote names it) or worktree; cleanup then runs in that clone, under its own lane claims, holds and lock. " + "Recomputes the ledger classification at the canonical root, " + "proves the PR merged at the recorded head from the receipt's own remote, checks every receipt bead is closed with metadata.merge_sha equal to the merge (read-only bd show), " + "and refuses the worktree it runs from, a dirty tree or unpushed commits, a worktree a lane claims or background work holds, and a receipt or worktree of another repository named without repo. " + "Under the worktree lock every delivery remover takes, it then removes the worktree (git worktree remove, no force), runs git branch -d, verifies four absences and writes a continuation receipt. It asks nothing.";
 function removalBlock(common, worktree, now) {
   return ownershipDeferral(ownershipOf(readClaim(common, worktree))) ?? holdsState(common, worktree, now);
 }
-function sessionCoordination(cwd, deps = {}) {
+function sessionCoordination(cwd, deps = {}, verified) {
   const now = deps.now ?? Date.now;
   const lock = { sessionID: LOCK_OWNER, now, ...deps.lock };
-  const common = async () => (await repositoryContext(cwd, deps.observe))?.commonDir ?? null;
+  const common = async () => {
+    const observed = (await repositoryContext(cwd, deps.observe))?.commonDir ?? null;
+    if (verified !== undefined && observed !== verified)
+      return { reason: commonDriftReason(cwd, verified, observed) };
+    return observed === null ? { reason: UNRESOLVED_COMMON } : { dir: observed };
+  };
   let spellings = [];
   const receiptsRoot = () => receiptDirectory(deps.cleanup?.env ?? process.env);
   let inRemoval = false;
@@ -4020,18 +4026,20 @@ function sessionCoordination(cwd, deps = {}) {
       return blocked;
     },
     proofSection: async (worktree, read) => {
-      const dir = await common();
-      if (dir === null)
-        return { ok: false, reason: UNRESOLVED_COMMON };
+      const resolved = await common();
+      if ("reason" in resolved)
+        return { ok: false, reason: resolved.reason };
+      const { dir } = resolved;
       const outcome = await lockedWorktreeRead(dir, worktree, lock, read);
       if (outcome.locked)
         return outcome.value;
       return { ok: false, reason: `worktree.held: observed ${outcome.reason}, expected no competing remover; nothing was removed` };
     },
     removalSection: async (worktree, run) => {
-      const dir = await common();
-      if (dir === null)
-        return { ok: false, reason: UNRESOLVED_COMMON };
+      const resolved = await common();
+      if ("reason" in resolved)
+        return { ok: false, reason: resolved.reason };
+      const { dir } = resolved;
       const outcome = await lockedWorktreeRemoval(dir, worktree, lock, {
         recheck: async () => removalBlock(dir, worktree, now()),
         remove: async () => {
@@ -4049,12 +4057,15 @@ function sessionCoordination(cwd, deps = {}) {
       return { ok: false, reason: `worktree.held: observed ${outcome.reason}, expected no owner, hold or competing remover; nothing was removed` };
     },
     authorize: async ({ worktree }) => {
-      const dir = await common();
-      const deferred = dir === null ? undefined : explicitDeferral(ownershipOf(readClaim(dir, worktree)));
+      const resolved = await common();
+      const deferred = "reason" in resolved ? undefined : explicitDeferral(ownershipOf(readClaim(resolved.dir, worktree)));
       if (deferred !== undefined)
         throw new CleanupDeferred(deferred);
     },
-    coordinate: async ({ root }) => ({ ok: false, reason: otherRepositoryReason(root) })
+    coordinate: async ({ common: verified, root }) => {
+      const { coordinate: _nested, ...bound } = sessionCoordination(root, deps, verified);
+      return bound;
+    }
   };
 }
 async function runCleanup(params, cwd, signal, deps = {}, gitlabHosts = []) {
@@ -4085,8 +4096,8 @@ export {
   DESCRIPTION,
   UNRESOLVED_COMMON,
   cleanupTool,
+  commonDriftReason,
   delivery as default,
-  otherRepositoryReason,
   removalBlock,
   runCleanup,
   sessionCoordination

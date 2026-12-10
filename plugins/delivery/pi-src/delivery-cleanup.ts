@@ -1,12 +1,15 @@
 // The pi extension of delivery: one tool, `delivery_cleanup`, for an explicit call in the session's
-// own repository. It runs the OpenCode plugin's `cleanupDelivery` (`opencode/src/cleanup.ts`) with
+// repository, or in another repository's clone named by `repo` with `repoPath` or `worktree`. It runs
+// the OpenCode plugin's `cleanupDelivery` (`opencode/src/cleanup.ts`) with
 // its proofs, removal and continuation receipt, under the on-disk worktree lock every delivery
 // remover and `subagent-worktree` take (`@srobroek/opencode-lib/worktree-locks`). The input
 // contract and the result text come from `opencode/src/cleanup-tool.ts`, which the OpenCode tool
 // uses too.
 //
-// There is no retry, no background or post-land cleanup and no clone registry: a receipt or
-// worktree of another repository is refused. Nothing here prompts, so a session without a UI (a
+// There is no retry, no background or post-land cleanup and no clone registry. A cleanup of another
+// repository runs in that clone under the same coordination bound to its git common directory (its
+// lane claims, holds and removal lock); a receipt or worktree of another repository named without
+// `repo` is refused. Nothing here prompts, so a session without a UI (a
 // subagent) runs it the same way; OMP's approval mode decides whether to ask before the call.
 //
 // The settings, the result form and the schema cast come from `./host.ts`, which `delivery_land`
@@ -38,19 +41,20 @@ import { callGitlabHosts, schema, toToolResult } from "./host.ts"
 /** The lease owner written into the lock record. Diagnostic only: the lock is the same one every remover takes. */
 const LOCK_OWNER = "delivery (pi)"
 
+/** Why a retargeted cleanup stops when the clone's git common directory is no longer the one verified. */
+export function commonDriftReason(root: string, verified: string, observed: string | null): string {
+  return `worktree.held: observed the git common directory of ${JSON.stringify(root)} as ${JSON.stringify(observed)}, expected ${JSON.stringify(verified)}, the one verified when the cleanup was retargeted there; nothing was removed`
+}
+
 export const UNRESOLVED_COMMON =
   "worktree.held: observed the git common directory could not be resolved, expected a coordination store; nothing was removed"
 
-/** Why a cleanup of another repository's checkout is refused. */
-export function otherRepositoryReason(root: string): string {
-  return `repo: observed ${JSON.stringify(root)}, a checkout of a repository other than this session's; the pi delivery_cleanup removes only worktrees of the session's own repository, so run it from a session in that repository; nothing was removed`
-}
-
 export const DESCRIPTION =
   "Remove a landed PR's worktree and local branch in this repository after proving its landing receipt.\n" +
-  "Explicit calls only: no retry and no background cleanup. Recomputes the ledger classification at the canonical root, " +
+  "Explicit calls only: no retry and no background cleanup. Another repository needs repo with repoPath (a clone whose remote names it) or worktree; cleanup then runs in that clone, under its own lane claims, holds and lock. " +
+  "Recomputes the ledger classification at the canonical root, " +
   "proves the PR merged at the recorded head from the receipt's own remote, checks every receipt bead is closed with metadata.merge_sha equal to the merge (read-only bd show), " +
-  "and refuses the worktree it runs from, a dirty tree or unpushed commits, a worktree a lane claims or background work holds, and a receipt or worktree of another repository. " +
+  "and refuses the worktree it runs from, a dirty tree or unpushed commits, a worktree a lane claims or background work holds, and a receipt or worktree of another repository named without repo. " +
   "Under the worktree lock every delivery remover takes, it then removes the worktree (git worktree remove, no force), runs git branch -d, verifies four absences and writes a continuation receipt. It asks nothing."
 
 /**
@@ -81,13 +85,23 @@ type SessionCoordination = Required<Pick<CleanupDeps, "proofSection" | "removalS
  * The coordination of a cleanup in the session's repository at `cwd`. The proofs and the removal run
  * under the worktree's on-disk lock in the repository's git common directory; under it, before the
  * removal, the lane claim and the background-work records are read fresh. `authorize` prompts
- * nobody: it defers a worktree a lane owns to that owner. Another repository is refused.
+ * nobody: it defers a worktree a lane owns to that owner. Another repository's clone (`coordinate`)
+ * gets the same coordination, bound to that clone's root.
  */
-export function sessionCoordination(cwd: string, deps: Pick<PiCleanupDeps, "lock" | "observe" | "now" | "cleanup"> = {}): SessionCoordination {
+export function sessionCoordination(
+  cwd: string,
+  deps: Pick<PiCleanupDeps, "lock" | "observe" | "now" | "cleanup"> = {},
+  verified?: string,
+): SessionCoordination {
   const now = deps.now ?? Date.now
   const lock: LockOptions = { sessionID: LOCK_OWNER, now, ...deps.lock }
   // Observed on every use, like the OpenCode plugin's: a checkout can move between calls.
-  const common = async (): Promise<string | null> => (await repositoryContext(cwd, deps.observe))?.commonDir ?? null
+  // A retargeted cleanup passes the common directory it verified; an observation that differs fails closed.
+  const common = async (): Promise<{ dir: string } | { reason: string }> => {
+    const observed = (await repositoryContext(cwd, deps.observe))?.commonDir ?? null
+    if (verified !== undefined && observed !== verified) return { reason: commonDriftReason(cwd, verified, observed) }
+    return observed === null ? { reason: UNRESOLVED_COMMON } : { dir: observed }
+  }
   // The other verified spellings of the worktree (the receipt's own), handed over by the final check.
   let spellings: readonly string[] = []
   const receiptsRoot = () => receiptDirectory(deps.cleanup?.env ?? process.env)
@@ -122,15 +136,17 @@ export function sessionCoordination(cwd: string, deps: Pick<PiCleanupDeps, "lock
       return blocked
     },
     proofSection: async (worktree, read) => {
-      const dir = await common()
-      if (dir === null) return { ok: false, reason: UNRESOLVED_COMMON }
+      const resolved = await common()
+      if ("reason" in resolved) return { ok: false, reason: resolved.reason }
+      const { dir } = resolved
       const outcome = await lockedWorktreeRead(dir, worktree, lock, read)
       if (outcome.locked) return outcome.value
       return { ok: false, reason: `worktree.held: observed ${outcome.reason}, expected no competing remover; nothing was removed` }
     },
     removalSection: async (worktree, run) => {
-      const dir = await common()
-      if (dir === null) return { ok: false, reason: UNRESOLVED_COMMON }
+      const resolved = await common()
+      if ("reason" in resolved) return { ok: false, reason: resolved.reason }
+      const { dir } = resolved
       const outcome = await lockedWorktreeRemoval(dir, worktree, lock, {
         recheck: async () => removalBlock(dir, worktree, now()),
         // The store's lease is taken by the final check, after the proofs, and let go here when the removal ends
@@ -149,12 +165,15 @@ export function sessionCoordination(cwd: string, deps: Pick<PiCleanupDeps, "lock
       return { ok: false, reason: `worktree.held: observed ${outcome.reason}, expected no owner, hold or competing remover; nothing was removed` }
     },
     authorize: async ({ worktree }) => {
-      // An unresolved common directory is refused by the removal section that follows.
-      const dir = await common()
-      const deferred = dir === null ? undefined : explicitDeferral(ownershipOf(readClaim(dir, worktree)))
+      // An unresolved or drifted common directory is refused by the removal section that follows.
+      const resolved = await common()
+      const deferred = "reason" in resolved ? undefined : explicitDeferral(ownershipOf(readClaim(resolved.dir, worktree)))
       if (deferred !== undefined) throw new CleanupDeferred(deferred)
     },
-    coordinate: async ({ root }) => ({ ok: false, reason: otherRepositoryReason(root) }),
+    coordinate: async ({ common: verified, root }) => {
+      const { coordinate: _nested, ...bound } = sessionCoordination(root, deps, verified)
+      return bound
+    },
   }
 }
 

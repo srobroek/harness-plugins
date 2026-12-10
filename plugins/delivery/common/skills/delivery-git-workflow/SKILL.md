@@ -43,7 +43,7 @@ An ambiguous or contradictory policy is a hold, not permission to guess. Pass th
 2. When the receipt's `beads.ledgerActive` is true, run the `bd update` and `bd close` commands from the result's `next`, children before parents (a merge-queue bead first).
 3. Close the beads first. Then call `delivery_cleanup` while `next` still lists it. Never remove a worktree or delete a branch by hand.
    - In OpenCode, `delivery_land` already runs cleanup when the ledger is inactive (result `cleanup.ok`). With an active ledger, delivery retries it when your turn ends once the beads are closed, so close them before you stop. Delivery cleans up a landing of another repository in that clone and honors that repository's claims and denials. To clean up by hand, pass `delivery_cleanup` the `repo` and `repoPath` from `next`.
-   - In pi, no cleanup runs after the land, and nothing retries it. Pi's `delivery_cleanup` cleans up only the session's repository. Clean up a landing of another repository from a session in that clone.
+   - In pi, no cleanup runs after the land, and nothing retries it. For a landing of another repository, pass `delivery_cleanup` the `repo` and `repoPath` from `next`; it runs in that clone.
 
 - WH-1: cleanup of a landed branch belongs to the agent that merged it; with no merging agent live, the main agent owns it.
 - A receipt for a branch whose worktree still exists means cleanup has not finished: call `delivery_cleanup`. When other landings are open in the repository, pass `pr` or `worktree`: cleanup refuses an ambiguous choice and lists the candidates. It accepts a worktree at the reviewed head whatever its branch is called, and counts a worktree that is already gone as cleaned.

@@ -44,9 +44,9 @@
 
 ## `delivery_cleanup` refuses another repository or a changed worktree
 
-- **Symptom:** `worktree.owner: observed "a receipt or worktree of a repository other than this session's"`, `a checkout of a repository other than this session's` (pi) or `worktree.marker: observed`
-- **Cause:** The receipt or worktree belongs to a different repository, or the registered worktree's `.git` is now a symlink, FIFO or a file naming another repository. No Git ran in it.
-- **Fix:** In OpenCode, pass `repo` and `repoPath` (the receipt's `repo.canonicalRoot`) so cleanup runs in that clone. In either harness, you can run `delivery_cleanup` from a session there. Pi's tool cleans up only the session's repository. For `worktree.marker`, inspect the worktree's `.git` by hand and do not run Git in it until it names this repository's `worktrees/` directory.
+- **Symptom:** `worktree.owner: observed "a receipt or worktree of a repository other than this session's"` or `worktree.marker: observed`
+- **Cause:** The receipt or worktree belongs to a different repository and no `repo` named it, or the registered worktree's `.git` is now a symlink, FIFO or a file naming another repository. No Git ran in it.
+- **Fix:** Pass `repo` and `repoPath` (the receipt's `repo.canonicalRoot`) so cleanup runs in that clone; this works in OpenCode and pi. You can also run `delivery_cleanup` from a session there. For `worktree.marker`, inspect the worktree's `.git` by hand and do not run Git in it until it names this repository's `worktrees/` directory.
 
 ## `delivery_cleanup` in another repository refuses on its project
 

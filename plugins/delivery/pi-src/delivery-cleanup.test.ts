@@ -13,7 +13,7 @@ import { CLEANUP_INPUT, CLEANUP_OUTPUT } from "../opencode/src/cleanup-tool.ts"
 import { type CliResult, type CliRunner, runCli, SAFE_GIT_ARGS } from "../opencode/src/forge-adapter.ts"
 import { buildReceipt, type LandingReceipt, receiptDirectory, repoKey, repositoryContext, writeReceipt } from "../opencode/src/landing-receipt.ts"
 import pkg from "../package.json" with { type: "json" }
-import delivery, { type CleanupTool, cleanupTool, DESCRIPTION, otherRepositoryReason, type PiCleanupDeps } from "./delivery-cleanup.ts"
+import delivery, { type CleanupTool, cleanupTool, commonDriftReason, DESCRIPTION, type PiCleanupDeps, sessionCoordination } from "./delivery-cleanup.ts"
 import { deliverySettings } from "./host.ts"
 
 // Each test builds real Git repositories (a bare remote, a checkout, a linked worktree, a merge)
@@ -396,16 +396,89 @@ describe("an explicit cleanup in the session's repository", () => {
   })
 })
 
-describe("another repository is refused", () => {
-  test("repo and repoPath naming another clone: refused, and nothing is removed", async () => {
+describe("another repository, named by repoPath or worktree", () => {
+  // The session runs in repository A; the PR landed in B (`owner/repo`, the fixture's `main`).
+  const session = (f: Landed) => checkout(f.root, "session").main
+
+  test("repo and repoPath naming B's clone: the cleanup runs in that clone and removes the worktree and branch", async () => {
     const f = await landed("other-clone")
-    const { main: other } = checkout(f.root, "other")
-    const result = await call(cleanupTool(deps(f, { [other]: "other/repo" })), { repo: "other/repo", repoPath: other }, context(f.main, false))
-    expect(result.output).toEqual({ ok: false, reason: otherRepositoryReason(other) })
+    const a = session(f)
+    const result = await call(cleanupTool(deps(f, { [a]: "session/repo" })), { repo: "owner/repo", repoPath: f.main, pr: 17 }, context(a, false))
+    expect(result.output).toMatchObject({ ok: true, alreadyCleaned: false, branch: f.branch, worktree: f.linked })
+    expect(existsSync(f.linked)).toBe(false)
+    expect(branchExists(f)).toBe(false)
+  })
+
+  test("repo and worktree naming B's worktree: the cleanup runs in B and removes it", async () => {
+    const f = await landed("other-worktree-named")
+    const a = session(f)
+    const result = await call(cleanupTool(deps(f, { [a]: "session/repo" })), { repo: "owner/repo", worktree: f.linked }, context(a, false))
+    expect(result.output).toMatchObject({ ok: true, alreadyCleaned: false, branch: f.branch, worktree: f.linked })
+    expect(existsSync(f.linked)).toBe(false)
+  })
+
+  test("a lane claim in B's common directory defers the cleanup to its owner, untouched", async () => {
+    const f = await landed("other-claimed")
+    const a = session(f)
+    const common = (await repositoryContext(f.main))?.commonDir as string
+    writeClaim(common, { directory: f.linked, branch: f.branch, sessionID: "lane", parentID: "lead", createdAt: 1 })
+    const result = await call(cleanupTool(deps(f, { [a]: "session/repo" })), { repo: "owner/repo", repoPath: f.main, pr: 17 }, context(a, false))
+    expect(result.output).toEqual({ ok: true, deferred: "owned by subagent-worktree lane; removed by its owner once finished" })
     expect(existsSync(f.linked)).toBe(true)
   })
 
-  test("a worktree of another repository: refused, and nothing in it is removed", async () => {
+  test("background work held in B's common directory refuses the removal", async () => {
+    const f = await landed("other-held")
+    const a = session(f)
+    const common = (await repositoryContext(f.main))?.commonDir as string
+    setHold(common, f.linked, "s1", [{ kind: "bash", id: "b1" }], Date.now())
+    const result = await call(cleanupTool(deps(f, { [a]: "session/repo" })), { repo: "owner/repo", repoPath: f.main, pr: 17 }, context(a, false))
+    expect(result.text).toStartWith("delivery_cleanup refused: worktree.held: observed session s1 has 1 background job(s) running (bash b1)")
+    expect(existsSync(f.linked)).toBe(true)
+  })
+
+  test("repoPath whose remotes do not name repo: refused, and nothing is removed", async () => {
+    const f = await landed("other-mismatch")
+    const a = session(f)
+    const result = await call(cleanupTool(deps(f, { [a]: "session/repo" })), { repo: "else/repo", repoPath: f.main, pr: 17 }, context(a, false))
+    expect(result.output.ok).toBe(false)
+    expect(result.output.reason).toStartWith('repoPath: observed')
+    expect(existsSync(f.linked)).toBe(true)
+  })
+
+  test("a session directory inside B's landed worktree: refused before any removal, nothing changed", async () => {
+    const f = await landed("other-inside")
+    // Session repository A is a nested checkout inside the worktree the cleanup would remove.
+    const { main: nested } = checkout(f.linked, "nested")
+    const result = await call(cleanupTool(deps(f, { [nested]: "session/repo" })), { repo: "owner/repo", repoPath: f.main, pr: 17 }, context(nested, false))
+    expect(result.output.ok).toBe(false)
+    expect(result.output.reason).toStartWith(`worktree.invocationCwd: observed ${JSON.stringify(nested)}`)
+    expect(existsSync(f.linked)).toBe(true)
+    expect(branchExists(f)).toBe(true)
+    expect(existsSync(join(nested, "base.txt"))).toBe(true)
+  })
+
+  test("a coordination bound to a verified common directory fails closed when the clone now resolves to another one", async () => {
+    const f = await landed("other-drift")
+    const a = session(f)
+    const verified = join(f.root, "elsewhere.git")
+    const coordination = await sessionCoordination(a).coordinate({ common: verified, root: f.main })
+    if ("ok" in coordination) throw new Error(`expected hooks, got ${coordination.reason}`)
+    const observed = (await repositoryContext(f.main))?.commonDir as string
+    const reason = commonDriftReason(f.main, verified, observed)
+    let ran = 0
+    const proof = await coordination.proofSection?.(f.linked, async () => ++ran)
+    const removal = await coordination.removalSection?.(f.linked, async () => {
+      ran++
+      return { ok: false, reason: "must not run" }
+    })
+    expect(proof).toEqual({ ok: false, reason })
+    expect(removal).toEqual({ ok: false, reason })
+    expect(ran).toBe(0)
+    expect(existsSync(f.linked)).toBe(true)
+  })
+
+  test("a worktree of another repository without repo: refused, and nothing in it is removed", async () => {
     const f = await landed("other-worktree")
     const { main: other } = checkout(f.root, "other")
     const foreign = join(f.root, "foreign")

@@ -835,14 +835,14 @@ function canonicalReceiptPath(raw: string, cwd: string, directory: string): stri
 }
 
 const FOREIGN_HINT =
-  "a worktree of a repository other than this session's is never read from here: run delivery_cleanup from a session in that repository"
+  "a worktree of a repository other than this session's is never read from here: call delivery_cleanup repo=<owner>/<name> repoPath=<its clone> (or worktree=<its worktree>), or run delivery_cleanup from a session in that repository"
 
 /** The refusal for a target repository other than the session's; nothing in the target was read. */
 function foreignRepository(): CleanupFailure {
   return refuse(
     "worktree.owner",
     "a receipt or worktree of a repository other than this session's",
-    "delivery_cleanup run from a session in that repository; a checkout of another repository is untrusted, so nothing was read or removed",
+    "delivery_cleanup repo=<owner>/<name> repoPath=<its clone> (or worktree=<its worktree>), or delivery_cleanup run from a session in that repository; a checkout of another repository is untrusted, so nothing was read or removed",
   )
 }
 
@@ -1592,16 +1592,21 @@ export async function cleanupDelivery(
   const coordination = await deps.coordinate({ common: target.commonDir, root: target.cwd })
   if (isFailure(coordination)) return coordination
   const { coordinate: _session, ...shared } = deps
-  return cleanupInRepository({ ...rest, repo }, target.cwd, {
-    ...shared,
+  return cleanupInRepository(
+    { ...rest, repo },
+    target.cwd,
+    {
+      ...shared,
     proofSection: coordination.proofSection,
     removalSection: coordination.removalSection,
     finalCheck: coordination.finalCheck,
     beforeRemoval: coordination.beforeRemoval,
     afterRemoval: coordination.afterRemoval,
-    host: coordination.host,
-    authorize: coordination.authorize ?? deps.authorize,
-  })
+      host: coordination.host,
+      authorize: coordination.authorize ?? deps.authorize,
+    },
+    sessionCwd,
+  )
 }
 
 /** Why another repository's cleanup is refused when no coordination for it was given. */
@@ -1609,10 +1614,15 @@ function uncoordinatedReason(repo: string, root: string): string {
   return `repo: observed ${JSON.stringify(repo.trim())}, a repository other than this session's, with no coordination given for its lane claims, holds and denials; run delivery_cleanup from a session in ${root}, or through the delivery tool, which coordinates there; nothing was removed`
 }
 
+/**
+ * `cwd` is the repository root every Git read runs in; `invocationCwd` is where the call was
+ * made from (the session directory), which differs once the cleanup is retargeted to another clone.
+ */
 async function cleanupInRepository(
   params: Omit<DeliveryCleanupParams, "repoPath">,
   cwd: string,
   deps: CleanupDeps,
+  invocationCwd: string = cwd,
 ): Promise<CleanupResult> {
   const { signal } = deps
   const bounds: CleanupBounds = { ...CLEANUP_BOUNDS, ...deps.bounds }
@@ -1714,10 +1724,12 @@ async function cleanupInRepository(
   }
   // Before any observation, and long before the irreversible step: a call from inside
   // its own target can neither remove it safely nor verify the removal afterwards.
-  if (invocationInsideTarget(cwd, receipt.worktree.path as string)) {
+  // Both directories count: the session's own and, once retargeted, the clone the reads run in.
+  const inside = [invocationCwd, cwd].find((dir) => invocationInsideTarget(dir, receipt.worktree.path as string))
+  if (inside !== undefined) {
     return refuse(
       "worktree.invocationCwd",
-      cwd,
+      inside,
       `a directory outside the worktree this call would remove (${receipt.worktree.path}, resolved to ${physicalPath(receipt.worktree.path as string)})`,
     )
   }

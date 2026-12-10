@@ -269,11 +269,12 @@ With no input at all it picks the only uncleaned landing, or refuses and lists t
 Given only `repo`, it looks at that repository's landings alone. It picks the only uncleaned
 one, else the only cleaned one, so an open landing in another repository does not hide it.
 
-A receipt or worktree of another repository fails before any Git command runs in it.
-So does a `repo` of another repository: once a remote of the clone you name with
-`repoPath` or `worktree` is shown to name `repo`, the tool refuses. That repository's
-lane claims, holds and bead ledger can't be read from this session. Run
-`delivery_cleanup` from a session in that repository instead.
+A receipt or worktree of another repository named without `repo` fails before any Git
+command runs in it. A `repo` of another repository is accepted once a remote of the
+clone you name with `repoPath` or `worktree` is shown to name `repo`: the cleanup then
+runs in that clone, under that repository's lane claims, holds and removal lock, and
+reads its bead ledger. On pi and OpenCode the call is
+`delivery_cleanup repo=<owner>/<name> repoPath=<clone>` (or `worktree=<its worktree>`).
 
 Before it removes the worktree, cleanup asks the operating system which processes still use it (a
 process started with `setsid` can outlive its job; `nohup` only ignores `SIGHUP` and stays in the job's process
@@ -476,10 +477,9 @@ The pi package (`@srobroek/pi-delivery`, `plugins/delivery/pi`) ships these part
   - The shepherd hands back the exact `delivery_land` inputs and the target clone,
     and the orchestrator passes them to the interactive session as a progress report.
   - The interactive lead then runs `delivery_land` itself and confirms the merge.
-  - Pi's `delivery_cleanup` refuses another repository from the current session.
-    So the lead then opens an interactive session rooted in the target clone and runs
-    the receipt's bead close-out there. After that it calls `delivery_cleanup` with
-    the exact receipt.
+  - The lead then runs the receipt's bead close-out in the target clone and calls
+    `delivery_cleanup` with the exact receipt plus `repo` and `repoPath` (the target
+    clone), as `next` lists them; the cleanup runs in that clone.
   - Both agents are told never to merge or clean up from the shell: no
     `gh pr merge`, `glab mr merge`, `git worktree remove` or branch deletion. This is
     a workflow guard, not a sandbox. Both agents keep `bash`, so nothing stops such a
@@ -548,11 +548,12 @@ The pi tools differ from the OpenCode tools in these ways:
 - No cleanup runs after a land, and nothing retries one. Call `delivery_cleanup` while
   `next` lists it.
 - Pi keeps no clone registry. The tools do not see OpenCode sessions in a worktree.
-- `delivery_cleanup` cleans up only the session's own repository. It refuses a `repo`
-  and `repoPath` that name another clone. It also refuses a receipt or worktree of
-  another repository.
+- `delivery_cleanup` cleans up the session's repository, or another repository's clone
+  named by `repo` with `repoPath` or a `worktree` of it. It refuses a receipt or worktree
+  of another repository named without `repo`.
 - `delivery_land` can land a PR of another repository through `repoPath` or a
-  `worktree` of that repository. Clean up that landing from a session in that clone.
+  `worktree` of that repository. Clean up that landing with the `delivery_cleanup repo=... repoPath=...`
+  call its `next` lists.
 - The `authorize` step of `delivery_cleanup` defers a lane-owned worktree and calls no
   UI. A session without a UI runs it the same way.
 
