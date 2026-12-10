@@ -1,3 +1,9 @@
+## delivery [1.4.2](https://github.com/srobroek/harness-plugins/compare/delivery--v1.4.1...delivery--v1.4.2) (2026-12-10)
+
+### Bug Fixes
+
+* **delivery:** name the bead-first next step on a missing-bead refusal ([7b465d9](https://github.com/srobroek/harness-plugins/commit/7b465d94e5ebf733aff3234771d661dc4875546d))
+
 ## delivery [1.4.1](https://github.com/srobroek/harness-plugins/compare/delivery--v1.4.0...delivery--v1.4.1) (2026-12-10)
 
 ### Bug Fixes
