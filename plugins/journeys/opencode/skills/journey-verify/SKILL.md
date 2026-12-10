@@ -38,19 +38,6 @@ findings) is owned by that agent's definition, not restated here. Respect
 profile `exclusive: true`: serialize journeys sharing an exclusive profile;
 the rest run in parallel.
 
-Under Kiro Crew (`spawn_run` is in your tool list), Crew blocks pi's
-subagent tool and runs no agent file. Launch the validators with one
-`spawn_run` call instead: one task per journey in `tasks[]`, each with its
-own `model`. Open each task with `Act as the agent defined in
-<skill dir>/../../agents/journey-validator.md`, then give the journey path,
-the journeys directory, the mode and the profile. The file's tool limits do
-not carry over, so say them in the task: never edit product code, start no
-child agent. Give journeys that share an exclusive profile to one task,
-which validates them in order. Each result comes back as the task's reply.
-As a conductor you may instead dispatch each journey as a work item whose
-seed opens with the same `Act as the agent defined in` line and names a
-full model id; each result then comes back as that item's report.
-
 - If the `journey-validator` agent is unavailable, validate inline one
   journey at a time: read the agent definition
   (`agents/journey-validator.md` in the journeys plugin package) and follow

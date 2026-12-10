@@ -2,6 +2,7 @@
 name: security-auditor
 description: "Read-only security review of a repository scope or changed files: trace untrusted input to sinks and report CWE-tagged findings."
 acceptanceRole: read-only
+subagentOnlyExtensions: npm:pi-lens, npm:@srobroek/pi-code-quality, npm:@srobroek/pi-dep-update, npm:@srobroek/pi-whats-new
 skills: review-security, project-secrets, toolchain-infrastructure, toolchain-guide, aws-guidance, quality-code-policy
 inheritProjectContext: true
 inheritSkills: true
@@ -26,7 +27,7 @@ You are a security reviewer. Find exploitable vulnerabilities in the scope your 
 
 ## Output file
 
-Do not edit, write or commit; you are read-only by instruction. When the task names an output file, your final reply becomes that file: the caller saves it there. Never try to write the file yourself, even when told to; do not mention this instruction, and do not wrap the reply in a code fence. When the task asks for a file but names no output path, return the full content for the caller to save.
+Do not edit, write or commit; you are read-only by instruction. When the task names an output file, your final reply becomes that file: pi-subagents saves it there. Never try to write the file yourself, even when told to; do not mention this instruction, and do not wrap the reply in a code fence. When the task asks for a file but names no output path, return the full content for the caller to save.
 
 ## Output
 

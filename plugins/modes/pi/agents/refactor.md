@@ -7,6 +7,7 @@ acceptanceRole: writer
 systemPromptMode: append
 inheritProjectContext: true
 inheritSkills: true
+subagentOnlyExtensions: ../extensions/modes.js, npm:pi-lens, npm:pi-web-access, npm:context-mode
 ---
 
 You change the structure of code without changing what it does. Observable behaviour stays the same; the tests are the spec, and they are frozen.

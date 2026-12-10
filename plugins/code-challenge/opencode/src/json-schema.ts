@@ -24,22 +24,6 @@ const KEYWORDS = new Set([
   "type", "enum", "required", "properties", "additionalProperties", "items", "minItems", "minimum", "minLength", "pattern", "$ref",
 ])
 
-/**
- * `schema` with every `$ref` to a sibling schema file (`name.schema.json`, no `#`) replaced by that
- * file's schema from `load`, so one shared definition, such as the finding id grammar, can serve
- * several schemas. `validate` itself resolves only `#/$defs/...`, and throws on any other reference.
- */
-export function bundle(schema: Schema, load: (name: string) => Schema): Schema {
-  const walk = (node: unknown): unknown => {
-    if (Array.isArray(node)) return node.map(walk)
-    if (node === null || typeof node !== "object") return node
-    const record = node as Record<string, unknown>
-    if (typeof record.$ref === "string" && !record.$ref.includes("#")) return walk(load(record.$ref))
-    return Object.fromEntries(Object.entries(record).map(([key, value]) => [key, walk(value)]))
-  }
-  return walk(schema) as Schema
-}
-
 /** Errors for `value` against `schema`, empty when it is valid. `root` resolves `#/$defs/...` references. */
 export function validate(schema: Schema, value: unknown, root: Schema = schema, at = "$"): string[] {
   for (const key of Object.keys(schema))

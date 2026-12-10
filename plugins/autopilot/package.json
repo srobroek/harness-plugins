@@ -20,6 +20,11 @@
     },
     "companions": [
       {
+        "package": "pi-subagents",
+        "for": "the subagent tool that runs the run's write lanes and reviewers",
+        "required": true
+      },
+      {
         "package": "@srobroek/pi-beads-enforcer",
         "for": "the bd gates and per-session actors the lanes' bead claims rely on"
       }

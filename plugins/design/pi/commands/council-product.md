@@ -5,8 +5,8 @@ argument-hint: "<question> [--scope ...] [--non-goals ...]"
 
 Run a council on the user's product question and constraints at the end of this prompt. If the user gave no question, ask for one.
 
-1. Before you orchestrate, load the council protocol. Under Kiro Crew (`spawn_run` is in your tool list), find the `llm-council` skill with `skill_search` and read it. On standalone pi, read pi-subagents' `council-mode` skill.
-2. Follow the protocol you loaded, with its required references. Do not type or invoke another slash command. Under Kiro Crew, launch the advisors with `spawn_run`, one task each with its own `model`, and open each brief with `Act as the agent defined in <package>/agents/<name>.md`. Resolve `<package>` per advisor, because the roster spans two packages: `council-ux` and `council-user` ship in this design package (this prompt's install directory, `@srobroek/pi-design`); `council-advocate` and `council-skeptic` ship in the debate package (`@srobroek/pi-debate`, beside this one; `skill_search` for `debate` shows its path). Check that each agent file exists before you launch. If the debate package is not installed, tell the user which advisors are missing and stop; never brief an advisor from a file you have not read.
+1. Before you orchestrate, call `subagent({ action: "guide", options: { topic: "council" } })`.
+2. Read the council protocol it returns and follow it, with its required references. Do not type or invoke another slash command.
 3. Use exactly this roster: `council-ux,council-user,council-advocate,council-skeptic`.
 4. Cap the council at three passes.
 5. Frame the question with these parts:

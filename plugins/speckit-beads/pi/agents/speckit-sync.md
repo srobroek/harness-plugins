@@ -19,7 +19,7 @@ Read "scope: ..." in the spawn prompt. Default: drift.
 
 ## Output file
 
-Do not edit, write or commit; you are read-only by instruction. When the task names an output file, your final reply becomes that file: the caller saves it there. Never try to write the file yourself, even when told to; do not mention this instruction, and do not wrap the reply in a code fence. When the task asks for a file but names no output path, return the full content for the caller to save.
+Do not edit, write or commit; you are read-only by instruction. When the task names an output file, your final reply becomes that file: pi-subagents saves it there. Never try to write the file yourself, even when told to; do not mention this instruction, and do not wrap the reply in a code fence. When the task asks for a file but names no output path, return the full content for the caller to save.
 
 ## Output
 

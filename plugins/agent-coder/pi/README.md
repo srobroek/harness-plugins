@@ -44,9 +44,9 @@ It spawns no subagents. When it needs helpers (a broad lookup, a decided mechani
 edit, a long command, a debug pass or a review), it asks its supervisor once, as a
 decision request with one `DELEGATE <agent>: <task>` line per helper, each naming a
 cheap tier, the inputs and the output it wants. The supervisor runs the helpers and
-answers with one reply. Under Kiro Crew the request is a `work_report` with `status: "question"` when
-the coder is bound to a work item, and otherwise its final reply, which the caller
-answers with `spawn_continue`.
+answers with one reply. Under pi-subagents the request is a `contact_supervisor` call
+with `reason: "need_decision"`, answered by one `subagent_supervisor` reply. The same
+rule works on a Herdr saved machine, where pi-subagents refuses nested delegation.
 Without a reachable supervisor, the coder does the work itself or names the helpers it
 needs in its report.
 
@@ -108,7 +108,7 @@ Pi `coder` carries no `tools` list, so its tool selection is unset: the child ge
 - Test reports (`@srobroek/pi-code-quality`): `quality_test_summarize` and `quality_test_compare`.
 - Dependency work (`@srobroek/pi-dep-update` and `@srobroek/pi-whats-new`): `dep_scan`, `dep_apply` and `version_gap_scan`.
 - Web research (`pi-web-access`): `web_search`, `fetch_content`, `get_search_content` and `source_check`.
-- MCP (`context7`): Kiro Crew passes its `context7` server to the session as `mcp__context7__resolve_library_id` and `mcp__context7__query_docs`; pi itself loads no MCP here. Add the server in Crew (`request_server`) if those tools are missing.
+- MCP (`context7`): no longer selected by the agent (a selection lives only in the `tools` list). With `tools` omitted a foreground child still gets it from `mcp.json`. An explicit `tools` override must name `mcp:context7` for the whole server, or `mcp:context7/<tool>` for one tool (verified in harness-plugins-pous.6).
 
 Required companion packages: `pi-subagents`, `pi-lens`, `pi-web-access`, `@srobroek/pi-code-quality`, `@srobroek/pi-dep-update`, and `@srobroek/pi-whats-new`.
 
@@ -135,6 +135,7 @@ This package works with these pi packages. Install them next to it.
 
 | Package | Required | For | Install |
 | --- | --- | --- | --- |
+| `pi-subagents` | yes | the subagent tool | `pi install npm:pi-subagents` |
 | `pi-lens` | yes | code-intelligence tools for the subagent | `pi install npm:pi-lens` |
 | `pi-web-access` | yes | web search and fetch tools for the subagent | `pi install npm:pi-web-access` |
 | `@srobroek/pi-code-quality` | yes | read-only test report analysis tools | `pi install npm:@srobroek/pi-code-quality` |

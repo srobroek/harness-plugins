@@ -1785,6 +1785,10 @@ var package_default = {
     discrepancies: "pi (and OMP, which loads the pi bundles) gets delivery_land, delivery_approve (a one-merge grant held in the pi process, for a run with no person at the terminal), an explicit delivery_cleanup for the session's repository, the delivery-git-workflow skill, and the orchestrator and shepherd agents: a merge asks the user first and is refused without a UI or in RPC mode unless a delivery_approve grant covers it. The agents have neither tool: the shepherd checks read-only that a PR is ready to land, and the interactive lead runs delivery_land and then delivery_cleanup in the target clone. No cleanup runs after a land, and there is no retry or clone registry. The other five agents and delivery-fan-out are OpenCode only.",
     companions: [
       {
+        package: "pi-subagents",
+        for: "the orchestrator and shepherd agents and the orchestrator's subagent tool"
+      },
+      {
         package: "pi-web-access",
         for: "the orchestrator's web tools",
         required: true

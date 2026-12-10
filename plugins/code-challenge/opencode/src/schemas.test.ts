@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { bundle, type Schema, validate } from "./json-schema.ts"
+import { type Schema, validate } from "./json-schema.ts"
 import { LENSES, PHASES } from "./lenses.ts"
 
 const references = join(import.meta.dir, "..", "..", "common", "skills", "code-challenge", "references")
-const load = (name: string): Schema => bundle(JSON.parse(readFileSync(join(references, name), "utf8")) as Schema, load)
+const load = (name: string) => JSON.parse(readFileSync(join(references, name), "utf8")) as Schema
 
 const report = load("report.schema.json")
 const decision = load("decisions.schema.json")
@@ -141,17 +141,9 @@ describe("shipped JSON schemas", () => {
     expect(validate(schema, { list: new Array(300_000).fill(1) })).toHaveLength(300_000)
   })
 
-  test("both schemas take the finding id from finding-id.schema.json, and only from there", () => {
-    const raw = (name: string) => readFileSync(join(references, name), "utf8")
-    expect(JSON.parse(raw("report.schema.json")).$defs.finding.properties.id).toEqual({ $ref: "finding-id.schema.json" })
-    expect(JSON.parse(raw("decisions.schema.json")).properties.finding_id).toEqual({ $ref: "finding-id.schema.json" })
-    for (const name of ["report.schema.json", "decisions.schema.json"]) expect(raw(name)).not.toContain("^F")
-    expect(() => validate({ $ref: "finding-id.schema.json" }, "F1")).toThrow("unresolved reference")
-  })
-
-  test("schemas.md links every schema file, and they sit beside it", () => {
+  test("schemas.md links both schema files, and they sit beside it", () => {
     const text = readFileSync(join(references, "schemas.md"), "utf8")
-    for (const name of ["report.schema.json", "decisions.schema.json", "finding-id.schema.json"]) {
+    for (const name of ["report.schema.json", "decisions.schema.json"]) {
       expect(text).toContain(`(${name})`)
       expect(existsSync(join(dirname(join(references, "schemas.md")), name))).toBe(true)
     }

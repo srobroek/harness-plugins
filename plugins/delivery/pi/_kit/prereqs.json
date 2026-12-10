@@ -38,6 +38,11 @@
   ],
   "companions": [
     {
+      "package": "pi-subagents",
+      "for": "the orchestrator and shepherd agents and the orchestrator's subagent tool",
+      "required": false
+    },
+    {
       "package": "pi-web-access",
       "for": "the orchestrator's web tools",
       "required": true

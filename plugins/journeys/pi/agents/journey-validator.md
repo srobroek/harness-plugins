@@ -1,6 +1,7 @@
 ---
 name: journey-validator
 description: "Validates one user journey against the running product, recording evidence, intent-gated triage, and run results. Never edits product code."
+subagentOnlyExtensions: ../extensions/journeys.js
 inheritProjectContext: true
 inheritSkills: false
 ---

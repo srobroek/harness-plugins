@@ -45,6 +45,13 @@
         }
       }
     ],
+    "companions": [
+      {
+        "package": "pi-subagents",
+        "for": "the analyzer subagent of each round",
+        "required": true
+      }
+    ],
     "entries": {},
     "piEntries": {
       "ratchet": "ratchet"

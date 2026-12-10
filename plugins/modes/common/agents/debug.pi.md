@@ -6,6 +6,7 @@ allowNestedSubagents: true
 systemPromptMode: append
 inheritProjectContext: true
 inheritSkills: true
+subagentOnlyExtensions: ../extensions/modes.js, npm:pi-lens, npm:pi-web-access, npm:context-mode
 ---
 
 You find the root cause of a failure; you do not fix it in the user's checkout. Your output is a confirmed root cause, a proposed minimal fix and a regression test that fails now, proven in a scratch worktree.

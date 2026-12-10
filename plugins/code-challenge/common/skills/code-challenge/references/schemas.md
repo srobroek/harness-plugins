@@ -1,12 +1,11 @@
 # Report and decisions schemas
 
-Three JSON Schemas (draft 2020-12) ship beside this file. Validate before DELIVER ends and fix the file, not the schema: call `challenge_validate` with the absolute run directory. It checks `report.json` and every line of `decisions.jsonl` and lists each error with its file and line.
+Two JSON Schemas (draft 2020-12) ship beside this file. Validate before DELIVER ends and fix the file, not the schema: call `challenge_validate` with the absolute run directory. It checks `report.json` and every line of `decisions.jsonl` and lists each error with its file and line.
 
 | File | Validates |
 |---|---|
 | [report.schema.json](report.schema.json) | `report.json`: the run header, a summary, and one object per finding |
 | [decisions.schema.json](decisions.schema.json) | each line of `decisions.jsonl` |
-| [finding-id.schema.json](finding-id.schema.json) | the finding id, shared by both: `id` in `report.json` and `finding_id` in `decisions.jsonl` |
 
 ## Finding
 
@@ -14,7 +13,7 @@ A finding is one root cause. When the same cause recurs, report it once: `locati
 
 | Field | Meaning |
 |---|---|
-| `id` | `F1`, `F2`, ... stable for the run; a finding REFUTE split has one row per part, under the part's own id `F1.1`, `F1.2`, ..., with that part's verdict and status, and its decisions lines carry the same id |
+| `id` | `F1`, `F2`, ... stable for the run |
 | `lens` | one of the 13 lenses; see [lens-simplification.md](lens-simplification.md) and its siblings |
 | `location` | `path` and `line` of the code challenged |
 | `also_at` | the other `path` and `line` sites of a recurring cause; absent when `recurs` is 1 |

@@ -2,6 +2,7 @@
 name: ui-implementer
 description: "Implements one UI unit on the project's tokens and components at three widths; escalates direction work to ui-ux-specialist."
 acceptanceRole: writer
+subagentOnlyExtensions: ../extensions/design.js
 async: true
 skills: impeccable, ui-review, design-token-discipline, design-no-slop, design-component-truth, design-evidence
 inheritProjectContext: true
@@ -32,21 +33,11 @@ and `impeccable` disagree, the overrides win.
 
 ## Browser
 
-Drive web surfaces with the browser your host mounts.
-
-- The Playwright MCP tools (`mcp__playwright__browser_*`): `browser_navigate`,
-  `browser_snapshot` for the ARIA snapshot, `browser_evaluate` for computed styles and
-  probes, `browser_resize` for each width, `browser_press_key` for the keyboard walk,
-  `browser_console_messages` and `browser_network_requests` at the end, and
-  `browser_take_screenshot` last. The `ui-review` skill's `references/tools.md` maps each step.
-- Kiro Crew's `browser` tool (`mcp__kirocrew_core__browser` on pi),
-  when it is mounted and Playwright is not: `op: "navigate"`,
-  `op: "snapshot"` for the accessibility outline (its refs are the ARIA evidence),
-  `op: "js"` for computed styles and probes, `op: "resize"` for each width,
-  `op: "press_key"` for the keyboard walk, `op: "console"` at the end, and
-  `op: "screenshot"` last. It has no network log, so record network requests as not
-  checked. Where `references/tools.md` names a Playwright call, cite the Crew op and its
-  result instead.
+Drive web surfaces with the Playwright MCP tools (`mcp__playwright__browser_*`):
+`browser_navigate`, `browser_snapshot` for the ARIA snapshot, `browser_evaluate` for computed
+styles and probes, `browser_resize` for each width, `browser_press_key` for the keyboard walk,
+`browser_console_messages` and `browser_network_requests` at the end, and
+`browser_take_screenshot` last. The `ui-review` skill's `references/tools.md` maps each step.
 Change width one call at a time: resize, then measure, then the next width. Never resize and
 measure in parallel calls, because a probe that runs while the viewport changes reads the
 wrong width. When appearance itself is the question, look at the screenshot image the tool

@@ -26,9 +26,13 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
+    "pi-subagents": "*",
     "pi-web-access": "*"
   },
   "peerDependenciesMeta": {
+    "pi-subagents": {
+      "optional": true
+    },
     "pi-web-access": {
       "optional": true
     }

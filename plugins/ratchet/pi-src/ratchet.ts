@@ -54,19 +54,6 @@ const text = (o: Outcome) => ({ content: [{ type: "text" as const, text: o.text 
 
 const SUBAGENT_CAP_REASON = "This ratchet run has stop.max_usd, and a subagent's cost cannot be measured, so subagents are blocked. Under a spend cap the analysis runs in this session; remove max_usd to use subagents."
 
-const CREW_CHILD_CAP_REASON =
-  "This ratchet run has stop.max_usd, and a Kiro Crew child's cost (spawn_run, workflow_run, task_run and the like) cannot be measured here, so Crew children are blocked. Run the analysis in this session, or remove max_usd. Do not start the child through another tool or a wrapper; ask the user if the run needs one."
-
-/**
- * Kiro Crew MCP tools that start, continue or wake a model turn outside this session (pi names an MCP tool
- * `mcp__<server>__<tool>`): spawns, steers and continues, workflows and their author, task runs, new or messaged
- * sessions, and cron jobs that run or arm an agent turn. Taken from the Crew tool docs (kiro_crew 0.14.2.6).
- */
-const CREW_CHILD_TOOL = /^mcp__kirocrew[\w-]*__(spawn_run|spawn_sub_agents|spawn_continue|spawn_steer|workflow_run|workflow_rerun_subtree|workflow_author|task_run|session_create|session_send|cron_add|cron_trigger|cron_resume)$/
-
-/** True when a tool call starts Kiro Crew child work, whose spend this session never sees. Status and list tools are not launches. */
-export const isCrewChildLaunch = (toolName: string): boolean => CREW_CHILD_TOOL.test(toolName)
-
 const isCost = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0
 
 /** Sum `usage.cost` over results and their children and steps, as pi-subagents' sumResultsCost does; undefined when none reports one. */
@@ -531,11 +518,9 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     const input = (event as { input?: { path?: string; command?: string } }).input
     // Under a spend cap a child's cost cannot be measured, so no child starts: the analysis runs in this session.
     if (name === "ratchet_init" && hasCapInput(input)) capInitPending = true
-    if (name === "subagent" || isCrewChildLaunch(name)) {
+    if (name === "subagent") {
       try {
-        const capped = capInitPending || (active?.spending() && active.hasSpendCap())
-        if (name !== "subagent" && capped) return { block: true, reason: CREW_CHILD_CAP_REASON }
-        if (name === "subagent" && !isReadOnlySubagentCall(input) && capped) return { block: true, reason: SUBAGENT_CAP_REASON }
+        if (!isReadOnlySubagentCall(input) && (capInitPending || (active?.spending() && active.hasSpendCap()))) return { block: true, reason: SUBAGENT_CAP_REASON }
       } catch {
         // No readable run: nothing to protect.
       }

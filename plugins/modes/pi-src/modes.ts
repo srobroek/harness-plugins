@@ -1,6 +1,6 @@
 /**
  * The modes extension for pi. It guards the `debug`, `refactor` and `concept` agents that pi-subagents
- * launches (when this package is installed) and adds `/mode`, which puts the
+ * launches (each loads this file through `subagentOnlyExtensions`) and adds `/mode`, which puts the
  * main session in one of those roles. Every decision is in `policy.ts`; this file reads the session,
  * keeps `/mode`'s state on the branch, and applies verdicts. OMP copies the bundle too, so it imports
  * only types from the host packages.

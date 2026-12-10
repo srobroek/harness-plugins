@@ -36,6 +36,11 @@
       "scope": "global",
       "companions": [
         {
+          "package": "pi-subagents",
+          "for": "the subagent tool",
+          "required": true
+        },
+        {
           "package": "pi-lens",
           "for": "code-intelligence tools for the subagent",
           "required": true
@@ -131,6 +136,11 @@
       "scope": "global",
       "companions": [
         {
+          "package": "pi-subagents",
+          "for": "the subagent tool",
+          "required": true
+        },
+        {
           "package": "pi-lens",
           "for": "code-intelligence and structural-edit tools for the subagent",
           "required": true
@@ -184,6 +194,11 @@
       },
       "scope": "global",
       "companions": [
+        {
+          "package": "pi-subagents",
+          "for": "the subagent tool",
+          "required": true
+        },
         {
           "package": "pi-lens",
           "for": "code-intelligence tools for the subagent",
@@ -560,6 +575,11 @@
       "scope": "global",
       "companions": [
         {
+          "package": "pi-subagents",
+          "for": "the subagent tool that runs the run's write lanes and reviewers",
+          "required": true
+        },
+        {
           "package": "@srobroek/pi-beads-enforcer",
           "for": "the bd gates and per-session actors the lanes' bead claims rely on",
           "required": false
@@ -757,8 +777,8 @@
       "companions": [
         {
           "package": "pi-subagents",
-          "for": "the subagent tool in standalone pi; Kiro Crew uses spawn_run",
-          "required": false
+          "for": "the subagent tool",
+          "required": true
         },
         {
           "package": "pi-lens",
@@ -915,7 +935,7 @@
     {
       "name": "child-gates",
       "version": "1.0.4",
-      "description": "Standalone pi only: registers the safety and Beads gate packages in every native pi-subagents child, and refuses a launch whose gates are not in force. Under Kiro Crew it refuses Pi's subagent tool and names spawn_run.",
+      "description": "Registers the safety and Beads gate packages in every native pi-subagents child, and refuses a launch whose gates are not in force.",
       "category": "development",
       "harnesses": {
         "pi": {
@@ -1116,7 +1136,14 @@
           "mcp": []
         }
       },
-      "scope": "global"
+      "scope": "global",
+      "companions": [
+        {
+          "package": "pi-subagents",
+          "for": "council advisors and the council protocol",
+          "required": true
+        }
+      ]
     },
     {
       "name": "delivery",
@@ -1205,6 +1232,11 @@
         }
       ],
       "companions": [
+        {
+          "package": "pi-subagents",
+          "for": "the orchestrator and shepherd agents and the orchestrator's subagent tool",
+          "required": false
+        },
         {
           "package": "pi-web-access",
           "for": "the orchestrator's web tools",
@@ -1393,6 +1425,11 @@
       ],
       "companions": [
         {
+          "package": "pi-subagents",
+          "for": "the design agents, /design-review and /council-product",
+          "required": true
+        },
+        {
           "package": "pi-web-access",
           "for": "web search and fetch in ui-ux-specialist, design-critic and a11y-auditor",
           "required": true
@@ -1567,7 +1604,7 @@
     {
       "name": "herdr-core",
       "version": "1.1.2",
-      "description": "Standalone pi only: opens pi-subagents inspectors in an hc side terminal under Herdr desktop, on this machine or a remote hc machine.",
+      "description": "Opens pi-subagents inspectors in an hc side terminal under Herdr desktop, on this machine or a remote hc machine.",
       "category": "development",
       "harnesses": {
         "pi": {
@@ -2434,6 +2471,13 @@
           "install": {
             "url": "https://gitlab.com/gitlab-org/cli"
           }
+        }
+      ],
+      "companions": [
+        {
+          "package": "pi-subagents",
+          "for": "the analyzer subagent of each round",
+          "required": true
         }
       ]
     },

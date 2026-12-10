@@ -30,19 +30,6 @@ Pi `mechanic` lists the skills OpenCode allows it and inherits no other skill.
 
 pi-lens keeps `ast_grep_*` tools inactive until `pi_lens_activate_tools` runs; they are available starting the next turn. Call `lsp_navigation` rename, rename_file and codeAction with `apply: false` to get the planned edits, check every target path is inside your working directory, then apply them with the edit/write tools.
 
-## Launching
-
-Set the model on every launch; a mechanical edit suits a cheap model. Pick the Kiro Crew launcher by the shape of the work:
-
-| Work | Kiro Crew |
-|---|---|
-| One edit | `spawn_run` with `task` and `model` |
-| Independent edits in parallel | `spawn_run` with `tasks[]`, a `model` per task |
-| Phases with reruns (edit, check, fix) | `workflow_run` |
-| Edit on a remote host | `session_create` with `crew` and `work_item`, from the owner's conductor only |
-
-Kiro Crew does not load these Pi agent files. Put the agent's rules and the `VERDICT` reply format in the task text.
-
 ## Install
 Install the Pi package from npm:
 

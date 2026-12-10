@@ -669,10 +669,6 @@ The launch receipt means pending, not verified. Before reporting successful comp
 
 This path requires fresh context and the local single-worker session layout used by pi-subagents 0.90.0. Custom session directories, separate agent contracts, workflows, remote execution and other hosts are outside this check. The enforcer does not parse completion notices or count a progress checkpoint as permission to close a bead. Unmarked calls keep their existing behavior.
 
-#### Kiro Crew
-
-Under Kiro Crew, a child starts through `spawn_run` (one child or `tasks[]`), `session_create` (when present) or `workflow_run`, not through `subagent`. The enforcer watches only `subagent` calls, so neither handoff check above runs for those children. Start the task with the same `Bead: FULL_ID` line and tell the child to post its progress record on that bead under its own actor. Before you report the work done, run `beads-guide/work_check.py progress` yourself against the ledger. Set `model` on every launch.
-
 These parts stay OpenCode-only:
 
 - claim tracking and lease heartbeats

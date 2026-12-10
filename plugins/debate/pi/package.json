@@ -15,6 +15,7 @@
     "CHANGELOG.md",
     "LICENSE",
     "README.md",
+    "_kit",
     "agents",
     "commands",
     "skills"
@@ -23,7 +24,18 @@
     "access": "public",
     "provenance": true
   },
+  "peerDependencies": {
+    "pi-subagents": "*"
+  },
+  "peerDependenciesMeta": {
+    "pi-subagents": {
+      "optional": true
+    }
+  },
   "pi": {
+    "extensions": [
+      "./_kit/prereqs.ts"
+    ],
     "skills": [
       "./skills"
     ],

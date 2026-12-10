@@ -37,11 +37,10 @@ A skill you already have with the same name wins over the plugin's copy.
 pi install npm:@srobroek/pi-debate
 ```
 
-Under Kiro Crew, the council runs through Crew's `llm-council` skill in adversarial mode, one
-advisor per model family.
+The pi package needs `pi-subagents`, which runs the council. Install it beside the package.
 
 For a consequential or contested decision, the `debate` skill hands the finished two-sided
-analysis to a council of independent advisors for critique. The default roster is
+analysis to a pi-subagents council for independent critique. The default roster is
 `council-advocate`, `council-skeptic` and `council-pragmatist`. An architecture decision adds
 `council-architect`, and a security decision adds `council-security`. The council runs at most three
 passes. The skill treats the council memo as evidence and still writes the conditional verdict.
@@ -70,3 +69,11 @@ They pin no model. Set one per advisor in `~/.pi/agent/settings.json`, replacing
   }
 }
 ```
+
+## Works with
+
+This package works with these pi packages. Install them next to it.
+
+| Package | Required | For | Install |
+| --- | --- | --- | --- |
+| `pi-subagents` | yes | council advisors and the council protocol | `pi install npm:pi-subagents` |

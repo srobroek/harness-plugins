@@ -122,7 +122,7 @@ Not on pi: the `delivery_land` merge source, session reminders, and the `disable
 
 pi passes no options to an extension. This one reads only `gitWrappers`, from the `trunk-dev` key of pi's user settings, `~/.pi/agent/settings.json` (or `settings.json` under `PI_CODING_AGENT_DIR`), for example `{ "trunk-dev": { "gitWrappers": ["git", "<wrapper>"] } }`. The extension ignores a project's `.pi/settings.json`, so a repository cannot change which commands the advisories treat as git. Without the key, the advisories treat only `git` as git. A `trunk-dev` value that is not an object leaves only `git` and warns at session start. So does a `settings.json` that is unreadable or not valid JSON.
 
-On standalone pi, pi-subagents' foreground children do not load the parent's extensions ([required host extensions](https://github.com/nicobailon/pi-subagents/blob/main/docs/agents.md#required-host-extensions)). List this extension for every child in `~/.pi/agent/settings.json`, with the path where pi installed this repository:
+pi-subagents' foreground children do not load the parent's extensions ([required host extensions](https://github.com/nicobailon/pi-subagents/blob/main/docs/agents.md#required-host-extensions)). List this extension for every child in `~/.pi/agent/settings.json`, with the path where pi installed this repository:
 
 ```json
 {
@@ -133,7 +133,6 @@ On standalone pi, pi-subagents' foreground children do not load the parent's ext
 ```
 
 An agent that sets its own `subagentOnlyExtensions` replaces this default, so it must list the path too.
-Under Kiro Crew, Pi's `subagent` tool is blocked and a `spawn_run` child is a normal pi session that loads the installed extensions, so it needs no setting.
 
 ## Options
 

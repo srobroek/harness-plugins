@@ -42,13 +42,11 @@ Synthesize into structured sections:
 
 For an ordinary request, present the strongest counterargument directly. For a consequential or contested decision -- hard to reverse, or involving architecture, technology or security choices -- use an independent council instead of a single critic.
 
-Run the council yourself; a slash command typed in your reply does not run. Use `council-advocate,council-skeptic,council-pragmatist` by default; choose `council-architect,council-advocate,council-skeptic,council-pragmatist` for architecture, or `council-security,council-advocate,council-skeptic,council-pragmatist` for security. Each advisor's brief is the body of `<package>/agents/<advisor>.md`, where `<package>` is this package's install directory. Cap the council at three passes.
+First load pi-subagents' council guide with `subagent({ action: "guide", options: { topic: "council" } })`, then read and follow its returned protocol and required references. Run the council yourself through the `subagent` tool; a slash command typed in your reply does not run. Use `council-advocate,council-skeptic,council-pragmatist` by default; choose `council-architect,council-advocate,council-skeptic,council-pragmatist` for architecture, or `council-security,council-advocate,council-skeptic,council-pragmatist` for security. Cap the council at three passes.
 
-Give the council the proposal, your finished Phase 3 two-sided analysis, constraints, evidence targets, scope and non-goals. Ask each advisor to make an independent assessment, challenge the analysis rather than accept it, and cite evidence. Tell the user the roster, each advisor's model and the pass cap. Treat the council memo as evidence for your synthesis, not as your framing or verdict; the debate remains yours.
+Give the council the proposal, your finished Phase 3 two-sided analysis, constraints, evidence targets, scope and non-goals. Ask each advisor to make an independent assessment, challenge the analysis rather than accept it, and cite evidence. Tell the user the roster and pass cap. Treat the council memo as evidence for your synthesis, not as your framing or verdict; the debate remains yours.
 
-1. Find the `llm-council` skill with `skill_search`, read it, and follow it in **adversarial** mode. The target is your Phase 3 analysis with the proposal and constraints. Each member's task is the skill's adversarial member prompt, opened with `Act as the agent defined in <package>/agents/<advisor>.md`, where `<package>` is this package's install directory. Pin every member to its own model family as the skill says. Its failure rule holds: drop a failed member; if no member returns, tell the user the council did not run and do not write a self-review in its place. Its Chairman verdict (SHIP, REVISE or REJECT by severity) is the council memo.
-2. If `spawn_run` is not in your tool list, tell the user the council did not run. Do not write a self-review in its place.
-3. You alone decide which feedback holds.
+If the `subagent` tool or a council advisor is unavailable, run a separate critique pass and label it **self-review**, not independent evidence.
 
 ### Phase 5: Synthesis
 

@@ -21,8 +21,7 @@
     "extensions",
     "formulas",
     "mcp-servers.ts",
-    "skills",
-    "workflows"
+    "skills"
   ],
   "publishConfig": {
     "access": "public",
@@ -30,11 +29,15 @@
   },
   "peerDependencies": {
     "@srobroek/pi-debate": "*",
+    "pi-subagents": "*",
     "pi-web-access": "*",
     "typebox": "*"
   },
   "peerDependenciesMeta": {
     "@srobroek/pi-debate": {
+      "optional": true
+    },
+    "pi-subagents": {
       "optional": true
     },
     "pi-web-access": {

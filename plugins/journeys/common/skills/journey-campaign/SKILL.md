@@ -42,54 +42,12 @@ validator agents, dedupe, the fix loop, hard stops, the report.
 
 ## Journey-driven campaign
 
-When the `workflow_run` tool is available (Kiro Crew), the file below exists
-and `fix_loop` is `report-only` or `dispatch-coder`, run this section and
-the fix loop as a workflow after you announce the plan: read
-`<skill dir>/../../workflows/journey-campaign.py` and call
-`workflow_run(source=<its text>, args={...}, name="journey-campaign")`. The
-args are `pkg_root` (the package root, two levels above this file),
-`journeys_dir`, `repo_dir`, `lanes` (`[{profile, exclusive, journeys}]`,
-a journey is a path or `{path, mode}`), `mode`, `fix_loop`, `max_iter`
-(an integer; 0 or less allows no fix and no landing), `build_sha` (optional:
-the full SHA the first validation runs against; without it, the one build
-every validator reports, and a finding on any other build is only recorded),
-`coder_md` (the coder agent's `.md` file), `commit_convention`,
-`report_path` (`<journeys_dir>/campaigns/<UTC>.md`), `land_branch` (the
-branch fixes land on through the repo's reviewed landing path; required
-for `dispatch-coder`) and `models`
-(`{strong, cheap}`). The run asks no one: decide `product-question`
-findings, coverage proposals and promotions from its result. One pure
-reducer owns the run's state. A defect is fixed only when its fix landed,
-every affected step passed on the latest build, and a successful dedupe of
-those results no longer returns it; a later landing makes it prove that
-again. A fixed defect that a later build shows again is listed in
-`reopened`. Every open defect, failed or unrun step and failed dedupe is
-retried on the next pass; when the budget or a hard stop ends the run, every
-defect not fixed is open with an entry in `gaps`. A journey passes only when
-every step it ever reported passed on the latest build and every defect that
-affects it is fixed. A crash, a timeout or an empty validator reply records
-nothing about its steps. A run whose report agent did not return the report
-path and its commit SHA fails, and the run state is in its error. Without the tool, or with `fix-direct`, follow the steps below.
-
 Launch one `journey-validator` subagent per journey with: journey path,
 journeys-dir path, mode (full or the scoped step set), and the resolved
 profile. Each validator follows the journey-verify procedure end to end
 (evidence, triage, intent-gated amendments, run file, findings via
 reporter) and returns a structured result: per-step results, amendments,
 finding ids.
-
-Under Kiro Crew without the workflow (`spawn_run` is in your tool list;
-pi's subagent tool is blocked and Crew runs no agent file by name), launch
-the validators with one `spawn_run` call, one task per journey in
-`tasks[]`, each with its own full `model` id, and the journeys of one
-exclusive profile in one task that validates them in order. Open each task
-with `Act as the agent defined in <pkg>/agents/journey-validator.md`
-(`<pkg>` is the package root, two levels above this file), then the
-journey inputs, plus: never edit product code, start no child agent. In
-the fix loop, give a coder the same shape with `coder_md`. As a conductor
-you may instead dispatch each journey or fix as a work item whose seed
-opens with that line and names the model; each result then comes back as
-that item's report.
 
 Aggregate. **Dedupe across journeys**: one product defect surfacing in
 several journeys is one finding -- file once, reference it from every
@@ -173,11 +131,6 @@ Per `fix_loop` mode:
 
 Re-triage after every iteration: a "fix" that changes behavior without
 intent evidence is itself a regression.
-
-A finding is fixed only when its recheck passed and a dedupe that
-succeeded on the latest build no longer lists it. If a recheck or a dedupe
-fails or errors, every finding it covers stays open: record it as a gap in
-the report, never as fixed.
 
 ## Report
 

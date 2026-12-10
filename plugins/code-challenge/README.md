@@ -27,7 +27,7 @@ Thirteen lenses, one reference each: scope (the code against its design and docs
 
 ## Delegation
 
-On Pi, `code-challenger` spawns nothing: it has no `subagent` tool. It keeps its own turns for judgement and reads small and local targets inline. For bulk, judgement-free reading (many files, a whole package, an outside question about a licence, CVE state or alternative) it asks its parent for readers. Under Kiro Crew, where `contact_supervisor` is absent, it sends the same request as `work_report` with `status: "question"` when bound to a work item, as `ask_question` in a dashboard session with no item, and as its final reply when it runs as a `spawn_run` child (the caller answers with `spawn_continue`). The message starts `DELEGATE scout: <task>` or `DELEGATE researcher: <question>`, names the cheap model tier and asks for compact output. It batches its readers into one request, one `DELEGATE` line per reader task, and waits for the one reply, which holds every result or artifact path. It confirms every claim a finding rests on with its own tool result.
+On Pi, `code-challenger` spawns nothing: it has no `subagent` tool. It keeps its own turns for judgement and reads small and local targets inline. For bulk, judgement-free reading (many files, a whole package, an outside question about a licence, CVE state or alternative) it calls `contact_supervisor` (provided by pi-subagents) with `reason: "need_decision"` and a message that starts `DELEGATE scout: <task>` or `DELEGATE researcher: <question>`, names the cheap model tier and asks for compact output. It batches its readers into one request, one `DELEGATE` line per reader task, and waits for the one reply, which holds every result or artifact path. It confirms every claim a finding rests on with its own tool result.
 
 The lead owns the fan-out. For a large target it splits the work into disjoint file groups or lenses and launches one challenger per group. It answers a `DELEGATE` request by launching that reader (`scout`, or `researcher` from `@srobroek/pi-agent-researcher` when installed) on a cheap model tier, then answers the request with one `subagent_supervisor reply` holding every result or output path. Readers are read-only, so the lead may place them on any machine.
 
@@ -47,7 +47,7 @@ OpenCode and OMP keep the earlier behaviour: the challenger spawns the helper it
 
 Both challengers load this package's own extension in their child sessions for the `challenge_*` tools. Both see the Pi skills catalog; `code-challenger` also gets the `code-challenge` skill, whose lens references it reads first, and can use `quality-test-audit` from `@srobroek/pi-code-quality`.
 
-Neither challenger has `write` or `edit`. To get a challenge report as a file, have the caller save the agent's final reply. Under Kiro Crew, the caller of `spawn_run` writes the returned reply to the file.
+Neither challenger has `write` or `edit`. To get a challenge report as a file, pass the `output` option of the `subagent` call: pi-subagents saves the agent's final reply to that path. Give an absolute path for a file in the project; pi-subagents puts a relative `output` path under the run's artifact directory.
 
 Pi-lens keeps `ast_grep_search` and `ast_grep_outline` inactive until `pi_lens_activate_tools` runs; activation takes effect on the next turn. `lsp_navigation` and `ast_grep_replace` are not granted.
 

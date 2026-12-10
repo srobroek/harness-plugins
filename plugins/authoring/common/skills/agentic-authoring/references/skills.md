@@ -38,11 +38,8 @@ description: Create and validate Postgres schema migrations. Use when adding or 
   A numbered workflow earns its place only when the order matters and the model cannot infer it.
 - Put parsing, counting, validating and rendering in a script. The body says when to run it, what
   it prints and what to do with the result. The logic stays in the script.
-- Name tools in plain words ("the shell tool", "the tool that starts a child agent"). When one
-  harness needs different text, ship a variant next to the plain file. One exception: Kiro Crew
-  blocks pi's `subagent` tool, so under Crew a skill that launches children names Crew's `spawn_run` (one child, or
-  `tasks[]` for a wave), `workflow_run` (phases that may rerun) or `session_create` (a
-  long-lived worker, when present), or stays neutral.
+- Name tools in plain words ("the shell tool", "the subagent tool"). When one harness needs
+  different text, ship a variant next to the plain file.
 - Pin versions exactly (`uvx pkg@1.2.3`, `npx -y pkg@5.8.1`), so Renovate's managers find and update them.
 
 ## Variants in harness-plugins

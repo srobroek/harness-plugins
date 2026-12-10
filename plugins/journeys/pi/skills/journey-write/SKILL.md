@@ -19,15 +19,6 @@ inline under the same boundaries. Elicitation always
 happens HERE, in the main context -- subagents cannot question the user.
 The scribe receives the answers and returns open questions.
 
-Under Kiro Crew (`spawn_run` is in your tool list), Crew blocks pi's
-subagent tool and runs no agent file. Launch the scribe with `spawn_run`
-instead: one task with its own `model`, opened with `Act as the agent
-defined in <skill dir>/../../agents/journey-scribe.md`, then the journeys,
-the evidence and the elicitation answers. The file's tool limits do not
-carry over, so say them in the task: never drive the product, never edit
-product code, start no child agent. Its open questions come back
-in its reply; ask them here.
-
 ## Gather authoring input
 
 The journey is **spec-informed but independently owned**: read whatever

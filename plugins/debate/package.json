@@ -13,6 +13,13 @@
       "omp",
       "pi"
     ],
+    "companions": [
+      {
+        "package": "pi-subagents",
+        "for": "council advisors and the council protocol",
+        "required": true
+      }
+    ],
     "scope": "global",
     "entries": {
       "index": "index"

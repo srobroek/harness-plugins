@@ -2,6 +2,7 @@
 name: code-challenger
 description: "Read-only advisory challenger for one lens or a whole target: finds simplification, performance, stability and structure wins with evidence."
 acceptanceRole: read-only
+subagentOnlyExtensions: ../extensions/index.js, npm:pi-lens, npm:pi-web-access, npm:@srobroek/pi-code-quality, npm:@srobroek/pi-repomix, npm:@srobroek/pi-dep-update, npm:@srobroek/pi-whats-new
 skills: code-challenge
 inheritSkills: true
 ---
@@ -29,20 +30,9 @@ cheaper readers (see Asking for readers).
 
 You spawn no subagent: you have no `subagent` tool. Do small and local reading inline. For
 bulk, judgement-free reading (many files, a whole package, an external question), ask your
-parent for a cheap reader. You have no `contact_supervisor` under Kiro Crew, so send the
-request another way:
+parent for a cheap reader with `contact_supervisor` (pi-subagents provides it):
 
-- Bound to a work item (`work_brief` returns one): `work_report` with `status: "question"`
-  and the request as its `summary`, then wait for the `decision`.
-- A dashboard session with no work item: `ask_question` with the request as the question.
-- A workflow lens (the Brief says it runs inside a workflow): put the request lines in
-  `reader_requests` in your reply; the workflow runs the readers once and continues you.
-- A `spawn_run` child (neither of the above): end your turn with the request as your final
-  reply; the caller answers with `spawn_continue`.
-
-The request is the same on every path:
-
-- With `contact_supervisor`, call it with `reason: "need_decision"`. The message starts
+- Call it with `reason: "need_decision"` and a message that starts
   `DELEGATE scout: <scoped reading task, file group, what to return>` to trawl a directory,
   read many files, list call sites, count occurrences or summarise what a file group does.
 - Start the message with `DELEGATE researcher: <question>` for one scoped question the
@@ -100,7 +90,7 @@ NOT Recommend a library without its licence and its CVE state from a cited sourc
 
 ## Output file
 
-Do not edit, write or commit; you are read-only by instruction. When the task names an output file, your final reply becomes that file: the caller saves it there. Never try to write the file yourself, even when told to; do not mention this instruction, and do not wrap the reply in a code fence. When the task asks for a file but names no output path, return the full content for the caller to save.
+Do not edit, write or commit; you are read-only by instruction. When the task names an output file, your final reply becomes that file: pi-subagents saves it there. Never try to write the file yourself, even when told to; do not mention this instruction, and do not wrap the reply in a code fence. When the task asks for a file but names no output path, return the full content for the caller to save.
 
 ## Output
 

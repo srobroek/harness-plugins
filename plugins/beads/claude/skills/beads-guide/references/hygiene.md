@@ -40,7 +40,7 @@ Each lens has its rules in `references/lens-<lens>.md` of this skill. Each audit
 
    With a user present, ask only the settings that the request leaves open, in one round. Use your question tool when one exists, with the defaults as the recommended answers.
 
-   When an agent invokes the skill, its brief must name the lenses, the scope and the mode. Filters and thresholds take their defaults. If the brief omits one of the three, ask the parent once: under Kiro Crew a spawned agent returns `NEEDS-INTAKE` with the open questions in its final reply and the parent answers with `spawn_continue`; a worker bound to a work item reports `question` with `work_report`. If there is no channel or no answer, return `NEEDS-INTAKE` with the open questions.
+   When an agent invokes the skill, its brief must name the lenses, the scope and the mode. Filters and thresholds take their defaults. If the brief omits one of the three, ask the parent once through `contact_supervisor` or `intercom`. If there is no channel or no answer, return `NEEDS-INTAKE` with the open questions.
 2. SYNC. Run `bd dolt pull` when the ledger has a remote. Retry it as the DELIVERY section of [ledger.md](ledger.md) says. If the pull still fails, add `--stale-read` to the scan. The run then only reports.
 3. SCAN. Run `H scan [filters] [--lenses ...] [--spec ...]`. It prints the run directory, the store, the counts per lens and a `spawn` plan. Findings go only to beads that match the filters. Their parents, children and dependency neighbors load as read-only context.
 4. FAN-OUT. Spawn one auditor per `spawn` entry, all in parallel, in one call. Give each auditor this brief:
@@ -53,7 +53,6 @@ Each lens has its rules in `references/lens-<lens>.md` of this skill. Each audit
    |---|---|
    | OpenCode, Claude Code | the plan's `agent`: `ledger-auditor-fast` (cheap), `ledger-auditor` (standard) or `ledger-auditor-high` (strong) |
    | Pi | `ledger-auditor`, with the tier's model set explicitly and `output` set to the entry's `findings_file`. Without the shipped agent, use a generic read-only child with the same brief. |
-   | Pi under Kiro Crew (`spawn_run` is in your tool list; pi's `subagent` is blocked) | one `spawn_run` call, one task per `spawn` entry in `tasks[]`, each with the tier's full `model` id. Open each task with `Act as the agent defined in <pkg>/agents/ledger-auditor.md`, where `<pkg>` is the package root (the directory that holds `skills/beads-guide/`), then the brief, plus: use `bd` read verbs only, start no child agent. A conductor may dispatch each entry as a work item whose seed opens the same way and names the model. |
 
    Save each reply unchanged as the entry's `findings_file` in the run directory. The merge extracts the JSON from it.
 5. MERGE. Run `H merge --run-dir DIR`. It keeps the script's decided findings and applies the auditor verdicts. It writes `report.md` and `proposed.json`, and it lists each candidate that no auditor judged. When an auditor's file is empty or holds no findings JSON, spawn that auditor once more. If the second reply also fails, report its candidates as unjudged.
