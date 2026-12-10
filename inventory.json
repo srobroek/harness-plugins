@@ -2229,7 +2229,7 @@
     },
     {
       "name": "project",
-      "version": "2.5.0",
+      "version": "2.5.1",
       "description": "Project lifecycle: scaffold a project with /new-project and pick an OSI-approved license.",
       "category": "productivity",
       "harnesses": {
