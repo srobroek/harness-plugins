@@ -1241,7 +1241,7 @@ import { resolve as resolve5 } from "path";
 // plugins/delivery/package.json
 var package_default = {
   name: "delivery",
-  version: "1.3.5",
+  version: "1.4.0",
   description: "Pull-request landing with merge proof and receipts, receipt-driven worktree cleanup, delivery agents and fan-out instructions for OpenCode V2.",
   private: true,
   type: "module",

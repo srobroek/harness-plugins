@@ -1,3 +1,9 @@
+## delivery [1.4.0](https://github.com/srobroek/harness-plugins/compare/delivery--v1.3.5...delivery--v1.4.0) (2026-12-10)
+
+### Features
+
+* **parley:** restore the parley plugin and autopilot companion ([#476](https://github.com/srobroek/harness-plugins/issues/476)) ([4edec97](https://github.com/srobroek/harness-plugins/commit/4edec97c9d8260bf8c28cfa1a532b0a323b6136a))
+
 ## delivery [1.3.5](https://github.com/srobroek/harness-plugins/compare/delivery--v1.3.4...delivery--v1.3.5) (2026-12-09)
 
 ### Bug Fixes
