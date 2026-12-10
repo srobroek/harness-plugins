@@ -97,7 +97,7 @@ The divergences of `subagent-worktree` from opencode-plugins are listed under `A
 
 With git-lfs disabled, an LFS file whose index entry is stale reads as modified. A lane then looks dirty and is kept, never removed.
 
-`plugins/parley/opencode/src/guards.ts` holds the `isRecord` and `strings` type guards that the parley parsers share.
+`plugins/parley/shared/guards.ts` holds the `isRecord` and `strings` type guards that the parley parsers share.
 
 `plugins/parley/opencode/src/test-wait.ts` holds the state-driven test waits: `until` (polls an observable effect, fails after 2 s), `opened` (waits for a round to open) and `quiet` (a few event-loop turns, for "nothing happened yet" checks).
 
