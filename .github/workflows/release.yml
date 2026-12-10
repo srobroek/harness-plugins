@@ -23,6 +23,7 @@ jobs:
     uses: srobroek/harness-kit/.github/workflows/release.yml@v1.12.0
     with:
       npm-publish: true
+      node-version: "26"
     permissions:
       contents: write
       issues: write

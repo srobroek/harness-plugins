@@ -34,7 +34,7 @@
     "yaml": "2.9.1"
   },
   "devDependencies": {
-    "@anolilab/multi-semantic-release": "4.6.3",
+    "@anolilab/multi-semantic-release": "4.6.4",
     "@anthropic-ai/claude-code": "2.1.337",
     "@biomejs/biome": "2.6.10",
     "@earendil-works/pi-coding-agent": "1.8.0",
@@ -58,7 +58,7 @@
     "fast-xml-parser": "5.12.1",
     "jsonc-parser": "3.3.1",
     "pi-subagents": "0.90.0",
-    "semantic-release": "25.0.9",
+    "semantic-release": "26.0.1",
     "solid-js": "1.9.19",
     "spdx-expression-parse": "5.0.0",
     "typescript": "7.0.2"
