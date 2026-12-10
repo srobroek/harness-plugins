@@ -2786,7 +2786,7 @@
     },
     {
       "name": "toolchain",
-      "version": "0.14.0",
+      "version": "0.15.0",
       "description": "Toolchain defaults as skills: stack, frontend, infrastructure, languages, observability, shell, Terraform, caches, background jobs and worktree coexistence.",
       "category": "development",
       "harnesses": {
