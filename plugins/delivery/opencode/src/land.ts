@@ -1088,9 +1088,15 @@ export function inClone(root: string, command: string): string {
  * gate that verified nothing, so the landing refuses here instead — before the merge
  * when the branch is already known, and again before the receipt is built.
  */
-function missingBeadIdentity(ids: readonly string[], branch: string, ledger: CanonicalLedger): string | null {
+function missingBeadIdentity(
+  ids: readonly string[],
+  branch: string,
+  ledger: CanonicalLedger,
+  pr: string,
+): string | null {
   if (!ledger.active || ids.length > 0) return null
-  return `beads.ids: observed no bead identity for branch ${show(branch)}, expected an "omp/agent/<bead-id>" or "opencode/agent/<bead-id>" branch or an explicit beadId; the ledger at canonical root ${show(ledger.root)} is active, so this landing has no bead for the native close-out commands`
+  const root = ledger.root.replaceAll("'", `'\\''`)
+  return `beads.ids: observed no bead identity for branch ${show(branch)}, expected an "omp/agent/<bead-id>" or "opencode/agent/<bead-id>" branch or an explicit beadId; the ledger at canonical root ${show(ledger.root)} is active, so this landing has no bead for the native close-out commands. Next: create a task bead for this landing (bd -C '${root}' create "Land PR #${pr}" -t task) and call delivery_land again with beadId set to the id it prints; a repository that no longer tracks work in Beads retires its ledger with a .beads/RETIRED file, which is the user's decision. Do not land around this refusal with gh pr merge, another tool or a subagent: that merge writes no receipt and closes no bead`
 }
 
 /**
@@ -1489,7 +1495,7 @@ export async function landPullRequest(params: LandParams, deps: LandDeps = {}): 
   // the work it closes refuses while refusing is still free.
   const identity = beadIdentity(params.beadId, first.pr.headRefName)
   if ("reason" in identity) return refuse(`${identity.reason}; no merge was issued and no receipt was written`)
-  const unnamed = missingBeadIdentity(identity.ids, first.pr.headRefName, repository.ledger)
+  const unnamed = missingBeadIdentity(identity.ids, first.pr.headRefName, repository.ledger, String(params.pr).trim())
   if (unnamed !== null) return refuse(`${unnamed}; no merge was issued and no receipt was written`)
 
   // The shepherd's preconditions, read from the forge for the head the merge is bound
@@ -2011,7 +2017,7 @@ export async function landPullRequest(params: LandParams, deps: LandDeps = {}): 
   // nothing for the native close-out commands to process.
   const proven = beadIdentity(params.beadId, proved.headRefName)
   if ("reason" in proven) return refuseMerged(proven.reason)
-  const unproven = missingBeadIdentity(proven.ids, proved.headRefName, repository.ledger)
+  const unproven = missingBeadIdentity(proven.ids, proved.headRefName, repository.ledger, String(params.pr).trim())
   if (unproven !== null) return refuseMerged(unproven)
 
   // GitHub's answer comes from the forge API for the bound repository. Elsewhere the probe

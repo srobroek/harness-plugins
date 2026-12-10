@@ -3211,10 +3211,11 @@ function inClone(root, command) {
     throw new Error(`inClone takes a bd command, got ${JSON.stringify(command)}`);
   return `bd -C '${root.replaceAll("'", `'\\''`)}' ${command.slice("bd ".length)}`;
 }
-function missingBeadIdentity(ids, branch, ledger) {
+function missingBeadIdentity(ids, branch, ledger, pr) {
   if (!ledger.active || ids.length > 0)
     return null;
-  return `beads.ids: observed no bead identity for branch ${show2(branch)}, expected an "omp/agent/<bead-id>" or "opencode/agent/<bead-id>" branch or an explicit beadId; the ledger at canonical root ${show2(ledger.root)} is active, so this landing has no bead for the native close-out commands`;
+  const root = ledger.root.replaceAll("'", `'\\''`);
+  return `beads.ids: observed no bead identity for branch ${show2(branch)}, expected an "omp/agent/<bead-id>" or "opencode/agent/<bead-id>" branch or an explicit beadId; the ledger at canonical root ${show2(ledger.root)} is active, so this landing has no bead for the native close-out commands. Next: create a task bead for this landing (bd -C '${root}' create "Land PR #${pr}" -t task) and call delivery_land again with beadId set to the id it prints; a repository that no longer tracks work in Beads retires its ledger with a .beads/RETIRED file, which is the user's decision. Do not land around this refusal with gh pr merge, another tool or a subagent: that merge writes no receipt and closes no bead`;
 }
 function receiptQueueMethod(directory, expected) {
   const landed = expected.mergeCommitOid?.trim().toLowerCase() ?? "";
@@ -3434,7 +3435,7 @@ async function landPullRequest(params, deps = {}) {
   const identity = beadIdentity(params.beadId, first.pr.headRefName);
   if ("reason" in identity)
     return refuse(`${identity.reason}; no merge was issued and no receipt was written`);
-  const unnamed = missingBeadIdentity(identity.ids, first.pr.headRefName, repository.ledger);
+  const unnamed = missingBeadIdentity(identity.ids, first.pr.headRefName, repository.ledger, String(params.pr).trim());
   if (unnamed !== null)
     return refuse(`${unnamed}; no merge was issued and no receipt was written`);
   const preconditions = {};
@@ -3831,7 +3832,7 @@ async function landPullRequest(params, deps = {}) {
   const proven = beadIdentity(params.beadId, proved.headRefName);
   if ("reason" in proven)
     return refuseMerged(proven.reason);
-  const unproven = missingBeadIdentity(proven.ids, proved.headRefName, repository.ledger);
+  const unproven = missingBeadIdentity(proven.ids, proved.headRefName, repository.ledger, String(params.pr).trim());
   if (unproven !== null)
     return refuseMerged(unproven);
   const verdict = github ? (await observeGithubBranch(nameWithOwner, proved.headRefName, run, env)).verdict : await remoteBranchAbsent(remote, proved.headRefName, cwd, forgeRun, env, gitlabHosts);
@@ -3981,7 +3982,7 @@ var LAND_INPUT = {
     repoPath: { type: "string", description: "Checkout of repo on this machine; needed when repo is not the session's" },
     beadId: {
       type: "string",
-      description: "Bead this closes when the branch is not <omp|opencode>/agent/<bead-id>; required then on a ledger"
+      description: "Bead this closes when the branch is not <omp|opencode>/agent/<bead-id>; required then on a ledger (bd create a task bead first)"
     }
   },
   required: ["pr"],

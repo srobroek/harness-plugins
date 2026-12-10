@@ -32,7 +32,8 @@ export const LAND_INPUT = {
     repoPath: { type: "string", description: "Checkout of repo on this machine; needed when repo is not the session's" },
     beadId: {
       type: "string",
-      description: "Bead this closes when the branch is not <omp|opencode>/agent/<bead-id>; required then on a ledger",
+      description:
+        "Bead this closes when the branch is not <omp|opencode>/agent/<bead-id>; required then on a ledger (bd create a task bead first)",
     },
   },
   required: ["pr"],
