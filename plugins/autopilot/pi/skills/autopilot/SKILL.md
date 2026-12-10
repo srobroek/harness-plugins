@@ -97,7 +97,7 @@ above replace them.
    plugin starts the 4-minute tick itself; there is nothing to create.
 
 From here until the run stops, never ask the user anything. While the run is
-armed, the plugin blocks `question` and Kiro Crew's
+armed, the plugin blocks `question`, the `parley_*` tools and Kiro Crew's
 `ask_question` (`mcp__kirocrew_core__ask_question` on pi) for this session
 and for every subagent that loads the plugin.
 

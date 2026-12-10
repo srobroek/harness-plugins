@@ -560,6 +560,11 @@
       "scope": "global",
       "companions": [
         {
+          "package": "@srobroek/pi-parley-rounds",
+          "for": "parley_ask, which asks the setup round's questions in one panel",
+          "required": false
+        },
+        {
           "package": "@srobroek/pi-beads-enforcer",
           "for": "the bd gates and per-session actors the lanes' bead claims rely on",
           "required": false
@@ -2126,6 +2131,41 @@
           "required": true
         }
       ]
+    },
+    {
+      "name": "parley",
+      "version": "0.5.6",
+      "description": "Ask the user rounds of typed questions in a TUI panel, with recommended answers, notes and deferrals.",
+      "category": "development",
+      "harnesses": {
+        "opencode": {
+          "skills": [],
+          "agents": [],
+          "commands": [],
+          "rules": [],
+          "hooks": [],
+          "tools": [],
+          "extensions": [
+            "index",
+            "tui"
+          ],
+          "mcp": []
+        },
+        "pi": {
+          "skills": [],
+          "agents": [],
+          "commands": [],
+          "rules": [],
+          "hooks": [],
+          "tools": [],
+          "extensions": [
+            "parley"
+          ],
+          "mcp": []
+        }
+      },
+      "scope": "global",
+      "piName": "pi-parley-rounds"
     },
     {
       "name": "plugin-audit",

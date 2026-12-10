@@ -37,6 +37,7 @@
 | lsp | 1.0.1 | development | project | opencode |
 | model-roles | 1.0.1 | development | global | opencode |
 | modes | 2.3.1 | development | global | opencode, omp, pi |
+| parley | 0.5.6 | development | global | opencode, pi |
 | plugin-audit | 0.2.2 | development | project | opencode |
 | project | 2.4.1 | productivity | global | opencode, claude, omp, pi |
 | project-secrets | 1.2.2 | productivity | global | opencode, claude, omp, pi |

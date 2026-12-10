@@ -25,6 +25,7 @@
     "@srobroek/pi-lang-python",
     "@srobroek/pi-lang-rust",
     "@srobroek/pi-lang-typescript",
+    "@srobroek/pi-parley-rounds",
     "@srobroek/pi-project",
     "@srobroek/pi-project-secrets",
     "@srobroek/pi-remote-workers",

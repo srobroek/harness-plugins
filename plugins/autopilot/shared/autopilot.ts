@@ -95,7 +95,7 @@ export type HostStorage = {
  */
 export type HostProfile = {
   ticks: "automation" | "timer"
-  /** What the setup prompt says to use when Kiro Crew's `ask_question` is not mounted. */
+  /** What the setup prompt says to use when neither `parley_ask` nor Kiro Crew's `ask_question` is mounted. */
   askFallback: string
 }
 
@@ -340,8 +340,8 @@ export function fixedSetupChanges(options: RunOptions, setup: NonNullable<Status
   return changed.filter(([, differs]) => differs).map(([field]) => field)
 }
 
-/** The question tool the setup and review rounds use. Kiro Crew's card takes up to 4 questions, so a longer round uses several cards. */
-export const ASK_ROUND = "Kiro Crew's ask_question card when mounted"
+/** The question tools the setup and review rounds use, in order of preference. Kiro Crew's card takes up to 4 questions, so a longer round uses several cards. */
+export const ASK_ROUND = "parley_ask when mounted, else Kiro Crew's ask_question card"
 
 /** The prompt `/autopilot` sends to start the setup round; `askFallback` names the host's way to ask without a question tool. */
 export function setupPrompt(runId: string, invocation: Extract<Invocation, { kind: "start" }>, askFallback: string): string {

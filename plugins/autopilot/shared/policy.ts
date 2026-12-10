@@ -3,9 +3,9 @@
 import { commitChecks, own, requiredContexts, reviewApproval, str, usesMergeQueue } from "@srobroek/opencode-lib/pr-approval"
 
 /** Tools that ask the user something and wait. */
-export const ASK_TOOLS: ReadonlySet<string> = new Set(["question", "ask_user", "ask_followup_question", "ask_question"])
+export const ASK_TOOLS: ReadonlySet<string> = new Set(["question", "parley_ask", "parley_wait", "parley_end", "ask_user", "ask_followup_question", "ask_question"])
 
-/** Whether `tool` (direct, an MCP tool such as Kiro Crew's `mcp__kirocrew_core__ask_question`, or a Code Mode path such as `tools.ask_question`) asks the user. */
+/** Whether `tool` (direct, an MCP tool such as Kiro Crew's `mcp__kirocrew_core__ask_question`, or a Code Mode path such as `parley.ask`) asks the user. */
 export function isAskTool(tool: string): boolean {
   const name = tool.replace(/^tools\./, "").replace(/[.-]/g, "_").toLowerCase().replace(/^mcp__.*__/, "")
   return ASK_TOOLS.has(name)

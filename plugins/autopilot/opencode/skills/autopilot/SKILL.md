@@ -38,7 +38,7 @@ you to.
    call `autopilot_status` with `action: "fallback"`.
 
 From here until the run stops, never ask the user anything. While the run is
-armed, the plugin denies `question` and Kiro Crew's `ask_question` for this session and
+armed, the plugin denies `question` and the `parley_*` tools for this session and
 its subagents.
 
 ## Decision policy

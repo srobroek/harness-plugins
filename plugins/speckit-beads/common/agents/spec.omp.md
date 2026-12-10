@@ -6,7 +6,7 @@
 #   OMP has no per-agent directory rule: ask external_directory
 #   OMP has no per-agent skill filter: allow skill(speckit-*), allow skill(quality-*)
 #   OMP subagents cannot ask the user: allow question
-#   no OMP built-in tool; tools filters built-ins only: allow speckit_*
+#   no OMP built-in tool; tools filters built-ins only: allow parley, allow speckit_*
 name: spec
 description: "Drives a SpecKit feature from setup through specify, clarify, plan, tasks as beads and analyze; writes spec artifacts, never implements."
 tools: read, grep, ast_grep, glob, lsp, edit, write, ast_edit, eval, task

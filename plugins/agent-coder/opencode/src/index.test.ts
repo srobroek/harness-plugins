@@ -35,7 +35,7 @@ test("allows only coding tools", async () => {
   const { rules } = await setup()
   const tools = ["read", "grep", "glob", "edit", "shell", "webfetch", "websearch", "execute", "lsp_diagnostics"]
   for (const action of [...tools, "dep_scan", "dep_apply", "version_gap_scan"]) expect(permissionEffect(rules, action)).toBe("allow")
-  for (const action of ["question", "some_plugin_tool", "find_tools_scan", "goal_complete", "journeys_index"])
+  for (const action of ["question", "some_plugin_tool", "find_tools_scan", "goal_complete", "parley_ask", "journeys_index"])
     expect(permissionEffect(rules, action)).toBe("deny")
   expect(permissionEffect(rules, "read", "src/.env")).toBe("ask")
   expect(permissionEffect(rules, "read", "src/.env.example")).toBe("allow")
