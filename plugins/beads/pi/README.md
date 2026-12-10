@@ -657,6 +657,8 @@ copy already gated. See the `extensions` and `subagentOnlyExtensions` fields in 
 
 #### Verify a tracked foreground handoff
 
+Under Kiro Crew, pi's `subagent` tool is blocked, so neither tracked handoff below runs. Start the worker with `spawn_run`, its model set, and keep `Bead: FULL_ID` as the brief's first line; the worker posts its own progress record, which the parent checks with `beads-guide/work_check.py progress` before it reports success.
+
 For work assigned to a bead, call one native Pi `subagent` with `async: false`. Start its `task` with `Bead: FULL_ID` on a line by itself. Put the work instructions on the next line. Use the same ledger for the coordinator and worker. Leave the marker off standalone investigations. An issue mentioned elsewhere in a brief does not start tracking.
 
 The parent enforcer selects the ledger at dispatch and adds a fresh event ID and checkpoint instructions to the brief. Before returning, the worker records its result, evidence and next action on the assigned bead under its own actor. The parent checks the direct child's session identity and runs the packaged `beads-guide/work_check.py progress` with `python3`. Missing proof produces a tool error. Inspect the session and ledger before retrying: the worker's changes may already exist. A verified progress record does not prove acceptance or authorize closure.

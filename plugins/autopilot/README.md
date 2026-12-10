@@ -392,7 +392,10 @@ pi install npm:@srobroek/pi-autopilot
 
 Or load the file with `pi -e plugins/autopilot/pi/extensions/autopilot.js`. It needs
 [pi-subagents](https://www.npmjs.com/package/pi-subagents): the run's write
-lanes and reviewers are its `subagent` children. parley's pi package
+lanes and reviewers are its `subagent` children. Under Kiro Crew, which blocks
+that tool, the lead starts lanes and reviewers with `spawn_run` (one `tasks[]`
+entry per lane, each with its model set; reviewers on another model family)
+and multi-phase rounds with `workflow_run`. parley's pi package
 (`npm:@srobroek/pi-parley-rounds`) asks the setup round in one panel, and the
 beads pi package (`npm:@srobroek/pi-beads-enforcer`) gates the lanes' `bd`
 calls. Both are optional.

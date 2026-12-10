@@ -152,7 +152,11 @@ tool re-reads the PR to confirm the merge. A deployment (stack create, update or
 
 ## Lanes
 
-- Lanes are pi-subagents children: start each with the `subagent` tool. The
+- Lanes are pi-subagents children: start each with the `subagent` tool. Under
+  Kiro Crew that tool is blocked: start the write lanes with one `spawn_run`
+  call, one `tasks[]` entry per lane with its model set, and each reviewer with
+  `spawn_run` on a model from a different family than the lane's. Use
+  `workflow_run` instead when a round has phases that may rerun. The
   number of write lanes is the count chosen at setup, with no upper limit.
   Read-only agents take no lane. These agents are read-only:
   - `explore` and `researcher`

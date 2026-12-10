@@ -4,7 +4,7 @@
   "companions": [
     {
       "package": "pi-subagents",
-      "for": "the subagent tool that runs the run's write lanes and reviewers",
+      "for": "the subagent tool that runs the run's write lanes and reviewers in standalone pi (Kiro Crew uses spawn_run)",
       "required": true
     },
     {

@@ -38,7 +38,7 @@ description: Create and validate Postgres schema migrations. Use when adding or 
   A numbered workflow earns its place only when the order matters and the model cannot infer it.
 - Put parsing, counting, validating and rendering in a script. The body says when to run it, what
   it prints and what to do with the result. The logic stays in the script.
-- Name tools in plain words ("the shell tool", "the subagent tool"). When one harness needs
+- Name tools in plain words ("the shell tool", "the tool that starts a subagent"). When one harness needs
   different text, ship a variant next to the plain file.
 - Pin versions exactly (`uvx pkg@1.2.3`, `npx -y pkg@1.2.3`), so Renovate's managers find and update them.
 

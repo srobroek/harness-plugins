@@ -4,7 +4,7 @@
   "companions": [
     {
       "package": "pi-subagents",
-      "for": "the subagent tool",
+      "for": "the subagent tool in standalone pi (Kiro Crew uses spawn_run)",
       "required": true
     },
     {

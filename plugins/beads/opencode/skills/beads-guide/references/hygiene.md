@@ -53,6 +53,7 @@ Each lens has its rules in `references/lens-<lens>.md` of this skill. Each audit
    |---|---|
    | OpenCode, Claude Code | the plan's `agent`: `ledger-auditor-fast` (cheap), `ledger-auditor` (standard) or `ledger-auditor-high` (strong) |
    | Pi | `ledger-auditor`, with the tier's model set explicitly and `output` set to the entry's `findings_file`. Without the shipped agent, use a generic read-only child with the same brief. |
+   | Kiro Crew | pi's `subagent` tool is blocked. Make one `spawn_run` call with one `tasks[]` entry per spawn entry, each with the tier's model set explicitly; put the auditor's read-only rules in the brief. |
 
    Save each reply unchanged as the entry's `findings_file` in the run directory. The merge extracts the JSON from it.
 5. MERGE. Run `H merge --run-dir DIR`. It keeps the script's decided findings and applies the auditor verdicts. It writes `report.md` and `proposed.json`, and it lists each candidate that no auditor judged. When an auditor's file is empty or holds no findings JSON, spawn that auditor once more. If the second reply also fails, report its candidates as unjudged.
