@@ -3,7 +3,7 @@
 
 | Plugin | Version | Category | Scope | Harnesses |
 | --- | --- | --- | --- | --- |
-| agent-coder | 0.20.1 | development | global | opencode, pi |
+| agent-coder | 0.21.0 | development | global | opencode, pi |
 | agent-efficiency | 1.0.2 | development | global | opencode |
 | agent-mechanic | 0.12.2 | development | global | opencode, omp, pi |
 | agent-researcher | 0.16.2 | development | global | opencode, omp, pi |
