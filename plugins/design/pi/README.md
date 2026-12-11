@@ -258,7 +258,7 @@ as a Linux ARM server, it drives Playwright's Chromium. Install that Chromium on
 pinned Playwright:
 
 ```sh
-npx -y playwright-core@1.66.0-alpha-2026-12-07 install chromium chromium-headless-shell
+npx -y playwright-core@1.66.0-alpha-2026-12-08 install chromium chromium-headless-shell
 ```
 
 ### Scan tool
