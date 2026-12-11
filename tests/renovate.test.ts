@@ -37,9 +37,9 @@ const files = [...new Bun.Glob("{docs,lib,plugins,scripts}/**").scanSync({ cwd: 
 )
 
 /** Files that a disabling packageRule removes from every custom manager. */
-const disabled = ((config.packageRules ?? []) as { enabled: boolean; matchFileNames: string[] }[])
+const disabled = ((config.packageRules ?? []) as { enabled: boolean; matchFileNames?: string[] }[])
   .filter((rule) => rule.enabled === false)
-  .flatMap((rule) => rule.matchFileNames.map((glob) => new Bun.Glob(glob)))
+  .flatMap((rule) => (rule.matchFileNames ?? []).map((glob) => new Bun.Glob(glob)))
 
 function selected(manager: Manager): string[] {
   const patterns = manager.managerFilePatterns.map(filePattern)
@@ -96,5 +96,24 @@ test("the .mcp.json managers capture every uvx and npx pin, on one line or acros
   for (const text of [JSON.stringify(servers), JSON.stringify(servers, null, 2)]) {
     expect(pins(uvx, text)).toEqual(["mcp-proxy-for-aws-cli@2.0.0", "awslabs.aws-pricing-mcp-server@1.1.2"])
     expect(pins(npx, text)).toEqual(["accessibility-scanner-mcp@0.3.1", "@wire-dsl/mcp-server@0.1.3"])
+  }
+})
+
+test("Renovate never bumps an OpenCode host module", () => {
+  const source = readFileSync(path.join(root, "scripts/build.ts"), "utf8")
+  const block = /const HOST_MODULES = \[([^\]]*)\]/.exec(source)?.[1]
+  expect(block).toBeDefined()
+  const hostModules = [...(block ?? "").matchAll(/"([^"]+)"/g)].map((hit) => hit[1] as string)
+  expect(hostModules.length).toBeGreaterThan(0)
+  const rule = (config.packageRules as { matchPackageNames?: string[]; enabled?: boolean }[]).find(
+    (candidate) => candidate.enabled === false && candidate.matchPackageNames?.includes("effect"),
+  )
+  expect(rule).toBeDefined()
+  const names = rule?.matchPackageNames ?? []
+  for (const entry of hostModules) {
+    // `effect/*` is a subpath of a package; `@opentui/*` is a scope glob and is a package pattern itself.
+    const base = entry.replace(/\/\*$/, "")
+    const pkg = base.startsWith("@") && !base.includes("/") ? entry : base
+    expect(names).toContain(pkg)
   }
 })

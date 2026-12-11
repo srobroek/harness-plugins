@@ -112,6 +112,16 @@
   ],
   "packageRules": [
     {
+      "description": "OpenCode host modules (HOST_MODULES in scripts/build.ts) are supplied by OpenCode at runtime, so each is pinned to the version the targeted OpenCode release ships (AGENTS.md). Renovate cannot follow OpenCode's catalog; bump them by hand together with the OpenCode target. Keep this list in step with HOST_MODULES (tests/renovate.test.ts checks it).",
+      "matchPackageNames": [
+        "@opencode/plugin",
+        "effect",
+        "@opentui/*",
+        "solid-js"
+      ],
+      "enabled": false
+    },
+    {
       "description": "pi-subagents pins the launch shapes child-gates resolves (plugins/child-gates/pi-src/child-gates/placement.test.ts). A bump gets its own PR; a failing pin test there is the review prompt.",
       "matchPackageNames": [
         "pi-subagents"
