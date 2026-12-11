@@ -1,6 +1,6 @@
 {
   "name": "delivery",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "description": "Pull-request landing with merge proof and receipts, receipt-driven worktree cleanup, delivery agents and fan-out instructions for OpenCode V2.",
   "private": true,
   "type": "module",

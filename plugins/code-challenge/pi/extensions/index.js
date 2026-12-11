@@ -3121,13 +3121,13 @@ function parseOutput(parser, text, ctx) {
 // plugins/code-challenge/opencode/src/scan/pins.ts
 var PINS = {
   "@biomejs/biome": "2.6.10",
-  oxlint: "1.96.0",
+  oxlint: "1.97.0",
   knip: "6.53.0",
   "dependency-cruiser": "18.9.0",
   jscpd: "5.4.3",
   eslint: "10.16.0",
   "@e18e/eslint-plugin": "0.8.1",
-  ruff: "0.17.6",
+  ruff: "0.17.7",
   vulture: "2.16",
   "import-linter": "2.17",
   lizard: "1.26.1",
