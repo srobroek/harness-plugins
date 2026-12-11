@@ -4,7 +4,7 @@ export const PINS: Record<string, string> = {
   // renovate: datasource=npm depName=@biomejs/biome
   "@biomejs/biome": "2.6.10",
   // renovate: datasource=npm depName=oxlint
-  oxlint: "1.96.0",
+  oxlint: "1.97.0",
   // renovate: datasource=npm depName=knip
   knip: "6.53.0",
   // renovate: datasource=npm depName=dependency-cruiser

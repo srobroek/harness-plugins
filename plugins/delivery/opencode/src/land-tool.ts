@@ -23,7 +23,7 @@ export const LAND_INPUT = {
     },
     requireApproval: {
       type: "boolean",
-      description: "Require an APPROVED review or a 'VERDICT: APPROVE' author comment for the exact head",
+      description: "Require an APPROVED review or a 'VERDICT: APPROVE' comment (the author's; a writer's on a bot PR) for the exact head",
     },
     requireGreenChecks: { type: "boolean", description: "Require every check on the head to pass" },
     queueWaitSeconds: { type: "integer", description: "Merge queue: seconds to wait for the merge, 0-3600; default 600" },

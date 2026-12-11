@@ -1,3 +1,9 @@
+## delivery [1.4.4](https://github.com/srobroek/harness-plugins/compare/delivery--v1.4.3...delivery--v1.4.4) (2026-12-11)
+
+### Bug Fixes
+
+* **delivery:** accept a writer's VERDICT comment on a bot PR ([21e59ab](https://github.com/srobroek/harness-plugins/commit/21e59ab9c49de23ef47a8503319a59f082b6eaa9))
+
 ## delivery [1.4.3](https://github.com/srobroek/harness-plugins/compare/delivery--v1.4.2...delivery--v1.4.3) (2026-12-10)
 
 ### Bug Fixes
