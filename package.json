@@ -35,7 +35,7 @@
   },
   "devDependencies": {
     "@anolilab/multi-semantic-release": "4.6.4",
-    "@anthropic-ai/claude-code": "2.1.339",
+    "@anthropic-ai/claude-code": "2.1.340",
     "@biomejs/biome": "2.6.10",
     "@earendil-works/pi-coding-agent": "1.8.0",
     "@opencode/client": "2.4.6",
