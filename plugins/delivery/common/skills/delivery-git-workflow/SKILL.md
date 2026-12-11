@@ -25,7 +25,7 @@ GW-4: the agent that creates a PR owns its automated-review loop until landing o
 
 ## Approval
 
-The approval is an artifact on the PR for the exact head: an `APPROVED` review whose commit is the head, or, when reviewer and author share one account (GitHub refuses self-approval), a comment by that account whose first line is `VERDICT: APPROVE` and whose body names the head SHA. On a bot's PR (Renovate, github-actions) that comment counts from any account with write or admin access on the repository, never from the bot. A `pr-reviewer` reply is advice; post it as the review or comment. `delivery_land` with `requireApproval: true` and `requireGreenChecks: true` checks both before it merges.
+The approval is an artifact on the PR for the exact head: an `APPROVED` review whose commit is the head, or, when reviewer and author share one account (GitHub refuses self-approval), a comment by that account whose first line is `VERDICT: APPROVE` and whose body names the head SHA. On a bot's PR (Renovate, github-actions) that comment counts from any account with write or admin access on the repository, never from the bot, and its second line must be exactly `Reviewed <40-char head SHA>.` A `pr-reviewer` reply is advice; post it as the review or comment. `delivery_land` with `requireApproval: true` and `requireGreenChecks: true` checks both before it merges.
 
 ## Landing method
 

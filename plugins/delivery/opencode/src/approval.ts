@@ -122,8 +122,8 @@ export async function readApproval(run: CliRunner, bound: Bound): Promise<Precon
     const payload = parse(argv, await run(argv, { timeoutMs: bound.timeoutMs, env: bound.env }))
     if (!payload.ok) return payload
     if (!isBotAuthor(payload.value)) return githubApproval(payload.value, bound.head)
-    // shortcut: write access is read when landing, not when the comment was posted; a reviewer who lost
-    // access since still counts. Guards an honest mistake, not a hostile writer.
+    // shortcut: write access is read when landing, not when the comment was posted; a reviewer who has
+    // lost access since no longer counts, and one granted access since does. Guards an honest mistake, not a hostile writer.
     const { writers, failure } = await readWriters(run, bound, verdictCommenters(payload.value, bound.head))
     const result = githubApproval(payload.value, bound.head, writers)
     return result.ok || failure === undefined ? result : { ok: false, reason: `${result.reason}; ${failure}` }

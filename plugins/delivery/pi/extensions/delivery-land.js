@@ -1346,16 +1346,17 @@ function githubApproval(payload, head, options) {
   if (options.commentVerdict && author !== null) {
     for (const comment of comments) {
       const who = login(comment);
-      if (who === null || !approvesHead(str(comment, "body") ?? "", head))
+      const body = str(comment, "body") ?? "";
+      if (who === null)
         continue;
-      if (!bot && who === author)
+      if (!bot && who === author && approvesHead(body, head))
         return { ok: true, evidence: { kind: "verdict-comment", reviewer: author, commit: head } };
-      if (bot && !isBotLogin(who) && account(who) !== account(author) && options.writers?.has(who.toLowerCase()))
+      if (bot && reviewedHead(body) === head && !isBotLogin(who) && account(who) !== account(author) && options.writers?.has(who.toLowerCase()))
         return { ok: true, evidence: { kind: "verdict-comment", reviewer: who, commit: head, botAuthor: author } };
     }
   }
   const stale = reviews.filter((review) => str(review, "state") === "APPROVED").length;
-  const comment = !options.commentVerdict ? "" : bot ? `, and no "VERDICT: APPROVE" comment naming it by an account with write access (the PR author ${author} is a bot, so its own comments do not count)` : ', and no author "VERDICT: APPROVE" comment naming it';
+  const comment = !options.commentVerdict ? "" : bot ? `, and no "VERDICT: APPROVE" comment with "Reviewed ${head}." as its second line by an account with write access (the PR author ${author} is a bot, so its own comments do not count)` : ', and no author "VERDICT: APPROVE" comment naming it';
   return {
     ok: false,
     reason: `approval: observed ${stale} APPROVED review(s), none for head ${head}${comment}; expected an approval artifact on the PR for the exact head`
@@ -1375,7 +1376,7 @@ function verdictCommenters(payload, head) {
     const who = login(comment);
     if (who === null || isBotLogin(who) || account(who) === account(author))
       continue;
-    if (approvesHead(str(comment, "body") ?? "", head))
+    if (reviewedHead(str(comment, "body") ?? "") === head)
       out.add(who.toLowerCase());
   }
   return [...out];
@@ -1385,6 +1386,12 @@ function isBotLogin(name) {
 }
 function account(name) {
   return name.toLowerCase().replace(/^app\//, "").replace(/\[bot\]$/, "");
+}
+function reviewedHead(body) {
+  const [first, second] = body.split(/\r?\n/, 2).map((line) => line.trim());
+  if (first === undefined || !/^VERDICT:\s*APPROVE\b/.test(first))
+    return null;
+  return /^Reviewed ([0-9a-fA-F]{40})\.$/.exec(second ?? "")?.[1]?.toLowerCase() ?? null;
 }
 function approvesHead(body, head) {
   const first = body.split(/\r?\n/, 1)[0]?.trim() ?? "";

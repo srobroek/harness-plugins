@@ -30,7 +30,9 @@ export function login(holder: unknown): string | null {
  * line is `VERDICT: APPROVE` and whose body names the head, for a reviewer GitHub will not let
  * approve. On a human's PR that comment must come from the PR author (the reviewer shares the
  * author's account). On a bot's PR (Renovate, github-actions) it must come from an account in
- * `writers`, the commenters the caller found to have write or admin access, and never from the bot.
+ * `writers`, the commenters the caller found to have write or admin access, never from the bot, and
+ * its second line must be `Reviewed <40-char sha>.` with the head as that sha: a head named anywhere
+ * else in the body, such as a later note that a new head awaits review, does not bind.
  */
 export function githubApproval(payload: unknown, head: string, options: { commentVerdict: boolean; writers?: ReadonlySet<string> }): Precondition {
   const author = login(payload)
@@ -51,9 +53,11 @@ export function githubApproval(payload: unknown, head: string, options: { commen
   if (options.commentVerdict && author !== null) {
     for (const comment of comments) {
       const who = login(comment)
-      if (who === null || !approvesHead(str(comment, "body") ?? "", head)) continue
-      if (!bot && who === author) return { ok: true, evidence: { kind: "verdict-comment", reviewer: author, commit: head } }
-      if (bot && !isBotLogin(who) && account(who) !== account(author) && options.writers?.has(who.toLowerCase()))
+      const body = str(comment, "body") ?? ""
+      if (who === null) continue
+      if (!bot && who === author && approvesHead(body, head))
+        return { ok: true, evidence: { kind: "verdict-comment", reviewer: author, commit: head } }
+      if (bot && reviewedHead(body) === head && !isBotLogin(who) && account(who) !== account(author) && options.writers?.has(who.toLowerCase()))
         return { ok: true, evidence: { kind: "verdict-comment", reviewer: who, commit: head, botAuthor: author } }
     }
   }
@@ -61,7 +65,7 @@ export function githubApproval(payload: unknown, head: string, options: { commen
   const comment = !options.commentVerdict
     ? ""
     : bot
-      ? `, and no "VERDICT: APPROVE" comment naming it by an account with write access (the PR author ${author} is a bot, so its own comments do not count)`
+      ? `, and no "VERDICT: APPROVE" comment with "Reviewed ${head}." as its second line by an account with write access (the PR author ${author} is a bot, so its own comments do not count)`
       : ', and no author "VERDICT: APPROVE" comment naming it'
   return {
     ok: false,
@@ -76,8 +80,8 @@ export function isBotAuthor(payload: unknown): boolean {
 }
 
 /**
- * The commenters, other than the PR author and other bots, whose `VERDICT: APPROVE` comment names
- * `head`: the accounts whose write access a caller reads before passing them to {@link githubApproval}
+ * The commenters, other than the PR author and other bots, whose `VERDICT: APPROVE` comment has
+ * `Reviewed <head>.` as its second line: the accounts whose write access a caller reads before passing them to {@link githubApproval}
  * as `writers` on a bot's PR. Lower-cased and deduplicated.
  */
 export function verdictCommenters(payload: unknown, head: string): string[] {
@@ -88,7 +92,7 @@ export function verdictCommenters(payload: unknown, head: string): string[] {
   for (const comment of comments) {
     const who = login(comment)
     if (who === null || isBotLogin(who) || account(who) === account(author)) continue
-    if (approvesHead(str(comment, "body") ?? "", head)) out.add(who.toLowerCase())
+    if (reviewedHead(str(comment, "body") ?? "") === head) out.add(who.toLowerCase())
   }
   return [...out]
 }
@@ -103,6 +107,19 @@ function account(name: string): string {
   return name.toLowerCase().replace(/^app\//, "").replace(/\[bot\]$/, "")
 }
 
+/**
+ * The sha a bot-PR verdict binds: a first line `VERDICT: APPROVE` and a second line exactly
+ * `Reviewed <40-char sha>.`, lower-cased; otherwise `null`. An edit made after the comment was
+ * posted is not refused: only this line binds, so an appended note cannot move the approval, and
+ * rewriting the line is a fresh approval by the same writer.
+ */
+function reviewedHead(body: string): string | null {
+  const [first, second] = body.split(/\r?\n/, 2).map((line) => line.trim())
+  if (first === undefined || !/^VERDICT:\s*APPROVE\b/.test(first)) return null
+  return /^Reviewed ([0-9a-fA-F]{40})\.$/.exec(second ?? "")?.[1]?.toLowerCase() ?? null
+}
+
+/** The human-PR comment rule: a first line `VERDICT: APPROVE` and the head anywhere in the body. */
 function approvesHead(body: string, head: string): boolean {
   const first = body.split(/\r?\n/, 1)[0]?.trim() ?? ""
   return /^VERDICT:\s*APPROVE\b/.test(first) && body.toLowerCase().includes(head)

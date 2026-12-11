@@ -42,8 +42,15 @@ describe("githubApproval", () => {
     expect(githubApproval(null, HEAD).ok).toBe(false)
   })
 
+  test("on a bot's PR only the Reviewed line binds, even for a commenter passed as a writer", () => {
+    const bot = (body: string) => ({ author: { login: "app/renovate", is_bot: true }, reviews: [], comments: [{ author: { login: "srobroek" }, body }] })
+    const writers = new Set(["srobroek"])
+    expect(githubApproval(bot(`VERDICT: APPROVE\nReviewed ${OLD}.\nNew head ${HEAD} awaits review.`), HEAD, writers).ok).toBe(false)
+    expect(githubApproval(bot(`VERDICT: APPROVE\nReviewed ${HEAD}.`), HEAD, writers).ok).toBe(true)
+  })
+
   test("on a bot's PR the bot never approves itself, even when passed as a writer", () => {
-    const payload = { author: { login: "app/renovate", is_bot: true }, reviews: [], comments: [{ author: { login: "renovate[bot]" }, body: `VERDICT: APPROVE ${HEAD}` }] }
+    const payload = { author: { login: "app/renovate", is_bot: true }, reviews: [], comments: [{ author: { login: "renovate[bot]" }, body: `VERDICT: APPROVE\nReviewed ${HEAD}.` }] }
     expect(githubApproval(payload, HEAD, new Set(["renovate[bot]"])).ok).toBe(false)
   })
 })
@@ -81,22 +88,46 @@ describe("readApproval on a bot-authored PR", () => {
     return { run, asked }
   }
 
-  test("a writer's VERDICT comment naming the head approves", async () => {
-    const { run, asked } = runner(botPr({ login: "srobroek", body: `VERDICT: APPROVE\nReviewed ${HEAD}.` }), { srobroek: "admin" })
-    expect(await readApproval(run, bound)).toEqual({
-      ok: true,
-      evidence: { kind: "verdict-comment", reviewer: "srobroek", commit: HEAD, botAuthor: "app/renovate" },
-    })
-    expect(asked).toEqual(["srobroek"])
+  test("a writer's VERDICT comment whose Reviewed line names the head approves, for write and admin", async () => {
+    for (const permission of ["write", "admin"]) {
+      const { run, asked } = runner(botPr({ login: "srobroek", body: `VERDICT: APPROVE\nReviewed ${HEAD}.\n\nNo findings.` }), { srobroek: permission })
+      expect(await readApproval(run, bound)).toEqual({
+        ok: true,
+        evidence: { kind: "verdict-comment", reviewer: "srobroek", commit: HEAD, botAuthor: "app/renovate" },
+      })
+      expect(asked).toEqual(["srobroek"])
+    }
+  })
+
+  test("an edited comment that reviewed an older head and mentions the new head elsewhere does not count", async () => {
+    const body = `VERDICT: APPROVE\nReviewed ${OLD}.\n\nEdit: the head is now ${HEAD}, which still awaits review.`
+    const { run, asked } = runner(botPr({ login: "srobroek", body }), { srobroek: "admin" })
+    expect((await readApproval(run, bound)).ok).toBe(false)
+    expect(asked).toEqual([])
+  })
+
+  test("the head counts only on the second line, as exactly Reviewed <40-char sha>.", async () => {
+    for (const body of [
+      `VERDICT: APPROVE ${HEAD}`,
+      `VERDICT: APPROVE\n\nReviewed ${HEAD}.`,
+      `VERDICT: APPROVE\nReviewed ${HEAD}`,
+      `VERDICT: APPROVE\nReviewed ${HEAD.slice(0, 12)}.`,
+      `VERDICT: APPROVE\nI reviewed ${HEAD}.`,
+      `VERDICT: REQUEST_CHANGES\nReviewed ${HEAD}.`,
+    ]) {
+      const { run, asked } = runner(botPr({ login: "srobroek", body }), { srobroek: "admin" })
+      expect((await readApproval(run, bound)).ok).toBe(false)
+      expect(asked).toEqual([])
+    }
   })
 
   test("the bot's own VERDICT comment does not count, and its permission is never read", async () => {
     for (const login of ["app/renovate", "renovate[bot]", "Renovate"]) {
-      const { run, asked } = runner(botPr({ login, body: `VERDICT: APPROVE ${HEAD}` }), { [login]: "admin" })
+      const { run, asked } = runner(botPr({ login, body: `VERDICT: APPROVE\nReviewed ${HEAD}.` }), { [login]: "admin" })
       const result = await readApproval(run, bound)
       expect(result).toEqual({
         ok: false,
-        reason: `approval: observed 0 APPROVED review(s), none for head ${HEAD}, and no "VERDICT: APPROVE" comment naming it by an account with write access (the PR author app/renovate is a bot, so its own comments do not count); expected an approval artifact on the PR for the exact head`,
+        reason: `approval: observed 0 APPROVED review(s), none for head ${HEAD}, and no "VERDICT: APPROVE" comment with "Reviewed ${HEAD}." as its second line by an account with write access (the PR author app/renovate is a bot, so its own comments do not count); expected an approval artifact on the PR for the exact head`,
       })
       expect(asked).toEqual([])
     }
@@ -110,7 +141,7 @@ describe("readApproval on a bot-authored PR", () => {
 
   test("a VERDICT comment from an account without write access does not count", async () => {
     for (const permission of ["read", "none"]) {
-      const { run, asked } = runner(botPr({ login: "visitor", body: `VERDICT: APPROVE ${HEAD}` }), { visitor: permission })
+      const { run, asked } = runner(botPr({ login: "visitor", body: `VERDICT: APPROVE\nReviewed ${HEAD}.` }), { visitor: permission })
       expect((await readApproval(run, bound)).ok).toBe(false)
       expect(asked).toEqual(["visitor"])
     }
@@ -118,7 +149,7 @@ describe("readApproval on a bot-authored PR", () => {
 
   test("a failed permission read refuses and says so", async () => {
     const failed: CliResult = { ok: true, exitCode: 1, stdout: "", stderr: "HTTP 502" }
-    const { run } = runner(botPr({ login: "srobroek", body: `VERDICT: APPROVE ${HEAD}` }), { srobroek: failed })
+    const { run } = runner(botPr({ login: "srobroek", body: `VERDICT: APPROVE\nReviewed ${HEAD}.` }), { srobroek: failed })
     const result = await readApproval(run, bound)
     expect(result.ok).toBe(false)
     expect(result.ok ? "" : result.reason).toContain("collaborators/srobroek/permission --hostname github.com: observed exit 1, expected exit 0; stderr: HTTP 502")
