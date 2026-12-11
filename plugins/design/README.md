@@ -254,11 +254,11 @@ The `impeccable` skill ships with the package. Remove an earlier project copy in
 `.pi/skills/impeccable/` so it does not shadow the package's skill.
 
 The Playwright server drives Google Chrome where it is installed. On a host without it, such
-as a Linux ARM server, it drives Playwright's Chromium. Install that Chromium once for the
-pinned Playwright:
+as a Linux ARM server, it drives Playwright's Chromium. Install that Chromium once through the
+pinned Playwright MCP, so the browser revision matches the one the server looks for:
 
 ```sh
-npx -y playwright-core@1.66.0-alpha-2026-12-07 install chromium chromium-headless-shell
+npx -y @playwright/mcp@0.0.86 install-browser chromium chromium-headless-shell
 ```
 
 ### Scan tool
