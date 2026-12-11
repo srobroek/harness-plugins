@@ -28,7 +28,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 
 /** The vendored upstream release; `bun scripts/vendor-impeccable.ts <version>` moves it. */
-export const IMPECCABLE_VERSION = "4.13.2"
+export const IMPECCABLE_VERSION = "4.13.8"
 
 export const HARNESSES = ["opencode", "claude", "pi"] as const
 export type Harness = (typeof HARNESSES)[number]
