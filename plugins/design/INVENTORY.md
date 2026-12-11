@@ -18,5 +18,5 @@ UI and UX design skills: design-system audit, DESIGN.md, rendered-surface review
 
 | Tool | Required | Version | For | Install |
 | --- | --- | --- | --- | --- |
-| impeccable | yes | >=4.13.2 | design_impeccable_scan and the engine of the vendored impeccable skill | mise use -g npm:impeccable, or see https://github.com/pbakaus/impeccable#readme |
+| impeccable | yes | >=4.13.8 | design_impeccable_scan and the engine of the vendored impeccable skill | mise use -g npm:impeccable, or see https://github.com/pbakaus/impeccable#readme |
 | npx | yes | any | the Playwright, accessibility-scanner and wire-dsl MCP servers | mise use -g node, or see https://nodejs.org/en/download |

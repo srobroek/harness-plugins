@@ -1,4 +1,4 @@
-<!-- Vendored from pbakaus/impeccable skill-v4.13.2 (Apache-2.0) and modified by the design plugin; see NOTICE. Written by scripts/vendor-impeccable.ts; do not edit. -->
+<!-- Vendored from pbakaus/impeccable skill-v4.13.8 (Apache-2.0) and modified by the design plugin; see NOTICE. Written by scripts/vendor-impeccable.ts; do not edit. -->
 
 Typography carries information, hierarchy, and voice. Improve it inside the established visual world; do not replace the identity unless the user asked to.
 

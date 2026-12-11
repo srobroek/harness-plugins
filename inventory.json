@@ -1416,7 +1416,7 @@
             "mise": "npm:impeccable",
             "url": "https://github.com/pbakaus/impeccable#readme"
           },
-          "version": ">=4.13.2"
+          "version": ">=4.13.8"
         },
         {
           "bin": "npx",

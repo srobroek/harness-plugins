@@ -1,4 +1,4 @@
-<!-- Vendored from pbakaus/impeccable skill-v4.13.2 (Apache-2.0) and modified by the design plugin; see NOTICE. Written by scripts/vendor-impeccable.ts; do not edit. -->
+<!-- Vendored from pbakaus/impeccable skill-v4.13.8 (Apache-2.0) and modified by the design plugin; see NOTICE. Written by scripts/vendor-impeccable.ts; do not edit. -->
 
 Run systematic **technical** quality checks on a native app (`ios` / `android` / `adaptive`) and generate a comprehensive report. Don't fix issues; document them for other commands to address.
 

@@ -5,9 +5,9 @@ This skill is vendored, in modified form, from:
 
   Project:     Impeccable
   Repository:  https://github.com/pbakaus/impeccable
-  Release:     skill-v4.13.2 (commit db9cc4f)
-  Tarball:     https://api.github.com/repos/pbakaus/impeccable/tarball/refs/tags/skill-v4.13.2
-               sha256 a78469f66aa2344fc7c8131d3566be67fef8b617dc6edf5872e6a66f9e43a2ea
+  Release:     skill-v4.13.8 (commit 9a9d200)
+  Tarball:     https://api.github.com/repos/pbakaus/impeccable/tarball/refs/tags/skill-v4.13.8
+               sha256 2f2eab79d63e4d243780981d39847cda566639cdf9326d78e0f8d8725d0019c5
                (approved in scripts/impeccable-pins.json, checked before extraction)
   Source path: plugin/skills/impeccable (Claude Code), .opencode/skills/impeccable (OpenCode),
                .pi/skills/impeccable (pi)
@@ -68,7 +68,7 @@ The `skill/reference/ios.md` and `skill/reference/android.md` platform reference
 
 ## Fonts in the browser extension
 
-The browser extension ships two fonts under `extension/fonts/`, each with its licence text beside it.
+The browser extension ships three fonts under `extension/fonts/`, each with its licence text beside it.
 
 **Albert Sans** (`albertsans.ttf`)
 **Original work:** https://github.com/usted/Albert-Sans
@@ -79,6 +79,11 @@ The browser extension ships two fonts under `extension/fonts/`, each with its li
 **Original work:** https://github.com/googlefonts/alumni
 **Original license:** SIL Open Font License 1.1 (`alumnisans-OFL.txt`)
 **Copyright:** 2015 The Alumni Sans Project Authors
+
+**JetBrains Mono** (`jetbrainsmono.ttf`)
+**Original work:** https://github.com/JetBrains/JetBrainsMono
+**Original license:** SIL Open Font License 1.1 (`jetbrainsmono-OFL.txt`)
+**Copyright:** 2020 The JetBrains Mono Project Authors
 
 ## Consent rules in the browser extension
 

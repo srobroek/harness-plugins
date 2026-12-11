@@ -28,7 +28,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 
 /** The vendored upstream release; `bun scripts/vendor-impeccable.ts <version>` moves it. */
-export const IMPECCABLE_VERSION = "4.13.2"
+export const IMPECCABLE_VERSION = "4.13.8"
 
 export const HARNESSES = ["opencode", "claude", "pi"] as const
 export type Harness = (typeof HARNESSES)[number]
@@ -100,10 +100,19 @@ export function addOverridesPointer(text: string): string {
   return `${front[0]}\n${OVERRIDES_POINTER}\n${text.slice(front[0].length)}`
 }
 
+/**
+ * The probe exit, then the OpenAI-plugin sandbox fallback (it exits or returns without any fetch),
+ * then the start of the download body: the guard goes between the fallback and the body.
+ */
 const SH_ANCHOR = `if [ -n "$probing" ]; then
   # Inside another launcher's probe: no download, fail fast and quiet.
   exit 127
 fi
+`
+const SH_FALLBACK = `if [ -n "$openai_plugin_root" ] && [ "$openai_plugin_local" = 0 ] && openai_plugin_confirmed_web; then
+  openai_plugin_sandbox_fallback "$@" || :
+fi
+
 `
 /** The first line of the download body; the guard goes between the probe exit and it. */
 const SH_DOWNLOAD_START = `if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then
@@ -119,17 +128,20 @@ fi
 
 /** The POSIX launcher with its last-resort engine download behind `IMPECCABLE_ALLOW_DOWNLOAD=1`. */
 export function patchShLauncher(text: string): string {
-  const block = `${SH_ANCHOR}${SH_DOWNLOAD_START}`
-  if (text.split(block).length !== 2) throw new Error("scripts/impeccable: the download anchor moved; update SH_ANCHOR in scripts/vendor-impeccable.ts")
-  return text.replace(block, `${SH_ANCHOR}${SH_GUARD}${SH_DOWNLOAD_START}`)
+  const block = `${SH_FALLBACK}${SH_DOWNLOAD_START}`
+  const probe = text.split(SH_ANCHOR)
+  // The probe exit must come once, and before the fallback call that precedes the download body.
+  if (text.split(block).length !== 2 || probe.length !== 2 || probe[1]?.includes(block) !== true)
+    throw new Error("scripts/impeccable: the download anchor moved; update SH_ANCHOR in scripts/vendor-impeccable.ts")
+  return text.replace(block, `${SH_FALLBACK}${SH_GUARD}${SH_DOWNLOAD_START}`)
 }
 
-const CMD_LABEL = ":download\r\n"
+const CMD_LABEL = ":download_start\r\n"
 /**
  * The `:download` label, only `rem` lines, the probe exit, then the first line of the download
  * body: the guard must sit between the probe exit and any fetch.
  */
-const CMD_BLOCK = /\r\n(:download\r\n(?:rem [^\r\n]*\r\n)*if defined IMPECCABLE_LAUNCHER_PROBE exit \/b 127\r\n)(if not defined version goto fail\r\n)/g
+const CMD_BLOCK = /\r\n(:download_start\r\n(?:rem [^\r\n]*\r\n)*if defined IMPECCABLE_LAUNCHER_PROBE exit \/b 127\r\n)(if not defined version goto fail\r\n)/g
 const CMD_REFUSED = [
   ":download_refused",
   "rem Modified by the harness-plugins design plugin (see ..\\NOTICE): the engine is",
@@ -145,7 +157,7 @@ const CMD_GUARD = `if not "%${ALLOW_DOWNLOAD_ENV}%"=="1" goto download_refused\r
 /** The Windows launcher with the same guard: a refusal label before `:download`, a goto inside it. */
 export function patchCmdLauncher(text: string): string {
   if (text.split(`\n${CMD_LABEL}`).length !== 2)
-    throw new Error("scripts/impeccable.cmd: the :download label moved; update CMD_LABEL in scripts/vendor-impeccable.ts")
+    throw new Error("scripts/impeccable.cmd: the :download_start label moved; update CMD_LABEL in scripts/vendor-impeccable.ts")
   const blocks = [...text.matchAll(CMD_BLOCK)]
   if (blocks.length !== 1)
     throw new Error("scripts/impeccable.cmd: the probe exit no longer opens the download body; update CMD_BLOCK in scripts/vendor-impeccable.ts")

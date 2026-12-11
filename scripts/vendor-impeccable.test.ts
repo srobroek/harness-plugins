@@ -84,12 +84,12 @@ test("mergeForms refuses a file one form lacks", () => {
 
 test("the launcher patches fail loudly when the upstream anchor moves", () => {
   expect(() => patchShLauncher("#!/bin/sh\necho moved\n")).toThrow("anchor moved")
-  expect(() => patchCmdLauncher("@echo off\r\n")).toThrow(":download label moved")
+  expect(() => patchCmdLauncher("@echo off\r\n")).toThrow(":download_start label moved")
 })
 
-const SH_PROBE = 'if [ -n "$probing" ]; then\n  # Inside another launcher\'s probe: no download, fail fast and quiet.\n  exit 127\nfi\n'
+const SH_PROBE = 'if [ -n "$probing" ]; then\n  # Inside another launcher\'s probe: no download, fail fast and quiet.\n  exit 127\nfi\nif [ -n "$openai_plugin_root" ] && [ "$openai_plugin_local" = 0 ] && openai_plugin_confirmed_web; then\n  openai_plugin_sandbox_fallback "$@" || :\nfi\n\n'
 const SH_BODY = 'if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then\n'
-const CMD_HEAD = "@echo off\r\ngoto download\r\n\r\n:download\r\nrem Last resort.\r\n"
+const CMD_HEAD = "@echo off\r\ngoto download\r\n\r\n:download\r\nrem Hooks.\r\n:download_start\r\nrem Last resort.\r\n"
 const CMD_PROBE = "if defined IMPECCABLE_LAUNCHER_PROBE exit /b 127\r\n"
 const CMD_BODY = "if not defined version goto fail\r\ncurl.exe -o x %url%\r\n"
 
@@ -101,7 +101,7 @@ test("the launcher guards sit between the probe exit and the start of the downlo
   const guard = cmd.indexOf(`goto download_refused`)
   expect(guard).toBeGreaterThan(cmd.indexOf(CMD_PROBE))
   expect(guard).toBeLessThan(cmd.indexOf("curl.exe"))
-  expect(cmd.indexOf(":download_refused")).toBeLessThan(cmd.indexOf("\r\n:download\r\n"))
+  expect(cmd.indexOf(":download_refused")).toBeLessThan(cmd.indexOf("\r\n:download_start\r\n"))
 })
 
 test("a probe exit kept but moved below a fetch is refused, not patched too late", () => {
