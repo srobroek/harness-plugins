@@ -8,6 +8,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      plugin:
+        description: "Republish one plugin's pi package from an existing tag (leave empty to run a normal release)"
+        type: string
+        default: ""
+      tag:
+        description: "Tag to republish, <plugin>--vX.Y.Z (required with plugin)"
+        type: string
+        default: ""
 
 concurrency:
   group: release
@@ -20,6 +29,7 @@ permissions:
 
 jobs:
   release:
+    if: ${{ inputs.plugin == '' }}
     uses: srobroek/harness-kit/.github/workflows/release.yml@v1.12.0
     with:
       npm-publish: true
@@ -29,3 +39,42 @@ jobs:
       issues: write
       pull-requests: write
       id-token: write
+
+  # Republish a tag whose npm publish failed (for example a missing trusted publisher): later releases treat the tag as
+  # released, so nothing else would publish it. It stays in this file because npm trusted publishing is bound to the
+  # workflow filename. Run: gh workflow run release.yml -f plugin=<plugin> -f tag=<plugin>--v<version>
+  republish:
+    if: ${{ inputs.plugin != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PLUGIN: ${{ inputs.plugin }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Validate inputs
+        run: |
+          [[ "$PLUGIN" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "bad plugin: $PLUGIN"; exit 1; }
+          [[ "$TAG" =~ ^${PLUGIN}--v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tag must be ${PLUGIN}--vX.Y.Z, got: $TAG"; exit 1; }
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "26"
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+      # Same as harness-kit's release workflow: trusted publishing needs npm 11.5.1 or later.
+      - run: npm install --global npm@^11.5.1
+      - name: Publish the tagged pi package
+        run: |
+          dir="plugins/$PLUGIN/pi"
+          name=$(node -p "require('./$dir/package.json').name")
+          version=$(node -p "require('./$dir/package.json').version")
+          [ "$TAG" = "${PLUGIN}--v${version}" ] || { echo "$dir/package.json is $version, tag is $TAG"; exit 1; }
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "$name@$version is already on npm, nothing to do"
+            exit 0
+          fi
+          npm publish "./$dir" --provenance --access public
