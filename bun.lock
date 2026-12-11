@@ -28,7 +28,7 @@
         "acorn": "8.19.0",
         "bun": "1.4.5",
         "conventional-changelog-conventionalcommits": "10.4.1",
-        "effect": "4.2.1",
+        "effect": "4.1.0",
         "fast-xml-parser": "5.12.1",
         "jsonc-parser": "3.3.1",
         "pi-subagents": "0.90.0",
@@ -134,7 +134,7 @@
     },
     "plugins/design": {
       "name": "design",
-      "version": "0.18.1",
+      "version": "0.18.2",
     },
     "plugins/docs": {
       "name": "docs",
@@ -258,7 +258,7 @@
     },
   },
   "overrides": {
-    "effect": "4.2.1",
+    "effect": "4.1.0",
   },
   "packages": {
     "@actions/core": ["@actions/core@3.0.1", "", { "dependencies": { "@actions/exec": "^3.0.0", "@actions/http-client": "^4.0.0" } }, "sha512-a6d/Nwahm9fliVGRhdhofo40HjHQasUPusmc7vBfyky+7Z+P2A1J68zyFVaNcEclc/Se+eO595oAr5nwEIoIUA=="],
@@ -953,7 +953,7 @@
 
     "ecdsa-sig-formatter": ["ecdsa-sig-formatter@1.0.11", "", { "dependencies": { "safe-buffer": "^5.0.1" } }, "sha512-nagl3RYrbNv6kQkeJIpt6NJZy8twLB/2vtz6yN9Z4vRKHN4/QZJIEbqohALSgwKdnksuY3k5Addp5lg8sVoVcQ=="],
 
-    "effect": ["effect@4.2.1", "", {}, "sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw=="],
+    "effect": ["effect@4.1.0", "", {}, "sha512-lGx2MJJyrXA8RZb2UpQ/0Nkb5Utaimby7oD92+18noBxLPE85IFOvptdzau8dvcxAOwfwHo9iqapbKeFzqQM/Q=="],
 
     "electron-to-chromium": ["electron-to-chromium@1.5.492", "", {}, "sha512-4uMs7omhajKiud0GqALLTazS/zyvHLTLmDWVTR+e6BnyJo5bSNrph/JoRWEFJJmY75ct9hCiSGsbFF9fLe5gDw=="],
 
