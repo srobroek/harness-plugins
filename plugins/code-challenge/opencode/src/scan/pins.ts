@@ -16,7 +16,7 @@ export const PINS: Record<string, string> = {
   // renovate: datasource=npm depName=@e18e/eslint-plugin
   "@e18e/eslint-plugin": "0.8.1",
   // renovate: datasource=pypi depName=ruff
-  ruff: "0.17.6",
+  ruff: "0.17.7",
   // renovate: datasource=pypi depName=vulture
   vulture: "2.16",
   // renovate: datasource=pypi depName=import-linter
