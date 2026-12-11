@@ -1,3 +1,10 @@
+## design [0.18.2](https://github.com/srobroek/harness-plugins/compare/design--v0.18.1...design--v0.18.2) (2026-12-11)
+
+### Bug Fixes
+
+* **design:** install Chromium through the pinned Playwright MCP ([20feaff](https://github.com/srobroek/harness-plugins/commit/20feaff2614217f9d9e2b461c3707e096383ecaa))
+* **design:** update dependency pbakaus/impeccable to v4.13.8 ([680ef4f](https://github.com/srobroek/harness-plugins/commit/680ef4fa7e3befbb5b981dc003dbc17e9348a16a))
+
 ## design [0.18.1](https://github.com/srobroek/harness-plugins/compare/design--v0.18.0...design--v0.18.1) (2026-12-10)
 
 ### Bug Fixes
