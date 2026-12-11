@@ -1388,8 +1388,8 @@ function account(name) {
   return name.toLowerCase().replace(/^app\//, "").replace(/\[bot\]$/, "");
 }
 function reviewedHead(body) {
-  const [first, second] = body.split(/\r?\n/, 2).map((line) => line.trim());
-  if (first === undefined || !/^VERDICT:\s*APPROVE\b/.test(first))
+  const [first, second] = body.split(/\r?\n/, 2).map((line) => line.trimEnd());
+  if (first !== "VERDICT: APPROVE")
     return null;
   return /^Reviewed ([0-9a-fA-F]{40})\.$/.exec(second ?? "")?.[1]?.toLowerCase() ?? null;
 }

@@ -47,6 +47,7 @@ describe("githubApproval", () => {
     const writers = new Set(["srobroek"])
     expect(githubApproval(bot(`VERDICT: APPROVE\nReviewed ${OLD}.\nNew head ${HEAD} awaits review.`), HEAD, writers).ok).toBe(false)
     expect(githubApproval(bot(`VERDICT: APPROVE\nReviewed ${HEAD}.`), HEAD, writers).ok).toBe(true)
+    expect(githubApproval(bot(`VERDICT: APPROVE -- withdrawn\nReviewed ${HEAD}.`), HEAD, writers).ok).toBe(false)
   })
 
   test("on a bot's PR the bot never approves itself, even when passed as a writer", () => {
@@ -88,6 +89,13 @@ describe("readApproval on a bot-authored PR", () => {
     return { run, asked }
   }
 
+  test("an exact VERDICT line approves with trailing whitespace or CRLF line ends", async () => {
+    for (const body of [`VERDICT: APPROVE \t\nReviewed ${HEAD}.`, `VERDICT: APPROVE\r\nReviewed ${HEAD}.\r\n`]) {
+      const { run } = runner(botPr({ login: "srobroek", body }), { srobroek: "write" })
+      expect((await readApproval(run, bound)).ok).toBe(true)
+    }
+  })
+
   test("a writer's VERDICT comment whose Reviewed line names the head approves, for write and admin", async () => {
     for (const permission of ["write", "admin"]) {
       const { run, asked } = runner(botPr({ login: "srobroek", body: `VERDICT: APPROVE\nReviewed ${HEAD}.\n\nNo findings.` }), { srobroek: permission })
@@ -114,6 +122,9 @@ describe("readApproval on a bot-authored PR", () => {
       `VERDICT: APPROVE\nReviewed ${HEAD.slice(0, 12)}.`,
       `VERDICT: APPROVE\nI reviewed ${HEAD}.`,
       `VERDICT: REQUEST_CHANGES\nReviewed ${HEAD}.`,
+      `VERDICT: APPROVE -- withdrawn\nReviewed ${HEAD}.`,
+      `VERDICT: APPROVE (withdrawn)\nReviewed ${HEAD}.`,
+      `VERDICT:APPROVE\nReviewed ${HEAD}.`,
     ]) {
       const { run, asked } = runner(botPr({ login: "srobroek", body }), { srobroek: "admin" })
       expect((await readApproval(run, bound)).ok).toBe(false)

@@ -108,14 +108,15 @@ function account(name: string): string {
 }
 
 /**
- * The sha a bot-PR verdict binds: a first line `VERDICT: APPROVE` and a second line exactly
- * `Reviewed <40-char sha>.`, lower-cased; otherwise `null`. An edit made after the comment was
+ * The sha a bot-PR verdict binds: a first line exactly `VERDICT: APPROVE` (so `VERDICT: APPROVE -- withdrawn`
+ * does not count) and a second line exactly `Reviewed <40-char sha>.`, lower-cased; trailing whitespace is
+ * ignored; otherwise `null`. An edit made after the comment was
  * posted is not refused: only this line binds, so an appended note cannot move the approval, and
  * rewriting the line is a fresh approval by the same writer.
  */
 function reviewedHead(body: string): string | null {
-  const [first, second] = body.split(/\r?\n/, 2).map((line) => line.trim())
-  if (first === undefined || !/^VERDICT:\s*APPROVE\b/.test(first)) return null
+  const [first, second] = body.split(/\r?\n/, 2).map((line) => line.trimEnd())
+  if (first !== "VERDICT: APPROVE") return null
   return /^Reviewed ([0-9a-fA-F]{40})\.$/.exec(second ?? "")?.[1]?.toLowerCase() ?? null
 }
 
