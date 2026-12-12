@@ -57,7 +57,7 @@ jobs:
         run: |
           [[ "$PLUGIN" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "bad plugin: $PLUGIN"; exit 1; }
           [[ "$TAG" =~ ^${PLUGIN}--v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tag must be ${PLUGIN}--vX.Y.Z, got: $TAG"; exit 1; }
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ inputs.tag }}
       - uses: actions/setup-node@v6
