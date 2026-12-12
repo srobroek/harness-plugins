@@ -3558,7 +3558,7 @@ function parseOutput(parser, text, ctx) {
 var PINS = {
   "@biomejs/biome": "2.6.10",
   oxlint: "1.97.0",
-  knip: "6.53.0",
+  knip: "6.54.0",
   "dependency-cruiser": "18.9.0",
   jscpd: "5.4.3",
   eslint: "10.16.0",
